@@ -27,6 +27,7 @@ import { HistoryExportView } from './components/HistoryExportView';
 import { NoteFormSheet } from './components/NoteFormSheet';
 import { NotesView } from './components/NotesView';
 import { NotificationSheet } from './components/NotificationPopover';
+import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
 import { ProgressRing } from './components/ProgressRing';
 import { TaskFormSheet } from './components/TaskFormSheet';
 import { useCairoMidnight } from './hooks/useCairoMidnight';
@@ -618,6 +619,7 @@ function AgendaApp() {
 
         {/* Footer Controls */}
         <div className="p-4 border-t border-[#EFEAE0] dark:border-[#1E2A2D] space-y-1.5">
+          <PWAInstallButton variant="sidebar" />
           <button
             type="button"
             onClick={() => setNotifSheetOpen(true)}
@@ -663,67 +665,72 @@ function AgendaApp() {
       {/* =====================================================================
           MOBILE STICKY HEADER (<= 56px to respect 15% mobile sticky cap)
          ===================================================================== */}
-      <header className="lg:hidden sticky top-0 z-30 h-14 px-4 bg-[#F7F4EE]/92 dark:bg-[#101617]/92 backdrop-blur-md border-b border-[#E6E0D4] dark:border-[#222F32] flex items-center justify-between gap-3 no-print">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <ProgressRing
-            completed={totalTodayDone}
-            total={totalTodayCount}
-            size={36}
-            strokeWidth={3.5}
-          />
-          <div className="min-w-0">
-            <div className="font-display text-sm font-extrabold text-[#1B2A2F] dark:text-[#E8EFEF] leading-tight truncate">
-              {arabicTodayLabel}
-            </div>
-            <div className="text-[11px] text-[#6B7776] dark:text-[#96A8A7] leading-tight truncate">
-              أجندة اليوم
+      <header className="lg:hidden sticky top-0 z-30 pt-safe px-4 bg-[#F7F4EE]/92 dark:bg-[#101617]/92 backdrop-blur-md border-b border-[#E6E0D4] dark:border-[#222F32] no-print">
+        <div className="h-14 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <ProgressRing
+              completed={totalTodayDone}
+              total={totalTodayCount}
+              size={36}
+              strokeWidth={3.5}
+            />
+            <div className="min-w-0">
+              <div className="font-display text-sm font-extrabold text-[#1B2A2F] dark:text-[#E8EFEF] leading-tight truncate">
+                {arabicTodayLabel}
+              </div>
+              <div className="text-[11px] text-[#6B7776] dark:text-[#96A8A7] leading-tight truncate">
+                أجندة اليوم
+              </div>
             </div>
           </div>
-        </div>
 
-        <div className="flex items-center gap-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setActiveTab(activeTab === 'history' ? 'dean' : 'history')}
-            aria-label="السجل والتصدير"
-            className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
-              activeTab === 'history'
-                ? 'text-[#0F6B63] dark:text-[#3CC1B1] bg-[#0F6B63]/10 dark:bg-[#3CC1B1]/15'
-                : 'text-[#6B7776] dark:text-[#96A8A7]'
-            }`}
-          >
-            <CalendarClock className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-0.5 shrink-0">
+            <PWAInstallButton variant="compact" />
 
-          <button
-            type="button"
-            onClick={() => setNotifSheetOpen(true)}
-            aria-label="إعدادات التنبيهات"
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] dark:text-[#96A8A7] cursor-pointer"
-          >
-            {notifications.permission === 'granted' ? (
-              <BellRing className="w-5 h-5 text-[#0F6B63] dark:text-[#3CC1B1]" />
-            ) : (
-              <Bell className="w-5 h-5" />
-            )}
-          </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab(activeTab === 'history' ? 'dean' : 'history')}
+              aria-label="السجل والتصدير"
+              className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                activeTab === 'history'
+                  ? 'text-[#0F6B63] dark:text-[#3CC1B1] bg-[#0F6B63]/10 dark:bg-[#3CC1B1]/15'
+                  : 'text-[#6B7776] dark:text-[#96A8A7]'
+              }`}
+            >
+              <CalendarClock className="w-5 h-5" />
+            </button>
 
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label={theme === 'dark' ? 'الوضع الفاتح' : 'الوضع الداكن'}
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] dark:text-[#96A8A7] cursor-pointer"
-          >
-            {theme === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
-          </button>
+            <button
+              type="button"
+              onClick={() => setNotifSheetOpen(true)}
+              aria-label="إعدادات التنبيهات"
+              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] dark:text-[#96A8A7] cursor-pointer"
+            >
+              {notifications.permission === 'granted' ? (
+                <BellRing className="w-5 h-5 text-[#0F6B63] dark:text-[#3CC1B1]" />
+              ) : (
+                <Bell className="w-5 h-5" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={theme === 'dark' ? 'الوضع الفاتح' : 'الوضع الداكن'}
+              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] dark:text-[#96A8A7] cursor-pointer"
+            >
+              {theme === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+            </button>
+          </div>
         </div>
       </header>
 
       {/* =====================================================================
           MAIN EDITORIAL CONTENT STREAM (max-w-3xl centered)
          ===================================================================== */}
-      <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-10 pt-5 sm:pt-8 pb-28 lg:pb-12">
+      <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-10 pt-5 sm:pt-8 pb-[calc(7rem+env(safe-area-inset-bottom))] lg:pb-12">
         <div className="max-w-3xl mx-auto">
+          <OfflineBanner />
           {/* Calm Focus-Aware 9:00 PM Cairo Pending Tasks Banner */}
           <AnimatePresence>
             {notifications.eveningBanner.visible && (
@@ -751,7 +758,7 @@ function AgendaApp() {
                   type="button"
                   onClick={notifications.dismissEveningBanner}
                   aria-label="إغلاق التذكير"
-                  className="min-h-[40px] min-w-[40px] -me-1 -mt-1 inline-flex items-center justify-center rounded-xl text-[#8A5A11] dark:text-[#F4CB7C] hover:bg-[#B7791F]/10 cursor-pointer shrink-0"
+                  className="min-h-[44px] min-w-[44px] -me-1 -mt-1 inline-flex items-center justify-center rounded-xl text-[#8A5A11] dark:text-[#F4CB7C] hover:bg-[#B7791F]/10 cursor-pointer shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -861,7 +868,7 @@ function AgendaApp() {
           type="button"
           onClick={openFabAction}
           aria-label={activeTab === 'notes' ? 'إضافة ملاحظة جديدة' : 'إضافة مهمة جديدة'}
-          className="sm:hidden fixed bottom-20 end-4 z-30 min-h-[48px] px-5 rounded-full bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818] font-display font-bold text-sm shadow-lg shadow-[#0F6B63]/25 inline-flex items-center gap-2 active:scale-95 transition-transform cursor-pointer no-print"
+          className="sm:hidden fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] end-4 z-30 min-h-[48px] px-5 rounded-full bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818] font-display font-bold text-sm shadow-lg shadow-[#0F6B63]/25 inline-flex items-center gap-2 active:scale-95 transition-transform cursor-pointer no-print"
         >
           <Plus className="w-5 h-5" />
           <span>إضافة</span>

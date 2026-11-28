@@ -5,9 +5,11 @@ import { isSupabaseEnabled, supabase } from '../lib/supabase';
 import { isRecentLocalMutation } from '../lib/supabaseApi';
 import {
   extractMentions,
+  getMemberName,
   type NoteItem,
   type RealtimeEvent,
   type TaskListType,
+  type TaskStatus,
 } from '../shared/types';
 
 interface UseRealtimeSyncOptions {
@@ -33,9 +35,32 @@ export function useRealtimeSync({ enabled, onEvent }: UseRealtimeSyncOptions) {
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'task_logs' },
-          () => {
+          (payload) => {
             void queryClient.invalidateQueries({ queryKey: ['day'] });
             void queryClient.invalidateQueries({ queryKey: ['history'] });
+
+            const record = payload.new as {
+              task_id?: string;
+              list?: TaskListType;
+              title_snapshot?: string;
+              status?: TaskStatus;
+              done_by?: number | null;
+            } | null;
+
+            if (
+              payload.eventType === 'UPDATE' &&
+              record?.task_id &&
+              !isRecentLocalMutation(record.task_id)
+            ) {
+              onEventRef.current?.({
+                type: 'logs:changed',
+                action: 'updated',
+                list: record.list,
+                taskTitle: record.title_snapshot,
+                taskStatus: record.status,
+                actorName: record.done_by ? getMemberName(record.done_by) : undefined,
+              });
+            }
           }
         )
         .on(
@@ -53,7 +78,7 @@ export function useRealtimeSync({ enabled, onEvent }: UseRealtimeSyncOptions) {
               !isRecentLocalMutation(record.id)
             ) {
               const mentions = extractMentions(record.title);
-              if (mentions.length > 0) {
+              if (payload.eventType === 'INSERT' || mentions.length > 0) {
                 onEventRef.current?.({
                   type: 'tasks:changed',
                   action: payload.eventType === 'INSERT' ? 'created' : 'updated',

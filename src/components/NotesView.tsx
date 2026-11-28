@@ -1,8 +1,13 @@
-import { Calendar, Check, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Calendar, Check, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useMemo, useState } from 'react';
 import { formatArabicShortDate, formatCairoTime, toArabicNumber } from '../shared/cairoTime';
-import { NOTE_TYPE_META, type NoteItem, type NoteType } from '../shared/types';
+import {
+  getMemberName,
+  NOTE_TYPE_META,
+  type NoteItem,
+  type NoteType,
+} from '../shared/types';
 import { EmptyState } from './EmptyState';
 import { MemberChip } from './MemberChip';
 import { RichArabicText } from './RichArabicText';
@@ -19,6 +24,20 @@ interface NotesViewProps {
   onArchive: (note: NoteItem) => void;
 }
 
+/**
+ * Normalizes Arabic letters & removes tashkeel so instant search matches naturally
+ * (e.g. "أحمد" matches "احمد", "مهمة" matches "مهمه", "على" matches "علي").
+ */
+function normalizeArabic(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .trim();
+}
+
 export function NotesView({
   notes,
   isLoading,
@@ -28,6 +47,7 @@ export function NotesView({
   onArchive,
 }: NotesViewProps) {
   const [filter, setFilter] = useState<NoteFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
 
   const counts = useMemo(() => {
     return {
@@ -40,10 +60,25 @@ export function NotesView({
   }, [notes]);
 
   const sortedAndFiltered = useMemo(() => {
+    const normalizedQuery = normalizeArabic(searchQuery);
+
     const filtered = notes.filter((n) => {
-      if (filter === 'all') return true;
-      if (filter === 'none') return n.type === null;
-      return n.type === filter;
+      // 1. Type chip filter
+      if (filter === 'none' && n.type !== null) return false;
+      if (filter !== 'all' && filter !== 'none' && n.type !== filter) return false;
+
+      // 2. Instant search by content, type (Arabic/English), or author name
+      if (normalizedQuery) {
+        const typeArabic = n.type ? NOTE_TYPE_META[n.type].label : 'بدون نوع';
+        const typeEnglish = n.type ?? 'none';
+        const authorName = n.created_by ? getMemberName(n.created_by) : '';
+        const haystack = normalizeArabic(
+          `${n.body} ${typeArabic} ${typeEnglish} ${authorName}`
+        );
+        if (!haystack.includes(normalizedQuery)) return false;
+      }
+
+      return true;
     });
 
     // Sort: active before done, then هام first, then by date (earliest first), then newest
@@ -62,7 +97,7 @@ export function NotesView({
 
       return b.created_at.localeCompare(a.created_at);
     });
-  }, [notes, filter]);
+  }, [notes, filter, searchQuery]);
 
   const filterChips: Array<{ id: NoteFilter; label: string; count: number; accent?: string }> = [
     { id: 'all', label: 'الكل', count: counts.all },
@@ -70,6 +105,8 @@ export function NotesView({
     { id: 'general', label: 'عامة', count: counts.general, accent: '#0F6B63' },
     { id: 'none', label: 'بدون نوع', count: counts.none },
   ];
+
+  const hasActiveFilterOrSearch = filter !== 'all' || searchQuery.trim().length > 0;
 
   return (
     <section aria-label="الملاحظات" className="space-y-5">
@@ -92,6 +129,32 @@ export function NotesView({
           <Plus className="w-4 h-4" />
           <span>ملاحظة جديدة</span>
         </button>
+      </div>
+
+      {/* Instant Search Bar (filters by content, type, or author) */}
+      <div className="relative">
+        <Search
+          className="w-4 h-4 text-[#6B7776] dark:text-[#8E9F9E] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+          aria-hidden="true"
+        />
+        <input
+          type="search"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="ابحث في الملاحظات بالمحتوى أو النوع (هام، عامة، بدون نوع)..."
+          aria-label="البحث في الملاحظات حسب المحتوى أو النوع"
+          className="w-full min-h-[46px] ps-10 pe-11 rounded-2xl border border-[#E6E0D4] dark:border-[#243235] bg-white dark:bg-[#172123] text-sm text-[#1B2A2F] dark:text-[#E8EFEF] placeholder:text-[#8B9695] dark:placeholder:text-[#6F8281] focus:outline-none focus:ring-2 focus:ring-[#0F6B63]/35 dark:focus:ring-[#3CC1B1]/35 transition-shadow"
+        />
+        {searchQuery && (
+          <button
+            type="button"
+            onClick={() => setSearchQuery('')}
+            aria-label="مسح البحث"
+            className="absolute end-1.5 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl text-[#6B7776] hover:text-[#1B2A2F] dark:text-[#8E9F9E] dark:hover:text-[#E8EFEF] hover:bg-[#F2EEE6] dark:hover:bg-[#1F2C2F] transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       {/* Type Filter Chips (incl. بدون نوع) */}
@@ -151,10 +214,13 @@ export function NotesView({
       ) : sortedAndFiltered.length === 0 ? (
         <EmptyState
           variant="filter"
-          title="مفيش ملاحظات في التصنيف ده"
-          description="جرّب تعرض كل الملاحظات أو تضيف ملاحظة جديدة."
-          actionLabel="عرض كل الملاحظات"
-          onAction={() => setFilter('all')}
+          title={searchQuery.trim() ? 'مفيش نتائج مطابقة للبحث' : 'مفيش ملاحظات في التصنيف ده'}
+          description="جرّب كلمة بحث تانية أو اعرض كل الملاحظات."
+          actionLabel={hasActiveFilterOrSearch ? 'مسح البحث والتصفية' : 'عرض كل الملاحظات'}
+          onAction={() => {
+            setFilter('all');
+            setSearchQuery('');
+          }}
         />
       ) : (
         <div className="space-y-3">
@@ -200,7 +266,7 @@ export function NotesView({
                         <RichArabicText text={note.body} />
                       </p>
 
-                      {/* Clean metadata line (zero pill-sandwich clutter) */}
+                      {/* Clean metadata line */}
                       <div className="mt-3 pt-2.5 border-t border-[#F2EEE6] dark:border-[#202D30] flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-[#6B7776] dark:text-[#8E9F9E]">
                           {typeMeta && (

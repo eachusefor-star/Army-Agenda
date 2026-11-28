@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { CLIENT_ID } from '../lib/api';
+import { playNotificationChime, registerAudioUnlock } from '../lib/notificationSound';
 import { cairoClock, msUntilCairo9PM, toArabicNumber } from '../shared/cairoTime';
 import { getMemberName, type RealtimeEvent, type TaskLogItem } from '../shared/types';
 
@@ -8,16 +9,22 @@ export interface NotificationPrefs {
   eveningReminder: boolean;
   notesAlert: boolean;
   mentionsAlert: boolean;
+  tasksAlert: boolean;
+  soundEnabled: boolean;
+  alwaysShowOsNotification: boolean;
   myMemberId: number | null;
 }
 
-const PREFS_KEY = 'agenda-notification-prefs-v1';
+const PREFS_KEY = 'agenda-notification-prefs-v2';
 const EVENING_NOTIFIED_KEY_PREFIX = 'agenda-9pm-notified-';
 
 const DEFAULT_PREFS: NotificationPrefs = {
   eveningReminder: true,
   notesAlert: true,
   mentionsAlert: true,
+  tasksAlert: true,
+  soundEnabled: true,
+  alwaysShowOsNotification: true,
   myMemberId: null,
 };
 
@@ -31,6 +38,9 @@ function loadPrefs(): NotificationPrefs {
       eveningReminder: parsed.eveningReminder ?? true,
       notesAlert: parsed.notesAlert ?? true,
       mentionsAlert: parsed.mentionsAlert ?? true,
+      tasksAlert: parsed.tasksAlert ?? true,
+      soundEnabled: parsed.soundEnabled ?? true,
+      alwaysShowOsNotification: parsed.alwaysShowOsNotification ?? true,
       myMemberId: typeof parsed.myMemberId === 'number' ? parsed.myMemberId : null,
     };
   } catch {
@@ -81,6 +91,7 @@ export function useNotifications({
     dailyPending: 0,
   });
 
+  const swRegistrationRef = useRef<ServiceWorkerRegistration | null>(null);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
 
@@ -89,6 +100,35 @@ export function useNotifications({
   const dailyPending = dailyTasks.filter((t) => t.status === 'todo' || t.status === 'doing').length;
   const totalPending = deanPending + dailyPending;
   pendingCountsRef.current = { deanPending, dailyPending, total: totalPending };
+
+  // Connect to active Service Worker (registered in production by main.tsx) for OS notification tray support
+  // and unlock Web Audio on first user interaction.
+  useEffect(() => {
+    registerAudioUnlock();
+
+    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+
+    let mounted = true;
+    navigator.serviceWorker
+      .getRegistration('/')
+      .then((reg) => {
+        if (mounted && reg) swRegistrationRef.current = reg;
+      })
+      .catch(() => {});
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; tab?: 'dean' | 'daily' | 'notes' } | null;
+      if (data?.type === 'NOTIFICATION_NAVIGATE' && data.tab) {
+        onNavigateTab(data.tab);
+      }
+    };
+
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      mounted = false;
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
+  }, [onNavigateTab]);
 
   const updatePrefs = useCallback((patch: Partial<NotificationPrefs>) => {
     setPrefs((prev) => {
@@ -105,14 +145,17 @@ export function useNotifications({
   const requestPermission = useCallback(async () => {
     if (typeof window === 'undefined' || !('Notification' in window)) {
       setPermission('unsupported');
-      toast.info('المتصفح لا يدعم إشعارات النظام — ستصلك التنبيهات داخل التطبيق.');
+      toast.info('المتصفح لا يدعم إشعارات النظام — ستصلك التنبيهات مع الصوت داخل التطبيق.');
       return 'unsupported' as const;
     }
     try {
       const result = await Notification.requestPermission();
       setPermission(result);
       if (result === 'granted') {
-        toast.success('تم تفعيل إشعارات المتصفح بنجاح.');
+        if (prefsRef.current.soundEnabled) {
+          playNotificationChime(false);
+        }
+        toast.success('تم تفعيل إشعارات النظام بنجاح — ستظهر الإشعارات خارج التطبيق مع صوت.');
       } else if (result === 'denied') {
         toast.error('تم حظر إشعارات المتصفح. يمكنك تفعيلها من إعدادات الموقع.');
       }
@@ -123,54 +166,112 @@ export function useNotifications({
   }, []);
 
   /**
-   * Focus-aware dispatcher:
-   * - If the user is NOT focused on the tab (hidden or blurred) AND browser permission is granted,
-   *   dispatches a native Web Notification that focuses the window & jumps to the target tab on click.
-   * - If the user IS actively focused on the app, avoids noisy OS popups and shows a calm in-app toast.
+   * Sends a real native OS notification in the system notification shade/tray
+   * (via ServiceWorkerRegistration.showNotification for Android + desktop, falling back
+   * to window.Notification) and plays a crisp notification chime sound.
    */
+  const showSystemNotification = useCallback(
+    async (opts: {
+      title: string;
+      body: string;
+      tag: string;
+      targetTab: 'dean' | 'daily' | 'notes';
+      urgent?: boolean;
+    }) => {
+      const notifOptions: NotificationOptions & {
+        renotify?: boolean;
+        vibrate?: number[];
+      } = {
+        body: opts.body,
+        icon: '/icons/icon-192.png',
+        badge: '/icons/icon-192.png',
+        tag: opts.tag,
+        dir: 'rtl',
+        lang: 'ar',
+        silent: false,
+        renotify: true,
+        vibrate: opts.urgent ? [220, 90, 220, 90, 220] : [180, 90, 180],
+        data: { tab: opts.targetTab },
+      };
+
+      // Prefer active Service Worker registration so notifications appear in Android & Desktop notification trays
+      try {
+        const reg =
+          swRegistrationRef.current ||
+          ('serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration('/') : undefined);
+        if (reg && typeof reg.showNotification === 'function') {
+          await reg.showNotification(opts.title, notifOptions);
+          return true;
+        }
+      } catch {
+        // Fallback below
+      }
+
+      try {
+        const n = new Notification(opts.title, {
+          body: opts.body,
+          icon: '/icons/icon-192.png',
+          tag: opts.tag,
+          dir: 'rtl',
+          lang: 'ar',
+          silent: false,
+        });
+        n.onclick = () => {
+          window.focus();
+          onNavigateTab(opts.targetTab);
+          n.close();
+        };
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [onNavigateTab]
+  );
+
   const dispatchAlert = useCallback(
     (opts: {
       title: string;
       body: string;
       tag: string;
       targetTab: 'dean' | 'daily' | 'notes';
+      urgent?: boolean;
       forceOsWhenGranted?: boolean;
     }) => {
+      const currentPrefs = prefsRef.current;
       const focused = isUserFocusedOnApp();
       const canUseOs =
         typeof window !== 'undefined' &&
         'Notification' in window &&
         Notification.permission === 'granted';
 
-      if (canUseOs && (!focused || opts.forceOsWhenGranted)) {
-        try {
-          const n = new Notification(opts.title, {
-            body: opts.body,
-            tag: opts.tag,
-            dir: 'rtl',
-            lang: 'ar',
-          });
-          n.onclick = () => {
-            window.focus();
-            onNavigateTab(opts.targetTab);
-            n.close();
-          };
-          if (!focused) return;
-        } catch {
-          // Fall back cleanly to in-app toast if OS Notification constructor throws
-        }
+      // Play crisp notification chime sound if enabled
+      if (currentPrefs.soundEnabled) {
+        playNotificationChime(Boolean(opts.urgent));
       }
 
-      toast.info(opts.title, {
-        description: opts.body,
-        action: {
-          label: 'عرض',
-          onClick: () => onNavigateTab(opts.targetTab),
-        },
-        duration: 6000,
-      });
+      // Show in system notification shade/tray whenever permitted & (unfocused OR alwaysShowOsNotification OR forced)
+      const shouldSendOs =
+        canUseOs &&
+        (!focused || currentPrefs.alwaysShowOsNotification || Boolean(opts.forceOsWhenGranted));
+
+      if (shouldSendOs) {
+        void showSystemNotification(opts);
+      }
+
+      // Also display a calm in-app toast when the user is looking at the app
+      if (focused || !canUseOs) {
+        toast.info(opts.title, {
+          description: opts.body,
+          action: {
+            label: 'عرض',
+            onClick: () => onNavigateTab(opts.targetTab),
+          },
+          duration: 6000,
+        });
+      }
     },
-    [onNavigateTab]
+    [onNavigateTab, showSystemNotification]
   );
 
   // Trigger 9:00 PM Cairo check once per Cairo evening if any tasks remain todo/doing
@@ -205,28 +306,21 @@ export function useNotifications({
 
       const targetTab = dp > 0 ? 'dean' : 'daily';
 
-      if (isUserFocusedOnApp() && !forceShow) {
-        setEveningBanner({
-          visible: true,
-          pendingCount: total,
-          deanPending: dp,
-          dailyPending: lp,
-        });
-      } else {
-        setEveningBanner({
-          visible: true,
-          pendingCount: total,
-          deanPending: dp,
-          dailyPending: lp,
-        });
-        dispatchAlert({
-          title: 'تذكير المساء — مهام لسه ما خلصتش',
-          body: summaryBody,
-          tag: `agenda-9pm-${clock.dateStr}`,
-          targetTab,
-          forceOsWhenGranted: forceShow,
-        });
-      }
+      setEveningBanner({
+        visible: true,
+        pendingCount: total,
+        deanPending: dp,
+        dailyPending: lp,
+      });
+
+      dispatchAlert({
+        title: 'تذكير المساء — مهام لسه ما خلصتش',
+        body: summaryBody,
+        tag: `agenda-9pm-${clock.dateStr}`,
+        targetTab,
+        urgent: true,
+        forceOsWhenGranted: forceShow,
+      });
     },
     [dispatchAlert]
   );
@@ -260,7 +354,7 @@ export function useNotifications({
     }
   }, [totalPending, deanPending, dailyPending, eveningBanner.visible, eveningBanner.pendingCount]);
 
-  // Handle incoming WebSocket events for live notes & @mentions (respecting focus & clientId)
+  // Handle incoming realtime events for live notes, @mentions, new tasks, and completed tasks
   const handleRealtimeNotification = useCallback(
     (event: RealtimeEvent) => {
       // Never notify the tab that initiated the mutation
@@ -273,46 +367,89 @@ export function useNotifications({
       const relevantMention =
         mentions.length > 0 && (!myName || mentions.includes(myName));
 
+      // 1. New note (with or without mention)
       if (event.type === 'notes:changed' && event.action === 'created' && event.note) {
         if (relevantMention && currentPrefs.mentionsAlert) {
-          const who = myName && mentions.includes(myName) ? `ذكرك` : `ذكر ${mentions.join('، ')}`;
+          const who = myName && mentions.includes(myName) ? 'ذكرك' : `ذكر ${mentions.join('، ')}`;
           dispatchAlert({
             title: `إشارة في ملاحظة جديدة (${who})`,
-            body: event.note.body.slice(0, 120),
+            body: event.note.body.slice(0, 140),
             tag: `note-mention-${event.note.id}`,
             targetTab: 'notes',
+            urgent: true,
           });
           return;
         }
 
         if (currentPrefs.notesAlert) {
-          const importancePrefix = event.note.type === 'important' ? 'ملاحظة هامة جديدة' : 'ملاحظة جديدة للفريق';
+          const importancePrefix =
+            event.note.type === 'important' ? 'ملاحظة هامة جديدة' : 'ملاحظة جديدة للفريق';
           dispatchAlert({
             title: importancePrefix,
-            body: event.note.body.slice(0, 120),
+            body: event.note.body.slice(0, 140),
             tag: `note-${event.note.id}`,
             targetTab: 'notes',
+            urgent: event.note.type === 'important',
           });
         }
         return;
       }
 
+      // 2. Mention on edited note or created/edited task
       if (relevantMention && currentPrefs.mentionsAlert) {
         if (event.type === 'notes:changed' && event.note) {
           dispatchAlert({
             title: `إشارة في ملاحظة (${mentions.join('، ')})`,
-            body: event.note.body.slice(0, 120),
+            body: event.note.body.slice(0, 140),
             tag: `note-edit-mention-${event.note.id}`,
             targetTab: 'notes',
+            urgent: true,
           });
-        } else if (event.type === 'tasks:changed' && event.taskTitle) {
+          return;
+        }
+        if (event.type === 'tasks:changed' && event.taskTitle) {
           dispatchAlert({
             title: `إشارة في مهمة (${mentions.join('، ')})`,
-            body: event.taskTitle.slice(0, 120),
+            body: event.taskTitle.slice(0, 140),
             tag: `task-mention-${Date.now()}`,
             targetTab: event.list === 'dean' ? 'dean' : 'daily',
+            urgent: true,
           });
+          return;
         }
+      }
+
+      // 3. Teammate added a new task
+      if (
+        event.type === 'tasks:changed' &&
+        event.action === 'created' &&
+        event.taskTitle &&
+        currentPrefs.tasksAlert
+      ) {
+        const sectionName = event.list === 'dean' ? 'استقبال العميد' : 'المهام اليومية';
+        dispatchAlert({
+          title: `مهمة جديدة في ${sectionName}`,
+          body: event.taskTitle.slice(0, 140),
+          tag: `task-new-${Date.now()}`,
+          targetTab: event.list === 'dean' ? 'dean' : 'daily',
+        });
+        return;
+      }
+
+      // 4. Teammate completed a task
+      if (
+        event.type === 'logs:changed' &&
+        event.taskStatus === 'done' &&
+        event.taskTitle &&
+        currentPrefs.tasksAlert
+      ) {
+        const byText = event.actorName ? `بواسطة ${event.actorName}` : '';
+        dispatchAlert({
+          title: `تم إنجاز مهمة ${byText}`.trim(),
+          body: event.taskTitle.slice(0, 140),
+          tag: `task-done-${Date.now()}`,
+          targetTab: event.list === 'dean' ? 'dean' : 'daily',
+        });
       }
     },
     [dispatchAlert]
@@ -322,19 +459,28 @@ export function useNotifications({
     setEveningBanner((prev) => ({ ...prev, visible: false }));
   }, []);
 
-  const triggerTestNotification = useCallback(() => {
+  const triggerTestNotification = useCallback(async () => {
+    if (
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      Notification.permission === 'default'
+    ) {
+      await requestPermission();
+    }
+
     const count = pendingCountsRef.current.total;
     dispatchAlert({
-      title: 'تجربة تنبيهات أجندة اليوم',
+      title: 'أجندة اليوم — إشعار تجريبي',
       body:
         count > 0
-          ? `التنبيهات شغالة! حالياً فيه ${toArabicNumber(count)} مهام مفتوحة اليوم.`
-          : 'التنبيهات شغالة بنجاح! ستصلك تنبيهات المهام بعد ٩ مساءً والملاحظات والإشارات.',
+          ? `الإشعارات الخارجية والصوت شغالين! حالياً فيه ${toArabicNumber(count)} مهام مفتوحة اليوم.`
+          : 'الإشعارات الخارجية والصوت شغالين بنجاح زي باقي التطبيقات!',
       tag: `agenda-test-${Date.now()}`,
-      targetTab: 'dean',
+      targetTab: 'notes',
+      urgent: false,
       forceOsWhenGranted: true,
     });
-  }, [dispatchAlert]);
+  }, [dispatchAlert, requestPermission]);
 
   return {
     permission,

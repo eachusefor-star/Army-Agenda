@@ -63,6 +63,7 @@ export interface RealtimeEvent {
   list?: TaskListType;
   note?: NoteItem;
   taskTitle?: string;
+  taskStatus?: TaskStatus;
   mentions?: string[];
   actorName?: string;
 }

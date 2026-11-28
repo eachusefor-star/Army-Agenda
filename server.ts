@@ -446,6 +446,9 @@ app.patch('/api/logs/:taskId', requireAuth, (req: AuthedRequest, res) => {
     action: 'updated',
     list: updated.list,
     date: targetDate,
+    taskTitle: updated.title_snapshot,
+    taskStatus: updated.status,
+    actorName: updated.done_by ? getMembers().find((m) => m.id === updated.done_by)?.name : undefined,
     clientId: parsed.data.clientId,
   });
 

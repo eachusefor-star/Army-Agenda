@@ -1,4 +1,4 @@
-import { Bell, BellOff, BellRing, Check, Clock, Send } from 'lucide-react';
+import { Bell, BellOff, BellRing, Check, Clock, Volume2 } from 'lucide-react';
 import { TEAM_MEMBERS } from '../shared/types';
 import type { NotificationPrefs } from '../hooks/useNotifications';
 import { BottomSheet } from './BottomSheet';
@@ -29,10 +29,10 @@ export function NotificationSheet({
       open={open}
       onClose={onClose}
       title="التنبيهات والإشعارات"
-      subtitle="إشعارات ذكية تحترم تركيزك: تظهر في النظام عند الخلفية، وبهدوء داخل التطبيق أثناء العمل."
+      subtitle="إشعارات خارجية في قائمة إشعارات الجهاز مع صوت واهتزاز للملاحظات والإشارات والمهام."
     >
       <div className="space-y-5">
-        {/* Browser Web Notifications Permission Card */}
+        {/* Browser / OS Notifications Permission Card */}
         <div className="rounded-2xl bg-[#FAF8F4] dark:bg-[#121B1D] border border-[#E6E0D4] dark:border-[#243235] p-4">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-3">
@@ -47,17 +47,17 @@ export function NotificationSheet({
               </div>
               <div>
                 <p className="font-display text-sm font-bold text-[#1B2A2F] dark:text-[#E8EFEF]">
-                  إشعارات المتصفح (Web Notifications)
+                  إشعارات قائمة النظام (خارج التطبيق)
                 </p>
                 <p className="text-xs text-[#6B7776] dark:text-[#96A8A7] mt-0.5 leading-relaxed">
                   {permission === 'granted' &&
-                    'مفعّلة — ستصلك التنبيهات تلقائياً لو التبويب في الخلفية.'}
+                    'مفعّلة — هتظهر الإشعارات في قائمة إشعارات الموبايل والكمبيوتر مع صوت واهتزاز.'}
                   {permission === 'default' &&
-                    'فعّلها لاستقبال تنبيه الساعة ٩ مساءً والملاحظات الجديدة حتى لو التبويب غير مفتوح أمامك.'}
+                    'اضغط تفعيل عشان الإشعارات تظهر بره في قائمة إشعارات جهازك مع صوت زي باقي التطبيقات.'}
                   {permission === 'denied' &&
-                    'محظورة من المتصفح حالياً. يمكنك تفعيلها من أيقونة القفل بجانب العنوان، وستستمر التنبيهات داخل التطبيق.'}
+                    'محظورة من المتصفح حالياً. يمكنك السماح بها من أيقونة القفل بجانب العنوان.'}
                   {permission === 'unsupported' &&
-                    'متصفحك لا يدعم إشعارات النظام، وستظهر التنبيهات داخل التطبيق فقط.'}
+                    'متصفحك لا يدعم إشعارات النظام — ستصلك التنبيهات بالصوت داخل التطبيق.'}
                 </p>
               </div>
             </div>
@@ -69,7 +69,7 @@ export function NotificationSheet({
               onClick={() => void onRequestPermission()}
               className="mt-3 w-full min-h-[44px] px-4 py-2 rounded-xl bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818] text-sm font-semibold transition-colors cursor-pointer"
             >
-              تفعيل إشعارات المتصفح
+              تفعيل إشعارات الجهاز والصوت
             </button>
           )}
         </div>
@@ -104,10 +104,16 @@ export function NotificationSheet({
         {/* Toggle Preferences */}
         <div className="divide-y divide-[#EFEAE0] dark:divide-[#233134] rounded-2xl border border-[#E6E0D4] dark:border-[#243235] bg-white dark:bg-[#172123] overflow-hidden">
           <ToggleRow
-            label="تذكير ٩:٠٠ مساءً بتوقيت القاهرة"
-            description="ينبّهك لو لسه فيه مهام حالتها «لسه» أو «شغال» بعد الساعة ٩ مساءً."
-            checked={prefs.eveningReminder}
-            onChange={(checked) => onUpdatePrefs({ eveningReminder: checked })}
+            label="صوت الإشعارات"
+            description="تشغيل نغمة تنبيه واضحة مع كل إشعار جديد."
+            checked={prefs.soundEnabled}
+            onChange={(checked) => onUpdatePrefs({ soundEnabled: checked })}
+          />
+          <ToggleRow
+            label="إظهار في قائمة إشعارات الجهاز دائماً"
+            description="يظهر الإشعار خارجياً في قائمة النظام حتى لو الصفحة مفتوحة قدامك."
+            checked={prefs.alwaysShowOsNotification}
+            onChange={(checked) => onUpdatePrefs({ alwaysShowOsNotification: checked })}
           />
           <ToggleRow
             label="تنبيه عند إضافة ملاحظة جديدة"
@@ -117,9 +123,21 @@ export function NotificationSheet({
           />
           <ToggleRow
             label="تنبيه الإشارات (@الاسم)"
-            description="تنبيه عند ذكرك أو ذكر أحد الأعضاء في أي مهمة أو ملاحظة."
+            description="إشعار فوري مميز عند ذكرك أو ذكر أحد الأعضاء في أي مهمة أو ملاحظة."
             checked={prefs.mentionsAlert}
             onChange={(checked) => onUpdatePrefs({ mentionsAlert: checked })}
+          />
+          <ToggleRow
+            label="تنبيه المهام الجديدة والمنجزة"
+            description="إشعار لما حد من الفريق يضيف مهمة جديدة أو يخلص مهمة."
+            checked={prefs.tasksAlert}
+            onChange={(checked) => onUpdatePrefs({ tasksAlert: checked })}
+          />
+          <ToggleRow
+            label="تذكير ٩:٠٠ مساءً بتوقيت القاهرة"
+            description="ينبّهك لو لسه فيه مهام حالتها «لسه» أو «شغال» بعد الساعة ٩ مساءً."
+            checked={prefs.eveningReminder}
+            onChange={(checked) => onUpdatePrefs({ eveningReminder: checked })}
           />
         </div>
 
@@ -128,10 +146,10 @@ export function NotificationSheet({
           <button
             type="button"
             onClick={onTestNotification}
-            className="flex-1 min-h-[44px] px-4 py-2 rounded-xl border border-[#E6E0D4] dark:border-[#28373A] hover:bg-[#F7F4EE] dark:hover:bg-[#1F2C2F] text-sm font-semibold text-[#1B2A2F] dark:text-[#E8EFEF] inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+            className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-[#0F6B63]/10 hover:bg-[#0F6B63]/16 dark:bg-[#3CC1B1]/15 dark:hover:bg-[#3CC1B1]/22 border border-[#0F6B63]/25 dark:border-[#3CC1B1]/30 text-sm font-semibold text-[#0F6B63] dark:text-[#6EE0D2] inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Send className="w-4 h-4 text-[#0F6B63] dark:text-[#3CC1B1]" />
-            <span>اختبار الإشعار</span>
+            <Volume2 className="w-4 h-4" />
+            <span>اختبار الإشعار والصوت</span>
           </button>
           <button
             type="button"
