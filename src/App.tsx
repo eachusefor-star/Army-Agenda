@@ -1,0 +1,966 @@
+import {
+  QueryClient,
+  QueryClientProvider,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
+import {
+  Bell,
+  BellRing,
+  CalendarClock,
+  CheckSquare,
+  GraduationCap,
+  LogOut,
+  Moon,
+  Plus,
+  StickyNote,
+  Sun,
+  X,
+} from 'lucide-react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { useCallback, useEffect, useState } from 'react';
+import { Toaster, toast } from 'sonner';
+import { AuthGate } from './components/AuthGate';
+import { ChecklistView } from './components/ChecklistView';
+import { HistoryExportView } from './components/HistoryExportView';
+import { NoteFormSheet } from './components/NoteFormSheet';
+import { NotesView } from './components/NotesView';
+import { NotificationSheet } from './components/NotificationPopover';
+import { ProgressRing } from './components/ProgressRing';
+import { TaskFormSheet } from './components/TaskFormSheet';
+import { useCairoMidnight } from './hooks/useCairoMidnight';
+import { useNotifications } from './hooks/useNotifications';
+import { useRealtimeSync } from './hooks/useRealtimeSync';
+import { useTheme } from './hooks/useTheme';
+import { api, setAuthToken } from './lib/api';
+import { isSupabaseEnabled, supabase } from './lib/supabase';
+import { formatArabicDate, toArabicNumber } from './shared/cairoTime';
+import type {
+  DayDataResponse,
+  NoteItem,
+  NoteType,
+  TaskListType,
+  TaskLogItem,
+  TaskStatus,
+} from './shared/types';
+
+type ActiveTab = 'dean' | 'daily' | 'notes' | 'history';
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 15_000,
+      retry: 1,
+      refetchOnWindowFocus: true,
+    },
+  },
+});
+
+export default function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <MotionConfig reducedMotion="user">
+        <AgendaApp />
+        <Toaster
+          dir="rtl"
+          position="bottom-center"
+          richColors
+          closeButton
+          toastOptions={{
+            className: 'font-sans',
+          }}
+        />
+      </MotionConfig>
+    </QueryClientProvider>
+  );
+}
+
+function AgendaApp() {
+  const qc = useQueryClient();
+  const { theme, toggleTheme } = useTheme();
+  const [activeTab, setActiveTab] = useState<ActiveTab>('dean');
+
+  // Sheets state
+  const [taskSheetOpen, setTaskSheetOpen] = useState(false);
+  const [editingTask, setEditingTask] = useState<TaskLogItem | null>(null);
+  const [noteSheetOpen, setNoteSheetOpen] = useState(false);
+  const [editingNote, setEditingNote] = useState<NoteItem | null>(null);
+  const [notifSheetOpen, setNotifSheetOpen] = useState(false);
+
+  // Auth status query
+  const authQuery = useQuery({
+    queryKey: ['auth-status'],
+    queryFn: () => api.getAuthStatus(),
+    staleTime: 60_000,
+  });
+
+  const isAuthenticated = Boolean(authQuery.data?.authenticated);
+
+  useEffect(() => {
+    if (!isSupabaseEnabled || !supabase) return;
+    const { data } = supabase.auth.onAuthStateChange(() => {
+      void qc.invalidateQueries({ queryKey: ['auth-status'] });
+    });
+    return () => {
+      data.subscription.unsubscribe();
+    };
+  }, [qc]);
+
+  // Africa/Cairo midnight rollover (no cron)
+  const handleMidnightRollover = useCallback(
+    (newDate: string) => {
+      void qc.invalidateQueries({ queryKey: ['day'] });
+      void qc.invalidateQueries({ queryKey: ['history'] });
+      toast.info(`يوم جديد سعيد — ${formatArabicDate(newDate)}، تم تجديد المهام تلقائياً.`);
+    },
+    [qc]
+  );
+
+  const todayDate = useCairoMidnight(isAuthenticated, handleMidnightRollover);
+
+  // Today's tasks & logs query
+  const dayQuery = useQuery({
+    queryKey: ['day', todayDate],
+    queryFn: () => api.getDay(todayDate),
+    enabled: isAuthenticated,
+  });
+
+  // Persistent notes query
+  const notesQuery = useQuery({
+    queryKey: ['notes'],
+    queryFn: () => api.getNotes(),
+    enabled: isAuthenticated,
+  });
+
+  const deanTasks = dayQuery.data?.dean ?? [];
+  const dailyTasks = dayQuery.data?.daily ?? [];
+  const notes = notesQuery.data?.notes ?? [];
+
+  const allTodayTasks = [...deanTasks, ...dailyTasks];
+  const totalTodayCount = allTodayTasks.length;
+  const totalTodayDone = allTodayTasks.filter((t) => t.status === 'done').length;
+
+  // Focus-aware Web Notifications (9:00 PM Cairo pending tasks + live notes & @mentions)
+  const navigateToCoreTab = useCallback((tab: 'dean' | 'daily' | 'notes') => {
+    setActiveTab(tab);
+  }, []);
+
+  const notifications = useNotifications({
+    todayDate,
+    deanTasks,
+    dailyTasks,
+    onNavigateTab: navigateToCoreTab,
+  });
+
+  // Live WebSocket sync across browsers
+  useRealtimeSync({
+    enabled: isAuthenticated,
+    onEvent: notifications.handleRealtimeNotification,
+  });
+
+  // ---------------------------------------------------------------------------
+  // Optimistic Task Mutations (with rollback on error & Undo toast on delete)
+  // ---------------------------------------------------------------------------
+
+  const statusMutation = useMutation({
+    mutationFn: (vars: { taskId: string; status: TaskStatus; done_by?: number | null }) =>
+      api.updateLog(vars.taskId, {
+        log_date: todayDate,
+        status: vars.status,
+        done_by: vars.done_by,
+      }),
+    onMutate: async (vars) => {
+      await qc.cancelQueries({ queryKey: ['day', todayDate] });
+      const previous = qc.getQueryData<DayDataResponse>(['day', todayDate]);
+      if (previous) {
+        const updateList = (arr: TaskLogItem[]) =>
+          arr.map((item) => {
+            if (item.task_id !== vars.taskId) return item;
+            const nextDoneBy =
+              vars.status === 'done'
+                ? (vars.done_by ?? item.done_by ?? item.owner_id)
+                : null;
+            const nextDoneAt =
+              vars.status === 'done' ? (item.done_at ?? new Date().toISOString()) : null;
+            return {
+              ...item,
+              status: vars.status,
+              done_by: nextDoneBy,
+              done_at: nextDoneAt,
+            };
+          });
+
+        qc.setQueryData<DayDataResponse>(['day', todayDate], {
+          ...previous,
+          dean: updateList(previous.dean),
+          daily: updateList(previous.daily),
+        });
+      }
+      return { previous };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.previous) qc.setQueryData(['day', todayDate], ctx.previous);
+      toast.error('تعذر تحديث حالة المهمة، تم التراجع عن التغيير.');
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['day', todayDate] });
+    },
+  });
+
+  const createTaskMutation = useMutation({
+    mutationFn: (vars: { list: TaskListType; title: string; owner_id: number }) =>
+      api.createTask(vars),
+    onSuccess: () => {
+      setTaskSheetOpen(false);
+      setEditingTask(null);
+      toast.success('تمت إضافة المهمة بنجاح.');
+      void qc.invalidateQueries({ queryKey: ['day', todayDate] });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'تعذر إضافة المهمة.');
+    },
+  });
+
+  const updateTaskMutation = useMutation({
+    mutationFn: (vars: { taskId: string; title: string; owner_id: number }) =>
+      api.updateTask(vars.taskId, { title: vars.title, owner_id: vars.owner_id }),
+    onMutate: async (vars) => {
+      await qc.cancelQueries({ queryKey: ['day', todayDate] });
+      const previous = qc.getQueryData<DayDataResponse>(['day', todayDate]);
+      if (previous) {
+        const patch = (arr: TaskLogItem[]) =>
+          arr.map((t) =>
+            t.task_id === vars.taskId
+              ? { ...t, title_snapshot: vars.title, owner_id: vars.owner_id }
+              : t
+          );
+        qc.setQueryData<DayDataResponse>(['day', todayDate], {
+          ...previous,
+          dean: patch(previous.dean),
+          daily: patch(previous.daily),
+        });
+      }
+      return { previous };
+    },
+    onSuccess: () => {
+      setTaskSheetOpen(false);
+      setEditingTask(null);
+      toast.success('تم حفظ التعديل.');
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.previous) qc.setQueryData(['day', todayDate], ctx.previous);
+      toast.error('تعذر تعديل المهمة.');
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['day', todayDate] });
+    },
+  });
+
+  const deleteTaskMutation = useMutation({
+    mutationFn: (task: TaskLogItem) => api.deleteTask(task.task_id),
+    onMutate: async (task) => {
+      await qc.cancelQueries({ queryKey: ['day', todayDate] });
+      const previous = qc.getQueryData<DayDataResponse>(['day', todayDate]);
+      if (previous) {
+        qc.setQueryData<DayDataResponse>(['day', todayDate], {
+          ...previous,
+          dean: previous.dean.filter((t) => t.task_id !== task.task_id),
+          daily: previous.daily.filter((t) => t.task_id !== task.task_id),
+        });
+      }
+      return { previous };
+    },
+    onSuccess: (_res, task) => {
+      toast('تم حذف المهمة من الجدول اليومي', {
+        description: task.title_snapshot,
+        action: {
+          label: 'تراجع',
+          onClick: () => {
+            void api.restoreTask(task.task_id).then(() => {
+              void qc.invalidateQueries({ queryKey: ['day', todayDate] });
+              toast.success('تم استرجاع المهمة.');
+            });
+          },
+        },
+        duration: 6000,
+      });
+    },
+    onError: (_err, _task, ctx) => {
+      if (ctx?.previous) qc.setQueryData(['day', todayDate], ctx.previous);
+      toast.error('تعذر حذف المهمة.');
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['day', todayDate] });
+    },
+  });
+
+  const reorderMutation = useMutation({
+    mutationFn: (vars: { list: TaskListType; orderedIds: string[] }) =>
+      api.reorderTasks(vars.list, vars.orderedIds),
+    onMutate: async (vars) => {
+      await qc.cancelQueries({ queryKey: ['day', todayDate] });
+      const previous = qc.getQueryData<DayDataResponse>(['day', todayDate]);
+      if (previous) {
+        const currentList = previous[vars.list];
+        const map = new Map(currentList.map((i) => [i.task_id, i]));
+        const reordered = vars.orderedIds
+          .map((id, idx) => {
+            const item = map.get(id);
+            return item ? { ...item, position: idx } : null;
+          })
+          .filter((i): i is TaskLogItem => Boolean(i));
+
+        qc.setQueryData<DayDataResponse>(['day', todayDate], {
+          ...previous,
+          [vars.list]: reordered,
+        });
+      }
+      return { previous };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.previous) qc.setQueryData(['day', todayDate], ctx.previous);
+      toast.error('تعذر حفظ الترتيب الجديد.');
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['day', todayDate] });
+    },
+  });
+
+  // ---------------------------------------------------------------------------
+  // Optimistic Notes Mutations
+  // ---------------------------------------------------------------------------
+
+  const createNoteMutation = useMutation({
+    mutationFn: (vars: {
+      body: string;
+      type: NoteType | null;
+      note_date: string | null;
+      created_by: number | null;
+    }) => api.createNote(vars),
+    onSuccess: () => {
+      setNoteSheetOpen(false);
+      setEditingNote(null);
+      toast.success('تمت إضافة الملاحظة.');
+      void qc.invalidateQueries({ queryKey: ['notes'] });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'تعذر حفظ الملاحظة.');
+    },
+  });
+
+  const updateNoteMutation = useMutation({
+    mutationFn: (vars: {
+      noteId: string;
+      body?: string;
+      type?: NoteType | null;
+      note_date?: string | null;
+      is_done?: boolean;
+    }) =>
+      api.updateNote(vars.noteId, {
+        body: vars.body,
+        type: vars.type,
+        note_date: vars.note_date,
+        is_done: vars.is_done,
+      }),
+    onMutate: async (vars) => {
+      await qc.cancelQueries({ queryKey: ['notes'] });
+      const previous = qc.getQueryData<{ notes: NoteItem[] }>(['notes']);
+      if (previous) {
+        qc.setQueryData<{ notes: NoteItem[] }>(['notes'], {
+          notes: previous.notes.map((n) => {
+            if (n.id !== vars.noteId) return n;
+            const nextDone = vars.is_done !== undefined ? vars.is_done : n.is_done;
+            return {
+              ...n,
+              body: vars.body !== undefined ? vars.body : n.body,
+              type: vars.type !== undefined ? vars.type : n.type,
+              note_date: vars.note_date !== undefined ? vars.note_date : n.note_date,
+              is_done: nextDone,
+              done_at:
+                vars.is_done !== undefined
+                  ? nextDone
+                    ? new Date().toISOString()
+                    : null
+                  : n.done_at,
+            };
+          }),
+        });
+      }
+      return { previous };
+    },
+    onSuccess: (_res, vars) => {
+      if (vars.body !== undefined) {
+        setNoteSheetOpen(false);
+        setEditingNote(null);
+        toast.success('تم تعديل الملاحظة.');
+      }
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.previous) qc.setQueryData(['notes'], ctx.previous);
+      toast.error('تعذر تحديث الملاحظة.');
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['notes'] });
+    },
+  });
+
+  const archiveNoteMutation = useMutation({
+    mutationFn: (note: NoteItem) => api.archiveNote(note.id),
+    onMutate: async (note) => {
+      await qc.cancelQueries({ queryKey: ['notes'] });
+      const previous = qc.getQueryData<{ notes: NoteItem[] }>(['notes']);
+      if (previous) {
+        qc.setQueryData<{ notes: NoteItem[] }>(['notes'], {
+          notes: previous.notes.filter((n) => n.id !== note.id),
+        });
+      }
+      return { previous };
+    },
+    onSuccess: (_res, note) => {
+      toast('تمت أرشفة الملاحظة', {
+        description: note.body.slice(0, 70),
+        action: {
+          label: 'تراجع',
+          onClick: () => {
+            void api.restoreNote(note.id).then(() => {
+              void qc.invalidateQueries({ queryKey: ['notes'] });
+              toast.success('تم استرجاع الملاحظة.');
+            });
+          },
+        },
+        duration: 6000,
+      });
+    },
+    onError: (_err, _note, ctx) => {
+      if (ctx?.previous) qc.setQueryData(['notes'], ctx.previous);
+      toast.error('تعذر أرشفة الملاحظة.');
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['notes'] });
+    },
+  });
+
+  const handleLogout = async () => {
+    try {
+      await api.logout();
+    } finally {
+      setAuthToken(null);
+      qc.clear();
+      void qc.invalidateQueries({ queryKey: ['auth-status'] });
+      toast.info('تم تسجيل الخروج.');
+    }
+  };
+
+  // Loading auth status
+  if (authQuery.isLoading) {
+    return (
+      <div className="min-h-dvh bg-[#F7F4EE] dark:bg-[#101617] flex items-center justify-center">
+        <div className="w-8 h-8 rounded-full border-2 border-[#0F6B63] dark:border-[#3CC1B1] border-t-transparent animate-spin" />
+      </div>
+    );
+  }
+
+  // Auth Gate
+  if (!isAuthenticated && authQuery.data) {
+    return (
+      <AuthGate
+        status={authQuery.data}
+        onAuthenticated={() => {
+          void qc.invalidateQueries({ queryKey: ['auth-status'] });
+        }}
+      />
+    );
+  }
+
+  const currentTaskList: TaskListType = activeTab === 'daily' ? 'daily' : 'dean';
+  const openNotesCount = notes.filter((n) => !n.is_done).length;
+  const arabicTodayLabel = formatArabicDate(todayDate);
+
+  const openFabAction = () => {
+    if (activeTab === 'notes') {
+      setEditingNote(null);
+      setNoteSheetOpen(true);
+    } else {
+      setEditingTask(null);
+      setTaskSheetOpen(true);
+    }
+  };
+
+  const navItems: Array<{
+    id: ActiveTab;
+    label: string;
+    mobileLabel: string;
+    icon: typeof GraduationCap;
+    badge?: number;
+  }> = [
+    {
+      id: 'dean',
+      label: 'استقبال العميد',
+      mobileLabel: 'استقبال العميد',
+      icon: GraduationCap,
+      badge: deanTasks.filter((t) => t.status !== 'done').length,
+    },
+    {
+      id: 'daily',
+      label: 'المهام اليومية',
+      mobileLabel: 'المهام اليومية',
+      icon: CheckSquare,
+      badge: dailyTasks.filter((t) => t.status !== 'done').length,
+    },
+    {
+      id: 'notes',
+      label: 'ملاحظات',
+      mobileLabel: 'ملاحظات',
+      icon: StickyNote,
+      badge: openNotesCount,
+    },
+  ];
+
+  return (
+    <div className="min-h-dvh bg-[#F7F4EE] dark:bg-[#101617] text-[#1B2A2F] dark:text-[#E8EFEF] flex flex-col lg:flex-row">
+      {/* =====================================================================
+          DESKTOP RIGHT-SIDE SIDEBAR (RTL)
+         ===================================================================== */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-72 lg:shrink-0 border-e border-[#E6E0D4] dark:border-[#222F32] bg-[#FBF9F5] dark:bg-[#131B1D] sticky top-0 h-dvh no-print">
+        <div className="p-6 pb-5 border-b border-[#EFEAE0] dark:border-[#1E2A2D]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-[#0F6B63] dark:bg-[#3CC1B1] text-white dark:text-[#0E1818] flex items-center justify-center shrink-0">
+                <svg width="20" height="20" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+                  <rect x="4" y="5" width="20" height="19" rx="4" stroke="currentColor" strokeWidth="2.2" />
+                  <path d="M9 3V7M19 3V7M4 11H24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                  <path
+                    d="M10 17L13 20L18.5 14.5"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </div>
+              <span className="font-display text-xl font-extrabold tracking-tight whitespace-nowrap">
+                أجندة اليوم
+              </span>
+            </div>
+          </div>
+
+          {/* Cairo Date + Overall Progress Ring */}
+          <div className="mt-5 flex items-center gap-3.5">
+            <ProgressRing
+              completed={totalTodayDone}
+              total={totalTodayCount}
+              size={50}
+              strokeWidth={4.5}
+              label="إنجاز اليوم الكلي"
+            />
+            <div className="min-w-0">
+              <div className="font-display text-sm font-bold text-[#1B2A2F] dark:text-[#E8EFEF] truncate">
+                {arabicTodayLabel}
+              </div>
+              <div className="text-xs text-[#6B7776] dark:text-[#96A8A7] tabular-nums mt-0.5">
+                خلص {toArabicNumber(totalTodayDone)} من {toArabicNumber(totalTodayCount)} مهمة
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Navigation Links */}
+        <nav className="flex-1 p-4 space-y-1.5" aria-label="التنقل الرئيسي">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#0F6B63]/12 dark:bg-[#3CC1B1]/15 text-[#0F6B63] dark:text-[#52D9C9]'
+                    : 'text-[#1B2A2F] dark:text-[#D5E1E1] hover:bg-[#F2EEE6] dark:hover:bg-[#1B2629]'
+                }`}
+              >
+                <span className="flex items-center gap-3 whitespace-nowrap">
+                  <Icon className="w-[18px] h-[18px] shrink-0" />
+                  <span>{item.label}</span>
+                </span>
+                {typeof item.badge === 'number' && item.badge > 0 && (
+                  <span
+                    className={`text-xs font-display font-bold tabular-nums ${
+                      active
+                        ? 'text-[#0F6B63] dark:text-[#52D9C9]'
+                        : 'text-[#6B7776] dark:text-[#8E9F9E]'
+                    }`}
+                  >
+                    {toArabicNumber(item.badge)}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+
+          <div className="pt-3 mt-3 border-t border-[#EFEAE0] dark:border-[#1E2A2D]">
+            <button
+              type="button"
+              onClick={() => setActiveTab('history')}
+              className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition-colors cursor-pointer ${
+                activeTab === 'history'
+                  ? 'bg-[#0F6B63]/12 dark:bg-[#3CC1B1]/15 text-[#0F6B63] dark:text-[#52D9C9]'
+                  : 'text-[#1B2A2F] dark:text-[#D5E1E1] hover:bg-[#F2EEE6] dark:hover:bg-[#1B2629]'
+              }`}
+            >
+              <CalendarClock className="w-[18px] h-[18px] shrink-0" />
+              <span className="whitespace-nowrap">السجل والتصدير</span>
+            </button>
+          </div>
+        </nav>
+
+        {/* Footer Controls */}
+        <div className="p-4 border-t border-[#EFEAE0] dark:border-[#1E2A2D] space-y-1.5">
+          <button
+            type="button"
+            onClick={() => setNotifSheetOpen(true)}
+            className="w-full min-h-[44px] px-3.5 rounded-xl text-sm font-medium text-[#1B2A2F] dark:text-[#D5E1E1] hover:bg-[#F2EEE6] dark:hover:bg-[#1B2629] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-2.5">
+              {notifications.permission === 'granted' ? (
+                <BellRing className="w-4 h-4 text-[#0F6B63] dark:text-[#3CC1B1]" />
+              ) : (
+                <Bell className="w-4 h-4 text-[#6B7776] dark:text-[#8E9F9E]" />
+              )}
+              <span>التنبيهات</span>
+            </span>
+            <span className="text-[11px] text-[#6B7776] dark:text-[#8E9F9E]">
+              {notifications.permission === 'granted' ? 'مفعّلة' : 'إعداد'}
+            </span>
+          </button>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={theme === 'dark' ? 'التبديل إلى الوضع الفاتح' : 'التبديل إلى الوضع الداكن'}
+              className="flex-1 min-h-[44px] px-3 rounded-xl text-xs font-medium text-[#6B7776] dark:text-[#96A8A7] hover:text-[#1B2A2F] dark:hover:text-[#E8EFEF] hover:bg-[#F2EEE6] dark:hover:bg-[#1B2629] inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              <span>{theme === 'dark' ? 'وضع فاتح' : 'وضع داكن'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              aria-label="تسجيل الخروج"
+              className="min-h-[44px] min-w-[44px] px-3 rounded-xl text-xs font-medium text-[#6B7776] dark:text-[#96A8A7] hover:text-[#C2410C] dark:hover:text-[#F87171] hover:bg-[#C2410C]/8 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>خروج</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* =====================================================================
+          MOBILE STICKY HEADER (<= 56px to respect 15% mobile sticky cap)
+         ===================================================================== */}
+      <header className="lg:hidden sticky top-0 z-30 h-14 px-4 bg-[#F7F4EE]/92 dark:bg-[#101617]/92 backdrop-blur-md border-b border-[#E6E0D4] dark:border-[#222F32] flex items-center justify-between gap-3 no-print">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <ProgressRing
+            completed={totalTodayDone}
+            total={totalTodayCount}
+            size={36}
+            strokeWidth={3.5}
+          />
+          <div className="min-w-0">
+            <div className="font-display text-sm font-extrabold text-[#1B2A2F] dark:text-[#E8EFEF] leading-tight truncate">
+              {arabicTodayLabel}
+            </div>
+            <div className="text-[11px] text-[#6B7776] dark:text-[#96A8A7] leading-tight truncate">
+              أجندة اليوم
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveTab(activeTab === 'history' ? 'dean' : 'history')}
+            aria-label="السجل والتصدير"
+            className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+              activeTab === 'history'
+                ? 'text-[#0F6B63] dark:text-[#3CC1B1] bg-[#0F6B63]/10 dark:bg-[#3CC1B1]/15'
+                : 'text-[#6B7776] dark:text-[#96A8A7]'
+            }`}
+          >
+            <CalendarClock className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setNotifSheetOpen(true)}
+            aria-label="إعدادات التنبيهات"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] dark:text-[#96A8A7] cursor-pointer"
+          >
+            {notifications.permission === 'granted' ? (
+              <BellRing className="w-5 h-5 text-[#0F6B63] dark:text-[#3CC1B1]" />
+            ) : (
+              <Bell className="w-5 h-5" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={theme === 'dark' ? 'الوضع الفاتح' : 'الوضع الداكن'}
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] dark:text-[#96A8A7] cursor-pointer"
+          >
+            {theme === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+          </button>
+        </div>
+      </header>
+
+      {/* =====================================================================
+          MAIN EDITORIAL CONTENT STREAM (max-w-3xl centered)
+         ===================================================================== */}
+      <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-10 pt-5 sm:pt-8 pb-28 lg:pb-12">
+        <div className="max-w-3xl mx-auto">
+          {/* Calm Focus-Aware 9:00 PM Cairo Pending Tasks Banner */}
+          <AnimatePresence>
+            {notifications.eveningBanner.visible && (
+              <motion.div
+                initial={{ opacity: 0, y: -10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                className="mb-5 rounded-2xl bg-[#FFF8EB] dark:bg-[#2A2215] border border-[#B7791F]/35 dark:border-[#D69E2E]/40 p-4 flex items-start justify-between gap-3 no-print"
+                role="status"
+              >
+                <div className="space-y-1">
+                  <div className="font-display text-sm font-bold text-[#8A5A11] dark:text-[#F4CB7C]">
+                    تذكير المساء (بعد ٩:٠٠ مساءً بتوقيت القاهرة)
+                  </div>
+                  <p className="text-xs text-[#6B5022] dark:text-[#DEC28F] leading-relaxed">
+                    لسه فيه {toArabicNumber(notifications.eveningBanner.pendingCount)} مهام مفتوحة اليوم
+                    {notifications.eveningBanner.deanPending > 0 &&
+                      ` (${toArabicNumber(notifications.eveningBanner.deanPending)} استقبال العميد)`}
+                    {notifications.eveningBanner.dailyPending > 0 &&
+                      ` (${toArabicNumber(notifications.eveningBanner.dailyPending)} مهام يومية)`}
+                    .
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={notifications.dismissEveningBanner}
+                  aria-label="إغلاق التذكير"
+                  className="min-h-[40px] min-w-[40px] -me-1 -mt-1 inline-flex items-center justify-center rounded-xl text-[#8A5A11] dark:text-[#F4CB7C] hover:bg-[#B7791F]/10 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {activeTab === 'dean' && (
+            <ChecklistView
+              list="dean"
+              title="استقبال العميد"
+              subtitle="تجهيزات ومهام الاستقبال اليومية — تتجدد تلقائياً منتصف الليل بتوقيت القاهرة."
+              items={deanTasks}
+              isLoading={dayQuery.isLoading}
+              onAddClick={() => {
+                setEditingTask(null);
+                setTaskSheetOpen(true);
+              }}
+              onEditClick={(item) => {
+                setEditingTask(item);
+                setTaskSheetOpen(true);
+              }}
+              onDelete={(item) => deleteTaskMutation.mutate(item)}
+              onStatusChange={(item, nextStatus) =>
+                statusMutation.mutate({
+                  taskId: item.task_id,
+                  status: nextStatus,
+                  done_by: nextStatus === 'done' ? item.owner_id : null,
+                })
+              }
+              onDoneByChange={(item, doneBy) =>
+                statusMutation.mutate({
+                  taskId: item.task_id,
+                  status: 'done',
+                  done_by: doneBy,
+                })
+              }
+              onReorder={(orderedIds) => reorderMutation.mutate({ list: 'dean', orderedIds })}
+            />
+          )}
+
+          {activeTab === 'daily' && (
+            <ChecklistView
+              list="daily"
+              title="المهام اليومية"
+              subtitle="الروتين اليومي المتكرر للفريق — جاهز كل صباح بدون إعادة كتابة."
+              items={dailyTasks}
+              isLoading={dayQuery.isLoading}
+              onAddClick={() => {
+                setEditingTask(null);
+                setTaskSheetOpen(true);
+              }}
+              onEditClick={(item) => {
+                setEditingTask(item);
+                setTaskSheetOpen(true);
+              }}
+              onDelete={(item) => deleteTaskMutation.mutate(item)}
+              onStatusChange={(item, nextStatus) =>
+                statusMutation.mutate({
+                  taskId: item.task_id,
+                  status: nextStatus,
+                  done_by: nextStatus === 'done' ? item.owner_id : null,
+                })
+              }
+              onDoneByChange={(item, doneBy) =>
+                statusMutation.mutate({
+                  taskId: item.task_id,
+                  status: 'done',
+                  done_by: doneBy,
+                })
+              }
+              onReorder={(orderedIds) => reorderMutation.mutate({ list: 'daily', orderedIds })}
+            />
+          )}
+
+          {activeTab === 'notes' && (
+            <NotesView
+              notes={notes}
+              isLoading={notesQuery.isLoading}
+              onAddClick={() => {
+                setEditingNote(null);
+                setNoteSheetOpen(true);
+              }}
+              onEditClick={(note) => {
+                setEditingNote(note);
+                setNoteSheetOpen(true);
+              }}
+              onToggleDone={(note) =>
+                updateNoteMutation.mutate({
+                  noteId: note.id,
+                  is_done: !note.is_done,
+                })
+              }
+              onArchive={(note) => archiveNoteMutation.mutate(note)}
+            />
+          )}
+
+          {activeTab === 'history' && <HistoryExportView todayDate={todayDate} />}
+        </div>
+      </main>
+
+      {/* =====================================================================
+          MOBILE FLOATING "+ إضافة" BUTTON (on tabs 1-3)
+         ===================================================================== */}
+      {activeTab !== 'history' && (
+        <button
+          type="button"
+          onClick={openFabAction}
+          aria-label={activeTab === 'notes' ? 'إضافة ملاحظة جديدة' : 'إضافة مهمة جديدة'}
+          className="sm:hidden fixed bottom-20 end-4 z-30 min-h-[48px] px-5 rounded-full bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818] font-display font-bold text-sm shadow-lg shadow-[#0F6B63]/25 inline-flex items-center gap-2 active:scale-95 transition-transform cursor-pointer no-print"
+        >
+          <Plus className="w-5 h-5" />
+          <span>إضافة</span>
+        </button>
+      )}
+
+      {/* =====================================================================
+          MOBILE FIXED BOTTOM TAB BAR (3 Tabs)
+         ===================================================================== */}
+      <nav
+        aria-label="أقسام التطبيق"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#141D1F]/95 backdrop-blur-md border-t border-[#E6E0D4] dark:border-[#222F32] pb-safe no-print"
+      >
+        <div className="grid grid-cols-3 h-16 items-center">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`h-full flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+                  active
+                    ? 'text-[#0F6B63] dark:text-[#3CC1B1]'
+                    : 'text-[#6B7776] dark:text-[#8E9F9E]'
+                }`}
+              >
+                <Icon className="w-5 h-5" strokeWidth={active ? 2.4 : 1.9} />
+                <span className="text-[11px] font-display font-bold leading-none whitespace-nowrap">
+                  {item.mobileLabel}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* =====================================================================
+          MODALS / BOTTOM SHEETS
+         ===================================================================== */}
+      <TaskFormSheet
+        open={taskSheetOpen}
+        list={editingTask ? editingTask.list : currentTaskList}
+        editingTask={editingTask}
+        submitting={createTaskMutation.isPending || updateTaskMutation.isPending}
+        onClose={() => {
+          setTaskSheetOpen(false);
+          setEditingTask(null);
+        }}
+        onSubmit={(values) => {
+          if (editingTask) {
+            updateTaskMutation.mutate({
+              taskId: editingTask.task_id,
+              title: values.title,
+              owner_id: values.owner_id,
+            });
+          } else {
+            createTaskMutation.mutate({
+              list: currentTaskList,
+              title: values.title,
+              owner_id: values.owner_id,
+            });
+          }
+        }}
+      />
+
+      <NoteFormSheet
+        open={noteSheetOpen}
+        editingNote={editingNote}
+        submitting={createNoteMutation.isPending || updateNoteMutation.isPending}
+        onClose={() => {
+          setNoteSheetOpen(false);
+          setEditingNote(null);
+        }}
+        onSubmit={(values) => {
+          if (editingNote) {
+            updateNoteMutation.mutate({
+              noteId: editingNote.id,
+              body: values.body,
+              type: values.type,
+              note_date: values.note_date,
+            });
+          } else {
+            createNoteMutation.mutate(values);
+          }
+        }}
+      />
+
+      <NotificationSheet
+        open={notifSheetOpen}
+        onClose={() => setNotifSheetOpen(false)}
+        permission={notifications.permission}
+        prefs={notifications.prefs}
+        onUpdatePrefs={notifications.updatePrefs}
+        onRequestPermission={notifications.requestPermission}
+        onTestNotification={notifications.triggerTestNotification}
+        onCheckEveningNow={() => notifications.checkEveningPending(true)}
+      />
+    </div>
+  );
+}

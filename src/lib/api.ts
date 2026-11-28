@@ -1,0 +1,214 @@
+import type {
+  DayDataResponse,
+  ExportDataResponse,
+  HistoryResponse,
+  NoteItem,
+  NoteType,
+  TaskListType,
+  TaskLogItem,
+  TaskStatus,
+} from '../shared/types';
+import { isSupabaseEnabled } from './supabase';
+import { supabaseApi } from './supabaseApi';
+
+// Per-tab client identifier so incoming WebSocket broadcasts ignore self-originated notifications
+export const CLIENT_ID =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `tab-${Math.random().toString(36).slice(2, 11)}`;
+
+// Keep Bearer token strictly in JS memory (never localStorage/sessionStorage)
+let memoryAuthToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  memoryAuthToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return memoryAuthToken;
+}
+
+export interface AuthStatusResponse {
+  authenticated: boolean;
+  email: string | null;
+  mode: 'team' | 'preview' | null;
+  configured: boolean;
+  previewAllowed: boolean;
+  hintEmail: string | null;
+  missingSupabaseConfig?: boolean;
+}
+
+async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers);
+  headers.set('X-Requested-With', 'XMLHttpRequest');
+  headers.set('X-Client-Id', CLIENT_ID);
+  if (options.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (memoryAuthToken) {
+    headers.set('Authorization', `Bearer ${memoryAuthToken}`);
+  }
+
+  const response = await fetch(url, {
+    ...options,
+    headers,
+    credentials: 'include',
+  });
+
+  if (!response.ok) {
+    let message = 'حدث خطأ غير متوقع، حاول مرة تانية.';
+    try {
+      const errBody = (await response.json()) as { error?: string };
+      if (errBody?.error) message = errBody.error;
+    } catch {
+      // ignore json parse error
+    }
+    const error = new Error(message) as Error & { status?: number };
+    error.status = response.status;
+    throw error;
+  }
+
+  return (await response.json()) as T;
+}
+
+const expressApi = {
+  // Auth
+  getAuthStatus: async (): Promise<AuthStatusResponse> => {
+    try {
+      const response = await fetch('/api/auth/status', {
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'include',
+      });
+      const contentType = response.headers.get('content-type') || '';
+      if (!response.ok || !contentType.includes('application/json')) {
+        return {
+          authenticated: false,
+          email: null,
+          mode: null,
+          configured: false,
+          previewAllowed: false,
+          hintEmail: null,
+          missingSupabaseConfig: true,
+        };
+      }
+      return (await response.json()) as AuthStatusResponse;
+    } catch {
+      return {
+        authenticated: false,
+        email: null,
+        mode: null,
+        configured: false,
+        previewAllowed: false,
+        hintEmail: null,
+        missingSupabaseConfig: true,
+      };
+    }
+  },
+  setupTeam: (email: string, password: string) =>
+    apiFetch<{ ok: boolean; email: string; mode: 'team'; token: string }>('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+  login: (email: string, password: string) =>
+    apiFetch<{ ok: boolean; email: string; mode: 'team'; token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+  previewLogin: () =>
+    apiFetch<{ ok: boolean; email: string; mode: 'preview'; token: string }>('/api/auth/preview', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  logout: () =>
+    apiFetch<{ ok: boolean }>('/api/auth/logout', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  // Days & Tasks
+  ensureDayLogs: (date: string) =>
+    apiFetch<{ date: string; inserted: number }>('/api/days/ensure', {
+      method: 'POST',
+      body: JSON.stringify({ date }),
+    }),
+  getDay: (date: string) => apiFetch<DayDataResponse>(`/api/days/${encodeURIComponent(date)}`),
+  createTask: (payload: { list: TaskListType; title: string; owner_id: number }) =>
+    apiFetch<TaskLogItem>('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, clientId: CLIENT_ID }),
+    }),
+  updateTask: (taskId: string, payload: { title?: string; owner_id?: number }) =>
+    apiFetch<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ ...payload, clientId: CLIENT_ID }),
+    }),
+  reorderTasks: (list: TaskListType, orderedIds: string[]) =>
+    apiFetch<{ ok: boolean }>('/api/tasks/reorder', {
+      method: 'PATCH',
+      body: JSON.stringify({ list, orderedIds, clientId: CLIENT_ID }),
+    }),
+  deleteTask: (taskId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'DELETE',
+    }),
+  restoreTask: (taskId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ clientId: CLIENT_ID }),
+    }),
+  updateLog: (
+    taskId: string,
+    payload: { log_date: string; status?: TaskStatus; done_by?: number | null }
+  ) =>
+    apiFetch<TaskLogItem>(`/api/logs/${encodeURIComponent(taskId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ ...payload, clientId: CLIENT_ID }),
+    }),
+
+  // Notes
+  getNotes: () => apiFetch<{ notes: NoteItem[] }>('/api/notes'),
+  createNote: (payload: {
+    body: string;
+    type?: NoteType | null;
+    note_date?: string | null;
+    created_by?: number | null;
+  }) =>
+    apiFetch<NoteItem>('/api/notes', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, clientId: CLIENT_ID }),
+    }),
+  updateNote: (
+    noteId: string,
+    payload: {
+      body?: string;
+      type?: NoteType | null;
+      note_date?: string | null;
+      is_done?: boolean;
+    }
+  ) =>
+    apiFetch<NoteItem>(`/api/notes/${encodeURIComponent(noteId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ ...payload, clientId: CLIENT_ID }),
+    }),
+  archiveNote: (noteId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/notes/${encodeURIComponent(noteId)}`, {
+      method: 'DELETE',
+    }),
+  restoreNote: (noteId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/notes/${encodeURIComponent(noteId)}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ clientId: CLIENT_ID }),
+    }),
+
+  // History & Export
+  getHistory: (date: string) =>
+    apiFetch<HistoryResponse>(`/api/history?date=${encodeURIComponent(date)}`),
+  getExportData: (from: string, to: string) =>
+    apiFetch<ExportDataResponse>(
+      `/api/export?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+    ),
+};
+
+// Automatically uses Supabase when VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY are configured,
+// and falls back seamlessly to the local Express backend otherwise.
+export const api = isSupabaseEnabled ? supabaseApi : expressApi;

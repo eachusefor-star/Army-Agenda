@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>أجندة اليوم — جدول المهام اليومي للفريق</title>
+    <meta
+      name="description"
+      content="أجندة يومية تشاركية باللغة العربية لفريق العمل مع تجديد تلقائي منتصف الليل بتوقيت القاهرة، سجل تاريخي، طباعة PDF، وتصدير Excel."
+    />
+    <meta property="og:title" content="أجندة اليوم — جدول المهام اليومي للفريق" />
+    <meta
+      property="og:description"
+      content="أجندة يومية تشاركية باللغة العربية لفريق العمل مع تجديد تلقائي منتصف الليل بتوقيت القاهرة، سجل تاريخي، طباعة PDF، وتصدير Excel."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;600;700;800&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('agenda-theme');
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          if (stored === 'dark' || (!stored && prefersDark)) {
+            document.documentElement.classList.add('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#F7F4EE] text-[#1B2A2F] dark:bg-[#101617] dark:text-[#E8EFEF] antialiased selection:bg-[#0F6B63]/20 dark:selection:bg-[#3CC1B1]/25">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,182 @@
+export const CAIRO_TIMEZONE = 'Africa/Cairo';
+
+const cairoDateFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: CAIRO_TIMEZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+const cairoPartsFormatter = new Intl.DateTimeFormat('en-GB', {
+  timeZone: CAIRO_TIMEZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
+const cairoTimeArabicFormatter = new Intl.DateTimeFormat('ar-EG', {
+  timeZone: CAIRO_TIMEZONE,
+  hour: 'numeric',
+  minute: '2-digit',
+  hour12: true,
+});
+
+const arabicWeekdayDayMonthFormatter = new Intl.DateTimeFormat('ar-EG', {
+  timeZone: 'UTC',
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long',
+});
+
+const arabicFullDateFormatter = new Intl.DateTimeFormat('ar-EG', {
+  timeZone: 'UTC',
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric',
+});
+
+const arabicShortDateFormatter = new Intl.DateTimeFormat('ar-EG', {
+  timeZone: 'UTC',
+  day: 'numeric',
+  month: 'short',
+});
+
+/**
+ * Single source of truth for today's YYYY-MM-DD calendar date in Africa/Cairo.
+ * Never uses a fixed UTC offset so DST transitions are always respected.
+ */
+export function cairoToday(now: Date = new Date()): string {
+  return cairoDateFormatter.format(now);
+}
+
+/**
+ * Returns Cairo calendar date shifted by `daysDelta` days (e.g., -1 for yesterday).
+ */
+export function cairoDateOffset(daysDelta: number, now: Date = new Date()): string {
+  const today = cairoToday(now);
+  const [y, m, d] = today.split('-').map(Number);
+  const utcDate = new Date(Date.UTC(y, m - 1, d + daysDelta));
+  const yy = utcDate.getUTCFullYear();
+  const mm = String(utcDate.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(utcDate.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+/**
+ * Returns current wall-clock hour, minute, second, and YYYY-MM-DD in Africa/Cairo.
+ */
+export function cairoClock(now: Date = new Date()): {
+  dateStr: string;
+  hour: number;
+  minute: number;
+  second: number;
+} {
+  const parts = cairoPartsFormatter.formatToParts(now);
+  const get = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((p) => p.type === type)?.value ?? '0');
+
+  const year = get('year');
+  const month = String(get('month')).padStart(2, '0');
+  const day = String(get('day')).padStart(2, '0');
+  const rawHour = get('hour');
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = get('minute');
+  const second = get('second');
+
+  return {
+    dateStr: `${year}-${month}-${day}`,
+    hour,
+    minute,
+    second,
+  };
+}
+
+/**
+ * Computes accurate milliseconds until the next 00:00:01 Africa/Cairo,
+ * handling DST boundaries safely by stepping forward if needed.
+ */
+export function msUntilNextCairoMidnight(now: Date = new Date()): number {
+  const clock = cairoClock(now);
+  const secondsPassed = clock.hour * 3600 + clock.minute * 60 + clock.second;
+  // Estimate remaining ms to midnight + 1.5s buffer
+  const roughMs = Math.max(2000, (86400 - secondsPassed) * 1000 + 1500);
+  // Check if DST makes roughMs land on same date or skip slightly; refine cleanly
+  const probe = new Date(now.getTime() + roughMs);
+  if (cairoToday(probe) === clock.dateStr) {
+    // Fall-back DST day (25 hours): add 1 hour
+    return roughMs + 3600 * 1000;
+  }
+  // Check 1 hour earlier for spring-forward DST day (23 hours)
+  if (roughMs > 3600 * 1000 + 5000) {
+    const earlierProbe = new Date(now.getTime() + roughMs - 3600 * 1000);
+    if (cairoToday(earlierProbe) !== clock.dateStr) {
+      return roughMs - 3600 * 1000;
+    }
+  }
+  return roughMs;
+}
+
+/**
+ * Returns milliseconds until 21:00 (9:00 PM) Africa/Cairo today.
+ * If Cairo time is already >= 21:00 today, returns 0.
+ */
+export function msUntilCairo9PM(now: Date = new Date()): number {
+  const clock = cairoClock(now);
+  if (clock.hour >= 21) return 0;
+  const secondsPassed = clock.hour * 3600 + clock.minute * 60 + clock.second;
+  const targetSeconds = 21 * 3600;
+  return Math.max(1000, (targetSeconds - secondsPassed) * 1000 + 1000);
+}
+
+/**
+ * Formats an ISO YYYY-MM-DD date string in natural Arabic (e.g., "السبت ٢٨ نوفمبر").
+ */
+export function formatArabicDate(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  return arabicWeekdayDayMonthFormatter.format(new Date(Date.UTC(y, m - 1, d, 12)));
+}
+
+/**
+ * Formats an ISO YYYY-MM-DD date string with year (e.g., "السبت ٢٨ نوفمبر ٢٠٢٦").
+ */
+export function formatArabicFullDate(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  return arabicFullDateFormatter.format(new Date(Date.UTC(y, m - 1, d, 12)));
+}
+
+/**
+ * Formats an ISO YYYY-MM-DD date string compactly (e.g., "٢٨ نوفمبر").
+ */
+export function formatArabicShortDate(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  return arabicShortDateFormatter.format(new Date(Date.UTC(y, m - 1, d, 12)));
+}
+
+/**
+ * Formats an ISO timestamp string to Cairo wall-clock time with Arabic-Indic numerals.
+ */
+export function formatCairoTime(isoTimestamp: string | null | undefined): string {
+  if (!isoTimestamp) return '';
+  const date = new Date(isoTimestamp);
+  if (Number.isNaN(date.getTime())) return '';
+  return cairoTimeArabicFormatter.format(date);
+}
+
+/**
+ * Formats a number using Arabic-Indic numerals via toLocaleString('ar-EG').
+ */
+export function toArabicNumber(value: number): string {
+  return value.toLocaleString('ar-EG');
+}
+
+export function isValidIsoDate(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value);
+}

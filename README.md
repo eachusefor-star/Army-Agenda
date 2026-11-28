@@ -1,11 +1,70 @@
-<div align="center">
+# أجندة اليوم — دليل التشغيل والنشر
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+تطبيق ويب عربي بالكامل (RTL) لإدارة الأجندة والمهام اليومية لفريق العمل (**مازن، عبدالرحمن، عمرو، لبيب**) مع تجديد تلقائي يومياً منتصف الليل بتوقيت القاهرة (`Africa/Cairo`)، مزامنة لحظية بين الأجهزة، إشعارات ذكية بعد الساعة ٩ مساءً للمهام غير المكتملة وللملاحظات والإشارات (`@الاسم`)، سجل تاريخي يومي، طباعة/PDF عربي، وتصدير Excel متعدد الأوراق.
 
-  <h1>Built with AI Studio</h2>
+---
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## المميزات الأساسية
+- **استقبال العميد & المهام اليومية**: قوائم مهام دائمة لا تحتاج لإعادة كتابتها يومياً، تبدأ تلقائياً بحالة **«لسه»** كل يوم الساعة ١٢:٠٠ منتصف الليل بتوقيت القاهرة مع حفظ سجل كل يوم سابق دون فقدان.
+- **ملاحظات الفريق**: ملاحظات مستمرة (لا تُمسح يومياً) بنوع اختياري (**عامة / هام / بدون نوع**) وتاريخ اختياري وإمكانية الإشارة لأعضاء الفريق (`@مازن`, `@عبدالرحمن`, `@عمرو`, `@لبيب`).
+- **تنبيهات ذكية تحترم تركيزك (Web Notifications)**:
+  - تنبيه بعد الساعة ٩:٠٠ مساءً بتوقيت القاهرة إذا بقيت مهام بحالة «لسه» أو «شغال».
+  - تنبيه لحظي عند إضافة ملاحظة جديدة أو عند الإشارة لأحد أعضاء الفريق.
+  - يظهر كإشعار متصفح عند عدم التركيز على التبويب، وكتنبيه هادئ داخل التطبيق أثناء العمل.
+- **السجل والتصدير**: استعراض أي يوم سابق (للقراءة فقط)، طباعة تقرير يومي عربي جاهز للـ PDF، وتصدير ملف Excel (`.xlsx`) منظم من اليمين لليسار بأربع أوراق عمل (**ملخص، استقبال العميد، المهام اليومية، الملاحظات**).
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+---
 
-</div>
+## خطوات النشر المجاني (Supabase Free + Vercel Hobby)
+
+### ١. إنشاء مشروع Supabase وتشغيل قاعدة البيانات
+1. أنشئ مشروعاً جديداً على [Supabase](https://supabase.com) واختر أقرب منطقة أوروبية (مثل **Frankfurt / Central EU**).
+2. من القائمة الجانبية افتح **SQL Editor** ثم انسخ محتوى الملف `supabase/migrations/0001_init.sql` بالكامل واضغط **Run**.
+   - هذا الملف ذاتي الاكتفاء: يُنشئ الجداول والفهارس ودالة `ensure_day_logs(date)`، ويُفعّل **Row Level Security (RLS)** على كل جدول، ويمنح الصلاحيات لدور `authenticated` و `service_role` فقط دون أي صلاحيات لـ `anon`.
+3. من **Authentication → Users** اضغط **Add user → Create new user** وأنشئ حساباً موحداً واحداً للفريق (بريد إلكتروني + كلمة مرور قوية).
+4. تأكد من تعطيل التسجيل المفتوح من **Authentication → Providers → Email** إذا أردت حصر الدخول على الحساب الموحّد فقط.
+
+### ٢. إعداد متغيرات البيئة (`.env.local`)
+1. من لوحة Supabase افتح **Project Settings → API** وانسخ:
+   - **Project URL**
+   - **anon / public key** (لا تضع `service_role` أبداً في المتصفح).
+2. انسخ `.env.example` إلى `.env.local` وضع القيم:
+   ```env
+   NEXT_PUBLIC_SUPABASE_URL="https://YOUR_PROJECT_REF.supabase.co"
+   NEXT_PUBLIC_SUPABASE_ANON_KEY="YOUR_SUPABASE_ANON_KEY"
+   VITE_SUPABASE_URL="https://YOUR_PROJECT_REF.supabase.co"
+   VITE_SUPABASE_ANON_KEY="YOUR_SUPABASE_ANON_KEY"
+   TEAM_EMAIL="team@example.com"
+   TEAM_PASSWORD="STRONG_TEAM_PASSWORD"
+   ```
+
+### ٣. الرفع على GitHub والربط مع Vercel
+1. ارفع المشروع إلى مستودع GitHub:
+   ```bash
+   git init
+   git add .
+   git commit -m "Initial commit: أجندة اليوم"
+   git push -u origin main
+   ```
+2. افتح [Vercel](https://vercel.com) واضغط **Add New → Project** واختر المستودع (سيتم التعرف تلقائياً على إعدادات `vercel.json`: Framework = **Vite**, Build = `npm run build`, Output = `dist`).
+3. اربط Supabase بـ Vercel بأي من الطريقتين:
+   - **الطريقة اليدوية (الأسرع)**: في **Environment Variables** أضف:
+     - `VITE_SUPABASE_URL` = رابط مشروع Supabase (`https://xxxx.supabase.co`)
+     - `VITE_SUPABASE_ANON_KEY` = مفتاح `anon / public` فقط (لا تضع `service_role` أبداً)
+   - **أو عبر تكامل Vercel Marketplace**: أضف تكامل **Supabase** ليربط `NEXT_PUBLIC_SUPABASE_URL` و `NEXT_PUBLIC_SUPABASE_ANON_KEY` تلقائياً (التطبيق يدعم الاسمين معاً).
+4. اضغط **Deploy**.
+5. بعد النشر انسخ رابط Vercel (مثل `https://your-app.vercel.app`) وضعه في Supabase داخل **Authentication → URL Configuration → Site URL**.
+6. تأكد من عمل وظيفة التنشيط اليومية بزيارة `https://your-app.vercel.app/api/keepalive` (مجدولة تلقائياً في `vercel.json` الساعة `0 3 * * *` عبر `/api/keepalive.ts`).
+
+---
+
+## قائمة التحقق السريع بعد النشر (Smoke Test Checklist)
+- [ ] تسجيل الدخول بالحساب الموحّد للفريق وبقاء الجلسة فعّالة بعد إعادة تحميل الصفحة.
+- [ ] إضافة مهمة في «استقبال العميد» و«المهام اليومية»، تعديلها، سحبها لإعادة الترتيب، وحذفها مع تجربة زر **«تراجع»**.
+- [ ] تغيير حالة مهمة إلى **«خلص»** والتأكد من ظهور خانة **«نفّذها»** تلقائياً باسم المسؤول وتسجيل وقت القاهرة.
+- [ ] إضافة ملاحظة بدون نوع وبدون تاريخ والتأكد من حفظها بنجاح، وتجربة الإشارة `@مازن`.
+- [ ] فتح التطبيق في متصفحين مختلفين والتأكد من ظهور التغييرات لحظياً في المتصفح الآخر.
+- [ ] فتح **«السجل والتصدير»** واختيار يوم سابق والتأكد من ظهور البيانات للقراءة فقط.
+- [ ] تجربة **«طباعة / PDF»** ليوم واحد والتأكد من وضوح الخط العربي وتنسيق RTL.
+- [ ] تصدير ملف **Excel (.xlsx)** لفترة محددة وفتحه للتأكد من الأوراق الأربع (ملخص، استقبال العميد، المهام اليومية، الملاحظات) واتجاه RTL والفلاتر.
+- [ ] تفعيل **الإشعارات** وتجربة «اختبار الإشعار» للتأكد من عمل Web Notifications.
