@@ -200,7 +200,8 @@ export function isValidPushEndpoint(endpoint: string): boolean {
 }
 
 /**
- * Extracts and verifies the caller's Supabase JWT against Supabase Auth.
+ * Extracts and verifies the caller's Supabase JWT live against Supabase Auth (/auth/v1/user).
+ * Never caches tokens or trusts client-supplied user IDs.
  */
 export async function verifySupabaseBearer(
   req: IncomingMessage
@@ -219,6 +220,7 @@ export async function verifySupabaseBearer(
       headers: {
         apikey: cfg.anonKey,
         Authorization: `Bearer ${token}`,
+        'Cache-Control': 'no-store',
       },
     });
     if (!res.ok) return null;
@@ -252,6 +254,10 @@ function parseTimeToMinutes(value: string | null | undefined): number | null {
   return h * 60 + m;
 }
 
+/**
+ * Quiet hours evaluation strictly in Africa/Cairo timezone.
+ * Defaults to OFF (returns false) whenever quiet_hours_start or quiet_hours_end is null/empty.
+ */
 export function isWithinQuietHoursCairo(
   quietStart: string | null | undefined,
   quietEnd: string | null | undefined
@@ -263,7 +269,7 @@ export function isWithinQuietHoursCairo(
   if (start < end) {
     return now >= start && now < end;
   }
-  // Overnight quiet hours (e.g., 23:00 -> 07:00)
+  // Overnight quiet hours (e.g., 23:00 -> 07:00 Cairo time)
   return now >= start || now < end;
 }
 
@@ -306,26 +312,89 @@ function makeSupabaseHeaders(apiKey: string, bearer: string): Record<string, str
 function isNotificationAllowedByPrefs(
   type: ServerNotificationType,
   prefs: StoredPrefRow | null
-): { allowed: boolean; reason?: string } {
+): { allowed: boolean; skipReason?: 'disabled_preference' | 'quiet_hours'; detail?: string } {
   if (!prefs) return { allowed: true };
   if (type === 'reminder' && !prefs.reminders_enabled) {
-    return { allowed: false, reason: 'reminders_disabled' };
+    return { allowed: false, skipReason: 'disabled_preference', detail: 'disabled_preference:reminders' };
   }
   if (type === 'mention' && !prefs.mentions_enabled) {
-    return { allowed: false, reason: 'mentions_disabled' };
+    return { allowed: false, skipReason: 'disabled_preference', detail: 'disabled_preference:mentions' };
   }
   if (type === 'assignment' && !prefs.assignments_enabled) {
-    return { allowed: false, reason: 'assignments_disabled' };
+    return { allowed: false, skipReason: 'disabled_preference', detail: 'disabled_preference:assignments' };
   }
   if (isWithinQuietHoursCairo(prefs.quiet_hours_start, prefs.quiet_hours_end)) {
-    return { allowed: false, reason: 'quiet_hours' };
+    return { allowed: false, skipReason: 'quiet_hours', detail: 'quiet_hours' };
   }
   return { allowed: true };
 }
 
 /**
+ * Persists a delivery or skip attempt into `public.push_delivery_logs`.
+ * Always awaited so serverless runtimes never drop the insert.
+ * Gracefully falls back if migration 0007's `skip_reason` column has not been applied yet.
+ */
+async function recordPushDeliveryLog(opts: {
+  origin: string;
+  headers: Record<string, string>;
+  notificationId: string | null;
+  userId: string;
+  type: ServerNotificationType;
+  endpointHost: string | null;
+  success: boolean;
+  statusCode: number | null;
+  errorMessage?: string | null;
+  skipReason?: string | null;
+  skipDuplicateSkipLog?: boolean;
+}): Promise<void> {
+  try {
+    if (opts.skipDuplicateSkipLog && opts.notificationId && opts.skipReason) {
+      const checkRes = await fetch(
+        `${opts.origin}/rest/v1/push_delivery_logs?notification_id=eq.${encodeURIComponent(opts.notificationId)}&error_message=eq.${encodeURIComponent(opts.errorMessage || opts.skipReason)}&select=id&limit=1`,
+        { headers: opts.headers }
+      ).catch(() => null);
+      if (checkRes && checkRes.ok) {
+        const existing = (await checkRes.json().catch(() => [])) as Array<{ id: string }>;
+        if (existing.length > 0) return;
+      }
+    }
+
+    const basePayload = {
+      notification_id: opts.notificationId,
+      user_id: opts.userId,
+      type: opts.type,
+      endpoint_host: opts.endpointHost,
+      success: opts.success,
+      status_code: opts.statusCode,
+      error_message: opts.errorMessage ? opts.errorMessage.slice(0, 300) : null,
+    };
+
+    const res = await fetch(`${opts.origin}/rest/v1/push_delivery_logs`, {
+      method: 'POST',
+      headers: opts.headers,
+      body: JSON.stringify(
+        opts.skipReason ? { ...basePayload, skip_reason: opts.skipReason } : basePayload
+      ),
+    });
+
+    if (!res.ok && opts.skipReason) {
+      // Fallback if 0007 migration hasn't added skip_reason column yet
+      await fetch(`${opts.origin}/rest/v1/push_delivery_logs`, {
+        method: 'POST',
+        headers: opts.headers,
+        body: JSON.stringify(basePayload),
+      }).catch(() => {});
+    }
+  } catch {
+    // non-fatal observability log failure
+  }
+}
+
+/**
  * Single server-side Web Push sender for a persisted notification row.
  * Uses SUPABASE_SERVICE_ROLE_KEY and VAPID_PRIVATE_KEY exclusively on the server.
+ * Writes `push_delivery_logs` for EVERY attempt, including skipped ones
+ * (`no_devices`, `quiet_hours`, `disabled_preference`, `vapid_not_configured`).
  */
 export async function deliverPushForNotification(opts: {
   notificationId?: string;
@@ -340,16 +409,13 @@ export async function deliverPushForNotification(opts: {
   };
   userBearerOverride?: string;
   bypassPreferences?: boolean;
+  skipDuplicateSkipLog?: boolean;
 }): Promise<{
   ok: boolean;
   sent: number;
   skippedReason?: string;
   results: ServerPushDeliveryResult[];
 }> {
-  if (!configureWebPush()) {
-    return { ok: false, sent: 0, skippedReason: 'vapid_not_configured', results: [] };
-  }
-
   const cfg = getSupabaseConfig();
   if (!cfg) {
     return { ok: false, sent: 0, skippedReason: 'supabase_not_configured', results: [] };
@@ -402,6 +468,25 @@ export async function deliverPushForNotification(opts: {
     return { ok: false, sent: 0, skippedReason: 'invalid_payload', results: [] };
   }
 
+  if (!configureWebPush()) {
+    if (cfg.serviceRoleKey) {
+      await recordPushDeliveryLog({
+        origin: cfg.origin,
+        headers,
+        notificationId,
+        userId: recipientId,
+        type,
+        endpointHost: null,
+        success: false,
+        statusCode: null,
+        skipReason: 'vapid_not_configured',
+        errorMessage: 'vapid_not_configured',
+        skipDuplicateSkipLog: opts.skipDuplicateSkipLog,
+      });
+    }
+    return { ok: false, sent: 0, skippedReason: 'vapid_not_configured', results: [] };
+  }
+
   // 2. Check recipient's notification_preferences (unless explicitly bypassed for test push)
   if (!opts.bypassPreferences) {
     try {
@@ -412,21 +497,37 @@ export async function deliverPushForNotification(opts: {
       if (prefRes.ok) {
         const prefRows = (await prefRes.json()) as StoredPrefRow[];
         const prefCheck = isNotificationAllowedByPrefs(type, prefRows[0] ?? null);
-        if (!prefCheck.allowed) {
+        if (!prefCheck.allowed && prefCheck.skipReason) {
           console.log(
             JSON.stringify({
               event: 'push_skipped',
               recipient: recipientId,
               type,
-              reason: prefCheck.reason,
+              reason: prefCheck.skipReason,
+              detail: prefCheck.detail,
               notificationId,
             })
           );
-          return { ok: true, sent: 0, skippedReason: prefCheck.reason, results: [] };
+          if (cfg.serviceRoleKey) {
+            await recordPushDeliveryLog({
+              origin: cfg.origin,
+              headers,
+              notificationId,
+              userId: recipientId,
+              type,
+              endpointHost: null,
+              success: false,
+              statusCode: null,
+              skipReason: prefCheck.skipReason,
+              errorMessage: prefCheck.detail || prefCheck.skipReason,
+              skipDuplicateSkipLog: opts.skipDuplicateSkipLog,
+            });
+          }
+          return { ok: true, sent: 0, skippedReason: prefCheck.skipReason, results: [] };
         }
       }
     } catch {
-      // default allow if preferences table lookup fails transiently
+      // default allow if preferences lookup fails transiently
     }
   }
 
@@ -443,13 +544,29 @@ export async function deliverPushForNotification(opts: {
   if (subscriptions.length === 0) {
     console.log(
       JSON.stringify({
-        event: 'push_no_devices',
+        event: 'push_skipped',
         recipient: recipientId,
         type,
+        reason: 'no_devices',
         notificationId,
       })
     );
-    return { ok: true, sent: 0, skippedReason: 'no_subscriptions', results: [] };
+    if (cfg.serviceRoleKey) {
+      await recordPushDeliveryLog({
+        origin: cfg.origin,
+        headers,
+        notificationId,
+        userId: recipientId,
+        type,
+        endpointHost: null,
+        success: false,
+        statusCode: null,
+        skipReason: 'no_devices',
+        errorMessage: 'no_devices',
+        skipDuplicateSkipLog: opts.skipDuplicateSkipLog,
+      });
+    }
+    return { ok: true, sent: 0, skippedReason: 'no_devices', results: [] };
   }
 
   // 4. Send Web Push to each device with TTL=24h and urgency='high' for reminders/mentions
@@ -504,37 +621,38 @@ export async function deliverPushForNotification(opts: {
           })
         );
 
-        // Update last_used_at
-        void fetch(
-          `${cfg.origin}/rest/v1/push_subscriptions?id=eq.${encodeURIComponent(sub.id)}`,
-          {
-            method: 'PATCH',
-            headers,
-            body: JSON.stringify({ last_used_at: new Date().toISOString() }),
-          }
-        ).catch(() => {});
-
-        // Record delivery log if service role is active
-        if (cfg.serviceRoleKey) {
-          void fetch(`${cfg.origin}/rest/v1/push_delivery_logs`, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              notification_id: notificationId,
-              user_id: recipientId,
-              type,
-              endpoint_host: endpointHost,
-              success: true,
-              status_code: statusCode,
-            }),
-          }).catch(() => {});
-        }
+        // Await last_used_at update + delivery log insert so serverless never drops them
+        await Promise.all([
+          fetch(
+            `${cfg.origin}/rest/v1/push_subscriptions?id=eq.${encodeURIComponent(sub.id)}`,
+            {
+              method: 'PATCH',
+              headers,
+              body: JSON.stringify({ last_used_at: new Date().toISOString() }),
+            }
+          ).catch(() => {}),
+          cfg.serviceRoleKey
+            ? recordPushDeliveryLog({
+                origin: cfg.origin,
+                headers,
+                notificationId,
+                userId: recipientId,
+                type,
+                endpointHost,
+                success: true,
+                statusCode,
+                errorMessage: null,
+                skipReason: null,
+              })
+            : Promise.resolve(),
+        ]);
       } catch (err) {
         const statusCode =
           typeof err === 'object' && err !== null && 'statusCode' in err
             ? Number((err as { statusCode?: number }).statusCode)
             : null;
         const message = err instanceof Error ? err.message : 'Push delivery failed';
+        // Delete expired/unregistered subscriptions ONLY on 404 or 410
         const shouldPrune = statusCode === 404 || statusCode === 410;
 
         results.push({
@@ -559,29 +677,28 @@ export async function deliverPushForNotification(opts: {
           })
         );
 
-        // Delete expired/unregistered subscription on 404 or 410
-        if (shouldPrune) {
-          await fetch(
-            `${cfg.origin}/rest/v1/push_subscriptions?id=eq.${encodeURIComponent(sub.id)}`,
-            { method: 'DELETE', headers }
-          ).catch(() => {});
-        }
-
-        if (cfg.serviceRoleKey) {
-          void fetch(`${cfg.origin}/rest/v1/push_delivery_logs`, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              notification_id: notificationId,
-              user_id: recipientId,
-              type,
-              endpoint_host: endpointHost,
-              success: false,
-              status_code: statusCode,
-              error_message: message.slice(0, 300),
-            }),
-          }).catch(() => {});
-        }
+        await Promise.all([
+          shouldPrune
+            ? fetch(
+                `${cfg.origin}/rest/v1/push_subscriptions?id=eq.${encodeURIComponent(sub.id)}`,
+                { method: 'DELETE', headers }
+              ).catch(() => {})
+            : Promise.resolve(),
+          cfg.serviceRoleKey
+            ? recordPushDeliveryLog({
+                origin: cfg.origin,
+                headers,
+                notificationId,
+                userId: recipientId,
+                type,
+                endpointHost,
+                success: false,
+                statusCode,
+                errorMessage: message,
+                skipReason: shouldPrune ? 'subscription_expired' : 'delivery_error',
+              })
+            : Promise.resolve(),
+        ]);
       }
     })
   );

@@ -3,6 +3,8 @@ import {
   TEAM_MEMBERS,
   type AdminActionRecord,
   type DayDataResponse,
+  type DeanDayAssignment,
+  type DeanDayMeta,
   type ExportDataResponse,
   type HistoryResponse,
   type Member,
@@ -17,31 +19,128 @@ import {
   type UserProfile,
   type UserRole,
 } from '../shared/types';
-import { setSelectedMemberId, type AuthStatusResponse } from './api';
+import type { AuthStatusResponse } from './api';
 import { triggerServerNotificationEvent } from './pushClient';
-import { supabase } from './supabase';
+import { isSupabaseEnabled, supabase } from './supabase';
+
+// Strictly non-identity UI preferences preserved across logouts
+const PRESERVED_UI_STORAGE_KEYS = new Set([
+  'agenda-theme-preference',
+  'agenda-status-label-locale',
+]);
+
+const LEGACY_SELECTED_MEMBER_KEY = 'agenda-selected-member-id-v1';
 
 function getClient() {
-  if (!supabase) {
+  if (!isSupabaseEnabled || !supabase) {
     throw new Error('لم يتم إعداد اتصال Supabase بعد.');
   }
   return supabase;
 }
 
+function purgeLegacyLocalIdentityKey(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(LEGACY_SELECTED_MEMBER_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * Fully clears every client-side artifact belonging to the outgoing user:
+ * - Supabase Auth storage keys (`sb-*`) and any non-preference localStorage keys
+ * - sessionStorage
+ * - Non-HttpOnly cookies + legacy HttpOnly `agenda_session` cookie (via server endpoint)
+ * - Cache Storage & Service Worker caches
+ * Preserves only strictly non-identity UI display preferences (theme & status label language).
+ */
+export async function clearAllUserClientState(): Promise<void> {
+  if (typeof window === 'undefined') return;
+
+  // 1. Clear localStorage except strictly non-identity UI display preferences
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && !PRESERVED_UI_STORAGE_KEYS.has(key)) {
+        keysToRemove.push(key);
+      }
+    }
+    for (const key of keysToRemove) {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  // 2. Clear sessionStorage completely
+  try {
+    sessionStorage.clear();
+  } catch {
+    // ignore
+  }
+
+  // 3. Expire any non-HttpOnly cookies on current path/origin
+  try {
+    const cookies = document.cookie ? document.cookie.split(';') : [];
+    for (const cookie of cookies) {
+      const eqIdx = cookie.indexOf('=');
+      const name = (eqIdx >= 0 ? cookie.slice(0, eqIdx) : cookie).trim();
+      if (!name) continue;
+      document.cookie = `${name}=; Path=/; Max-Age=0; SameSite=Lax`;
+    }
+  } catch {
+    // ignore
+  }
+
+  // 4. Expire legacy HttpOnly `agenda_session` cookie on the server (best-effort)
+  try {
+    await fetch('/api/auth/clear-legacy-cookie', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    }).catch(() => {});
+  } catch {
+    // ignore
+  }
+
+  // 5. Purge Cache Storage & notify active Service Worker
+  try {
+    if ('caches' in window) {
+      const keys = await window.caches.keys();
+      await Promise.all(keys.map((k) => window.caches.delete(k)));
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_USER_CACHES' });
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function translateSupabaseError(error: { message?: string; code?: string } | null): Error {
   const msg = error?.message || '';
   const lower = msg.toLowerCase();
+  if (msg.includes('MEMBER_ALREADY_LINKED') || error?.code === '23505') {
+    return new Error('هذا الاسم مرتبط بالفعل بحساب آخر. يرجى اختيار اسمك أو التواصل مع المسؤول.');
+  }
   if (msg.includes('COMPLETION_LOCKED')) {
     return new Error('لا يمكن تعديل أو إعادة فتح أو حذف هذه المهمة لأنها أُنجزت بواسطة عضو آخر.');
   }
   if (msg.includes('FORBIDDEN_FIELD')) {
-    return new Error('بيانات إتمام المهمة يتم تسجيلها تلقائياً من الخادم ولا يمكن تعديلها يدوياً.');
+    return new Error('هذا الحقل يُدار تلقائياً من الخادم ولا يمكن تعديله يدوياً.');
   }
   if (msg.includes('FORBIDDEN_ROLE_CHANGE')) {
     return new Error('لا يمكن تعديل صلاحيات الحساب من التطبيق.');
   }
   if (error?.code === '42501' || lower.includes('permission denied') || lower.includes('row-level security')) {
-    return new Error('ليس لديك صلاحية لتنفيذ هذا الإجراء على هذه المهمة.');
+    return new Error('ليس لديك صلاحية لتنفيذ هذا الإجراء.');
   }
   if (lower.includes('invalid login credentials')) {
     return new Error('البريد الإلكتروني أو كلمة المرور غير صحيحة.');
@@ -77,7 +176,7 @@ interface JoinedTaskLogRow {
   log_date: string;
   list: TaskListType;
   title_snapshot: string;
-  owner_id: number;
+  owner_id: number | null;
   status: TaskStatus;
   done_by: number | null;
   done_at: string | null;
@@ -109,10 +208,15 @@ function mapJoinedLog(row: JoinedTaskLogRow): TaskLogItem {
   };
 }
 
-async function getCurrentAuthUserId(): Promise<string | null> {
+/**
+ * Always resolves the current user by verifying the JWT with Supabase Auth (`getUser()`),
+ * NEVER trusting unverified cached localStorage sessions.
+ */
+async function getVerifiedAuthUserId(): Promise<string | null> {
   const client = getClient();
-  const { data } = await client.auth.getSession();
-  return data.session?.user?.id ?? null;
+  const { data, error } = await client.auth.getUser();
+  if (error || !data.user) return null;
+  return data.user.id;
 }
 
 async function fetchMembers(): Promise<Member[]> {
@@ -124,7 +228,6 @@ async function fetchMembers(): Promise<Member[]> {
   if (!error && data && data.length > 0) {
     return data as Member[];
   }
-  // Fallback if 0003 migration hasn't added auth_user_id yet
   const fallback = await client.from('members').select('id, name').order('id', { ascending: true });
   if (fallback.error || !fallback.data || fallback.data.length === 0) {
     return [...TEAM_MEMBERS];
@@ -166,71 +269,81 @@ const DEFAULT_PREFS: NotificationPreferences = {
 
 export const supabaseApi = {
   // ---------------------------------------------------------------------------
-  // Auth (Individual Supabase Auth Accounts + Server-Checked Role)
+  // Auth (Verified Individual Supabase Auth Accounts ONLY)
   // ---------------------------------------------------------------------------
   async getAuthStatus(): Promise<AuthStatusResponse> {
-    const client = getClient();
-    const { data, error } = await client.auth.getSession();
-    if (error || !data.session) {
+    purgeLegacyLocalIdentityKey();
+
+    if (!isSupabaseEnabled || !supabase) {
       return {
         authenticated: false,
         userId: null,
         email: null,
         displayName: null,
+        boundMemberId: null,
+        members: [],
         role: 'member',
         isMaster: false,
-        mode: null,
-        configured: true,
-        previewAllowed: false,
-        hintEmail: null,
+        missingSupabaseConfig: true,
         supportsIndividualSignUp: true,
       };
     }
-    const session = data.session;
-    const uid = session.user.id;
-    const email = session.user.email ?? null;
-    const [role, profileRes, memberRes] = await Promise.all([
+
+    // Verify the active session live with Supabase Auth (never trust unverified getSession cache)
+    const { data: userData, error: userError } = await supabase.auth.getUser();
+    if (userError || !userData.user) {
+      // Clear any stale/revoked local session token so no ghost user remains
+      const { data: stale } = await supabase.auth.getSession();
+      if (stale.session) {
+        await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+      }
+      return {
+        authenticated: false,
+        userId: null,
+        email: null,
+        displayName: null,
+        boundMemberId: null,
+        members: [],
+        role: 'member',
+        isMaster: false,
+        missingSupabaseConfig: false,
+        supportsIndividualSignUp: true,
+      };
+    }
+
+    const uid = userData.user.id;
+    const email = userData.user.email ?? null;
+    const [role, profileRes, members] = await Promise.all([
       fetchMyRole(uid),
-      client
+      supabase
         .from('profiles')
-        .select('display_name')
+        .select('display_name, member_id')
         .eq('user_id', uid)
         .maybeSingle()
         .then(
-          (r) => r.data as { display_name?: string } | null,
+          (r) => r.data as { display_name?: string | null; member_id?: number | null } | null,
           () => null
         ),
-      client
-        .from('members')
-        .select('name')
-        .eq('auth_user_id', uid)
-        .maybeSingle()
-        .then(
-          (r) => r.data as { name?: string } | null,
-          () => null
-        ),
+      fetchMembers(),
     ]);
 
+    const linkedMember = members.find((m) => m.auth_user_id === uid) ?? null;
+    const boundMemberId = linkedMember ? Number(linkedMember.id) : null;
     const emailPrefix = email && email.includes('@') ? email.split('@')[0] : null;
-    const displayName = memberRes?.name || profileRes?.display_name || emailPrefix;
+    const displayName = linkedMember?.name || profileRes?.display_name || emailPrefix;
 
     return {
       authenticated: true,
       userId: uid,
       email,
       displayName,
+      boundMemberId,
+      members,
       role,
       isMaster: role === 'master',
-      mode: 'team',
-      configured: true,
-      previewAllowed: false,
-      hintEmail: null,
+      missingSupabaseConfig: false,
       supportsIndividualSignUp: true,
     };
-  },
-
-  async setupTeam(email: string, password: string) {
-    return supabaseApi.login(email, password);
   },
 
   async signUp(payload: {
@@ -240,6 +353,9 @@ export const supabaseApi = {
     displayName?: string;
   }) {
     const client = getClient();
+    purgeLegacyLocalIdentityKey();
+    await client.auth.signOut({ scope: 'local' }).catch(() => {});
+
     const cleanedEmail = payload.email.trim();
     const fallbackName =
       payload.displayName?.trim() ||
@@ -264,45 +380,49 @@ export const supabaseApi = {
       await client
         .rpc('bind_member_to_current_user', { p_member_id: payload.memberId })
         .then(
-          () => setSelectedMemberId(payload.memberId ?? null),
+          () => {},
           () => {}
         );
     }
 
     return {
       ok: true,
+      userId: data.user?.id ?? null,
       email: data.user?.email || cleanedEmail,
-      mode: 'team' as const,
-      token: data.session?.access_token ?? null,
       needsEmailConfirmation: !data.session,
     };
   },
 
   async login(email: string, password: string) {
     const client = getClient();
+    purgeLegacyLocalIdentityKey();
+    // Always clear any prior local session before signing into a new account
+    await client.auth.signOut({ scope: 'local' }).catch(() => {});
+
     const { data, error } = await client.auth.signInWithPassword({
       email: email.trim(),
       password,
     });
-    if (error || !data.session) {
+    if (error || !data.session || !data.user) {
       throw translateSupabaseError(error);
     }
     return {
       ok: true,
-      email: data.user?.email || email.trim(),
-      mode: 'team' as const,
-      token: data.session.access_token,
+      userId: data.user.id,
+      email: data.user.email || email.trim(),
     };
   },
 
-  async previewLogin() {
-    throw new Error('يرجى تسجيل الدخول بحسابك الفردي على Supabase.');
+  async logout() {
+    if (isSupabaseEnabled && supabase) {
+      await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+    }
+    await clearAllUserClientState();
+    return { ok: true };
   },
 
-  async logout() {
-    const client = getClient();
-    await client.auth.signOut();
-    return { ok: true };
+  async getMembers(): Promise<Member[]> {
+    return fetchMembers();
   },
 
   // ---------------------------------------------------------------------------
@@ -320,12 +440,14 @@ export const supabaseApi = {
     const today = cairoToday();
     const targetDate = date === 'today' ? today : date;
     const isToday = targetDate === today;
+    const isTodayOrFuture = targetDate >= today;
 
-    if (isToday) {
-      await supabaseApi.ensureDayLogs(today);
+    // Ensure logs & auto-carried Dean assignment exist for today and any future scheduled day
+    if (isTodayOrFuture) {
+      await supabaseApi.ensureDayLogs(targetDate);
     }
 
-    const [members, profiles, logsRes] = await Promise.all([
+    const [members, profiles, logsRes, deanAssignRes, prevDeanAssignRes] = await Promise.all([
       fetchMembers(),
       fetchProfiles(),
       client
@@ -334,11 +456,34 @@ export const supabaseApi = {
           'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, completed_by, tasks(position, is_active, remind_at, reminder_sent_at, completed_by, completed_at, reopened_by_admin_at, reopened_by_admin_user_id)'
         )
         .eq('log_date', targetDate),
+      client
+        .from('dean_day_assignments')
+        .select('day, member_id, set_by, updated_at')
+        .eq('day', targetDate)
+        .maybeSingle()
+        .then(
+          (r) => (r.error ? null : (r.data as DeanDayAssignment | null)),
+          () => null
+        ),
+      client
+        .from('dean_day_assignments')
+        .select('day, member_id')
+        .lt('day', targetDate)
+        .not('member_id', 'is', null)
+        .order('day', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+        .then(
+          (r) =>
+            r.error || !r.data || r.data.member_id == null
+              ? null
+              : { day: String(r.data.day), member_id: Number(r.data.member_id) },
+          () => null
+        ),
     ]);
 
     let finalLogs: unknown[] | null = logsRes.data;
     if (logsRes.error) {
-      // Graceful fallback if 0006 or 0003 migration columns aren't applied yet
       const fallbackRes = await client
         .from('task_logs')
         .select(
@@ -360,32 +505,82 @@ export const supabaseApi = {
     }
 
     let mapped = ((finalLogs ?? []) as JoinedTaskLogRow[]).map(mapJoinedLog);
-    if (isToday) {
+    if (isTodayOrFuture) {
       mapped = mapped.filter((item) => item.is_active);
     }
     mapped.sort((a, b) => a.position - b.position || a.title_snapshot.localeCompare(b.title_snapshot, 'ar'));
+
+    const deanAssignment: DeanDayMeta = {
+      day: targetDate,
+      member_id: deanAssignRes?.member_id != null ? Number(deanAssignRes.member_id) : null,
+      set_by: deanAssignRes?.set_by ?? null,
+      updated_at: deanAssignRes?.updated_at ?? null,
+      isAutoCarried: Boolean(
+        deanAssignRes && deanAssignRes.member_id != null && deanAssignRes.set_by === null
+      ),
+      previousAssignment: prevDeanAssignRes,
+    };
 
     return {
       date: targetDate,
       isToday,
       members,
       profiles,
+      deanAssignment,
       dean: mapped.filter((l) => l.list === 'dean'),
       daily: mapped.filter((l) => l.list === 'daily'),
     };
   },
 
+  async setDeanDayAssignment(
+    day: string,
+    memberId: number | null
+  ): Promise<{ ok: boolean; day: string; member_id: number | null }> {
+    const client = getClient();
+
+    // Ensure logs exist for today/future day before propagating assignment
+    const today = cairoToday();
+    if (day >= today) {
+      await supabaseApi.ensureDayLogs(day).catch(() => {});
+    }
+
+    // set_by & updated_at are enforced server-side by DB trigger; open Dean task_logs
+    // are propagated automatically and changes are logged in public.admin_actions
+    const { error } = await client
+      .from('dean_day_assignments')
+      .upsert(
+        {
+          day,
+          member_id: memberId,
+        },
+        { onConflict: 'day' }
+      );
+
+    if (error) throw translateSupabaseError(error);
+
+    // Trigger ONE targeted notification for the day-level assignment change (never self)
+    await triggerServerNotificationEvent({
+      entityType: 'dean_day_assignment',
+      day,
+    });
+
+    return { ok: true, day, member_id: memberId };
+  },
+
   async createTask(payload: {
     list: TaskListType;
     title: string;
-    owner_id: number;
+    owner_id?: number | null;
     remind_at?: string | null;
+    log_date?: string;
   }): Promise<TaskLogItem> {
     const client = getClient();
     const today = cairoToday();
+    const targetLogDate = payload.log_date || today;
     const trimmed = payload.title.trim();
     const remindAt = payload.remind_at && payload.remind_at.trim() ? payload.remind_at.trim() : null;
-    const actorUserId = await getCurrentAuthUserId();
+    // Dean list tasks have day-level ownership enforced server-side on task_logs (never per-task)
+    const taskOwnerId = payload.list === 'dean' ? null : (payload.owner_id ?? 1);
 
     const { data: posRows } = await client
       .from('tasks')
@@ -397,30 +592,29 @@ export const supabaseApi = {
 
     const nextPos = posRows && posRows.length > 0 ? Number(posRows[0].position) + 1 : 0;
 
+    // Note: created_by_user_id is enforced server-side to auth.uid() by DB trigger (migration 0007)
     let taskRow: { id: string } | null = null;
     const insertWithReminder = await client
       .from('tasks')
       .insert({
         list: payload.list,
         title: trimmed,
-        owner_id: payload.owner_id,
+        owner_id: taskOwnerId,
         position: nextPos,
         is_active: true,
         remind_at: remindAt,
         reminder_sent_at: null,
-        created_by_user_id: actorUserId,
       })
       .select('id')
       .single();
 
     if (insertWithReminder.error) {
-      // Fallback if 0003 columns aren't created yet
       const basicInsert = await client
         .from('tasks')
         .insert({
           list: payload.list,
           title: trimmed,
-          owner_id: payload.owner_id,
+          owner_id: taskOwnerId,
           position: nextPos,
           is_active: true,
         })
@@ -432,36 +626,62 @@ export const supabaseApi = {
       taskRow = insertWithReminder.data as { id: string };
     }
 
-    const { error: logErr } = await client.from('task_logs').upsert(
-      {
-        task_id: taskRow.id,
-        log_date: today,
-        list: payload.list,
-        title_snapshot: trimmed,
-        owner_id: payload.owner_id,
-        status: 'todo',
-      },
-      { onConflict: 'task_id,log_date', ignoreDuplicates: true }
-    );
+    // Create task_log for the active viewing date (DB trigger auto-assigns Dean day owner_id)
+    const { data: createdLog, error: logErr } = await client
+      .from('task_logs')
+      .upsert(
+        {
+          task_id: taskRow.id,
+          log_date: targetLogDate,
+          list: payload.list,
+          title_snapshot: trimmed,
+          owner_id: taskOwnerId,
+          status: 'todo',
+        },
+        { onConflict: 'task_id,log_date', ignoreDuplicates: true }
+      )
+      .select('owner_id')
+      .maybeSingle();
 
     if (logErr) throw translateSupabaseError(logErr);
 
-    // Server-side targeted assignment & mention notifications (never broadcasts)
-    void triggerServerNotificationEvent({
+    // If created while viewing a future Dean date, also ensure today's log exists cleanly
+    if (targetLogDate !== today) {
+      await client
+        .from('task_logs')
+        .upsert(
+          {
+            task_id: taskRow.id,
+            log_date: today,
+            list: payload.list,
+            title_snapshot: trimmed,
+            owner_id: taskOwnerId,
+            status: 'todo',
+          },
+          { onConflict: 'task_id,log_date', ignoreDuplicates: true }
+        )
+        .then(
+          () => {},
+          () => {}
+        );
+    }
+
+    // Await server-side targeted assignment (Daily only) & mention notifications
+    await triggerServerNotificationEvent({
       entityType: 'task',
       entityId: taskRow.id,
       action: 'created',
-      title: trimmed,
-      list: payload.list,
-      ownerId: payload.owner_id,
     });
+
+    const resolvedOwnerId =
+      createdLog && createdLog.owner_id != null ? Number(createdLog.owner_id) : taskOwnerId;
 
     return {
       task_id: taskRow.id,
-      log_date: today,
+      log_date: targetLogDate,
       list: payload.list,
       title_snapshot: trimmed,
-      owner_id: payload.owner_id,
+      owner_id: resolvedOwnerId,
       status: 'todo',
       done_by: null,
       done_at: null,
@@ -474,7 +694,7 @@ export const supabaseApi = {
 
   async updateTask(
     taskId: string,
-    payload: { title?: string; owner_id?: number; remind_at?: string | null }
+    payload: { title?: string; owner_id?: number | null; remind_at?: string | null }
   ): Promise<{ ok: boolean }> {
     const client = getClient();
     const { data: existing } = await client
@@ -483,9 +703,11 @@ export const supabaseApi = {
       .eq('id', taskId)
       .single();
 
+    const isDeanTask = existing?.list === 'dean';
     const updateBody: Record<string, unknown> = {};
     if (payload.title !== undefined) updateBody.title = payload.title.trim();
-    if (payload.owner_id !== undefined) updateBody.owner_id = payload.owner_id;
+    // Dean list tasks never take per-task owner edits
+    if (!isDeanTask && payload.owner_id !== undefined) updateBody.owner_id = payload.owner_id;
     if (payload.remind_at !== undefined) {
       updateBody.remind_at =
         payload.remind_at && payload.remind_at.trim() ? payload.remind_at.trim() : null;
@@ -515,14 +737,11 @@ export const supabaseApi = {
     if (error) throw translateSupabaseError(error);
 
     if (updatedRow) {
-      void triggerServerNotificationEvent({
+      await triggerServerNotificationEvent({
         entityType: 'task',
         entityId: taskId,
         action: 'updated',
-        title: updatedRow.title as string,
-        list: updatedRow.list as TaskListType,
-        ownerId: updatedRow.owner_id as number,
-        previousOwnerId: existing ? (existing.owner_id as number) : null,
+        previousOwnerId: existing ? (existing.owner_id as number | null) : null,
       });
     }
     return { ok: true };
@@ -561,11 +780,11 @@ export const supabaseApi = {
   ): Promise<TaskLogItem> {
     const client = getClient();
     const today = cairoToday();
-    if (payload.log_date !== today) {
+    if (payload.log_date < today) {
       throw new Error('الأيام السابقة للعرض فقط ولا يمكن تعديلها.');
     }
 
-    const actorUserId = await getCurrentAuthUserId();
+    const actorUserId = await getVerifiedAuthUserId();
 
     let existingRes = await client
       .from('task_logs')
@@ -633,13 +852,11 @@ export const supabaseApi = {
 
     // Targeted notification #1: Someone other than the assignee completed the task -> notify assignee ONLY
     if (current.status !== 'done' && nextStatus === 'done') {
-      void triggerServerNotificationEvent({
+      await triggerServerNotificationEvent({
         entityType: 'task',
         entityId: taskId,
         action: 'completed',
-        title: current.title_snapshot,
-        list: current.list,
-        ownerId: current.owner_id,
+        logDate: payload.log_date,
       });
     }
 
@@ -651,14 +868,10 @@ export const supabaseApi = {
       actorUserId &&
       current.completed_by !== actorUserId
     ) {
-      void triggerServerNotificationEvent({
+      await triggerServerNotificationEvent({
         entityType: 'task',
         entityId: taskId,
         action: 'admin_reopened',
-        title: current.title_snapshot,
-        list: current.list,
-        ownerId: current.owner_id,
-        previousCompletedBy: current.completed_by,
       });
     }
 
@@ -699,9 +912,9 @@ export const supabaseApi = {
     remind_at?: string | null;
   }): Promise<NoteItem> {
     const client = getClient();
-    const actorUserId = await getCurrentAuthUserId();
     const remindAt = payload.remind_at && payload.remind_at.trim() ? payload.remind_at.trim() : null;
 
+    // created_by_user_id is enforced server-side to auth.uid() by DB trigger (migration 0007)
     let res = await client
       .from('notes')
       .insert({
@@ -712,7 +925,6 @@ export const supabaseApi = {
         is_done: false,
         remind_at: remindAt,
         reminder_sent_at: null,
-        created_by_user_id: actorUserId,
       })
       .select(
         'id, body, type, note_date, is_done, done_at, created_by, created_at, archived_at, remind_at, reminder_sent_at'
@@ -736,12 +948,11 @@ export const supabaseApi = {
     if (res.error || !res.data) throw translateSupabaseError(res.error);
     const createdNote = res.data as NoteItem;
 
-    // Server-side targeted mention notification ONLY (never broadcasts)
-    void triggerServerNotificationEvent({
+    // Await server-side targeted mention notification ONLY (authoritative DB read on server)
+    await triggerServerNotificationEvent({
       entityType: 'note',
       entityId: createdNote.id,
       action: 'created',
-      body: createdNote.body,
     });
 
     return createdNote;
@@ -799,11 +1010,10 @@ export const supabaseApi = {
     const updatedNote = res.data as NoteItem;
 
     if (payload.body !== undefined) {
-      void triggerServerNotificationEvent({
+      await triggerServerNotificationEvent({
         entityType: 'note',
         entityId: updatedNote.id,
         action: 'updated',
-        body: updatedNote.body,
       });
     }
     return updatedNote;
@@ -923,7 +1133,7 @@ export const supabaseApi = {
   // ---------------------------------------------------------------------------
   async getNotifications(): Promise<{ notifications: NotificationRecord[] }> {
     const client = getClient();
-    const userId = await getCurrentAuthUserId();
+    const userId = await getVerifiedAuthUserId();
     if (!userId) return { notifications: [] };
 
     const { data, error } = await client
@@ -936,7 +1146,6 @@ export const supabaseApi = {
       .limit(50);
 
     if (error) {
-      // Gracefully return empty list if 0003 migration hasn't been applied yet
       return { notifications: [] };
     }
     return { notifications: (data ?? []) as NotificationRecord[] };
@@ -944,7 +1153,7 @@ export const supabaseApi = {
 
   async markNotificationRead(id: string): Promise<{ ok: boolean }> {
     const client = getClient();
-    const userId = await getCurrentAuthUserId();
+    const userId = await getVerifiedAuthUserId();
     if (!userId) return { ok: false };
 
     const { error } = await client
@@ -958,7 +1167,7 @@ export const supabaseApi = {
 
   async markAllNotificationsRead(): Promise<{ ok: boolean }> {
     const client = getClient();
-    const userId = await getCurrentAuthUserId();
+    const userId = await getVerifiedAuthUserId();
     if (!userId) return { ok: false };
 
     const { error } = await client
@@ -972,7 +1181,7 @@ export const supabaseApi = {
 
   async getNotificationPreferences(): Promise<{ preferences: NotificationPreferences }> {
     const client = getClient();
-    const userId = await getCurrentAuthUserId();
+    const userId = await getVerifiedAuthUserId();
     if (!userId) return { preferences: { ...DEFAULT_PREFS } };
 
     const { data, error } = await client
@@ -1004,7 +1213,7 @@ export const supabaseApi = {
     patch: Partial<NotificationPreferences>
   ): Promise<{ preferences: NotificationPreferences }> {
     const client = getClient();
-    const userId = await getCurrentAuthUserId();
+    const userId = await getVerifiedAuthUserId();
     if (!userId) throw new Error('يرجى تسجيل الدخول أولاً.');
 
     const current = (await supabaseApi.getNotificationPreferences()).preferences;
@@ -1041,7 +1250,6 @@ export const supabaseApi = {
 
   async bindMemberIdentity(memberId: number | null): Promise<{ ok: boolean }> {
     const client = getClient();
-    setSelectedMemberId(memberId);
     const { error } = await client.rpc('bind_member_to_current_user', {
       p_member_id: memberId,
     });
@@ -1051,7 +1259,7 @@ export const supabaseApi = {
 
   async getMyBoundMemberId(): Promise<number | null> {
     const client = getClient();
-    const userId = await getCurrentAuthUserId();
+    const userId = await getVerifiedAuthUserId();
     if (!userId) return null;
 
     const { data, error } = await client

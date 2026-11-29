@@ -59,7 +59,15 @@ export function cairoToday(now: Date = new Date()): string {
  */
 export function cairoDateOffset(daysDelta: number, now: Date = new Date()): string {
   const today = cairoToday(now);
-  const [y, m, d] = today.split('-').map(Number);
+  return shiftIsoDate(today, daysDelta);
+}
+
+/**
+ * Shifts any YYYY-MM-DD calendar date by `daysDelta` days safely in UTC.
+ */
+export function shiftIsoDate(isoDate: string, daysDelta: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
   const utcDate = new Date(Date.UTC(y, m - 1, d + daysDelta));
   const yy = utcDate.getUTCFullYear();
   const mm = String(utcDate.getUTCMonth() + 1).padStart(2, '0');

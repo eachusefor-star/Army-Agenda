@@ -1,5 +1,4 @@
 import type { PushDeliveryResult } from '../shared/types';
-import { getAuthToken, getSelectedMemberId } from './api';
 import { isSupabaseEnabled, supabase } from './supabase';
 
 export type BrowserPermissionState = NotificationPermission | 'unsupported';
@@ -52,29 +51,24 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array {
   return outputArray;
 }
 
-async function getActiveAuthHeaders(): Promise<Record<string, string>> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'X-Requested-With': 'XMLHttpRequest',
-  };
-
-  if (isSupabaseEnabled && supabase) {
-    try {
-      const { data } = await supabase.auth.getSession();
-      if (data.session?.access_token) {
-        headers.Authorization = `Bearer ${data.session.access_token}`;
-      }
-    } catch {
-      // ignore
-    }
-  } else {
-    const token = getAuthToken();
-    if (token) headers.Authorization = `Bearer ${token}`;
-    const memberId = getSelectedMemberId();
-    if (memberId) headers['X-Member-Id'] = String(memberId);
+/**
+ * Builds authenticated headers strictly from the active Supabase Auth access token.
+ * The server verifies this Bearer token live against Supabase Auth (/auth/v1/user).
+ */
+async function getSupabaseAuthHeaders(): Promise<Record<string, string> | null> {
+  if (!isSupabaseEnabled || !supabase) return null;
+  try {
+    const { data } = await supabase.auth.getSession();
+    const accessToken = data.session?.access_token;
+    if (!accessToken) return null;
+    return {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+      Authorization: `Bearer ${accessToken}`,
+    };
+  } catch {
+    return null;
   }
-
-  return headers;
 }
 
 export interface SubscribeResult {
@@ -86,8 +80,9 @@ export interface SubscribeResult {
 
 /**
  * Subscribes the current browser/device via pushManager.subscribe using the server's
- * VAPID public key and saves the subscription to `push_subscriptions`.
- * Handles VAPID key rotation or changed subscriptions automatically.
+ * VAPID public key and binds the subscription strictly to the CURRENT authenticated user
+ * in `push_subscriptions` (re-binding the endpoint cleanly if a different user previously
+ * used this device). Handles VAPID key rotation automatically.
  * Caller must ensure Notification.permission === 'granted' first (never prompts on load).
  */
 export async function syncOrCreateDeviceSubscription(): Promise<SubscribeResult> {
@@ -105,6 +100,11 @@ export async function syncOrCreateDeviceSubscription(): Promise<SubscribeResult>
   }
 
   try {
+    const headers = await getSupabaseAuthHeaders();
+    if (!headers) {
+      return { ok: false, subscribed: false, code: 'error', error: 'يرجى تسجيل الدخول أولاً.' };
+    }
+
     const keyRes = await fetch('/api/push/vapid-public-key', {
       headers: { 'X-Requested-With': 'XMLHttpRequest' },
       cache: 'no-store',
@@ -158,11 +158,12 @@ export async function syncOrCreateDeviceSubscription(): Promise<SubscribeResult>
       };
     }
 
-    const headers = await getActiveAuthHeaders();
+    // Always POST on login / re-check so if User B logs in on User A's device,
+    // ON CONFLICT (endpoint) re-binds the endpoint strictly to User B's auth.uid().
     const saveRes = await fetch('/api/push/subscribe', {
       method: 'POST',
       headers,
-      credentials: 'include',
+      cache: 'no-store',
       body: JSON.stringify({
         endpoint: subJson.endpoint,
         keys: {
@@ -205,7 +206,7 @@ export async function syncOrCreateDeviceSubscription(): Promise<SubscribeResult>
 }
 
 /**
- * Disables push notifications on the current device ONLY (deletes its DB row & unsubscribes browser).
+ * Disables push notifications on the current device ONLY (explicit user disable).
  */
 export async function unsubscribeCurrentDevice(): Promise<{ ok: boolean; error?: string }> {
   if (!isPushSupportedInBrowser()) return { ok: true };
@@ -213,13 +214,15 @@ export async function unsubscribeCurrentDevice(): Promise<{ ok: boolean; error?:
     const reg = await navigator.serviceWorker.getRegistration('/');
     const sub = reg ? await reg.pushManager.getSubscription() : null;
     if (sub) {
-      const headers = await getActiveAuthHeaders();
-      await fetch('/api/push/subscribe', {
-        method: 'DELETE',
-        headers,
-        credentials: 'include',
-        body: JSON.stringify({ endpoint: sub.endpoint }),
-      }).catch(() => {});
+      const headers = await getSupabaseAuthHeaders();
+      if (headers) {
+        await fetch('/api/push/subscribe', {
+          method: 'DELETE',
+          headers,
+          cache: 'no-store',
+          body: JSON.stringify({ endpoint: sub.endpoint }),
+        }).catch(() => {});
+      }
       await sub.unsubscribe().catch(() => {});
     }
     return { ok: true };
@@ -234,22 +237,25 @@ export async function unsubscribeCurrentDevice(): Promise<{ ok: boolean; error?:
 export async function fetchDeviceSubscriptionStatus(): Promise<{
   deviceSubscribed: boolean;
   deviceCount: number;
+  hasBrowserSub: boolean;
 }> {
   if (!isPushSupportedInBrowser()) {
-    return { deviceSubscribed: false, deviceCount: 0 };
+    return { deviceSubscribed: false, deviceCount: 0, hasBrowserSub: false };
   }
   try {
     const reg = await navigator.serviceWorker.getRegistration('/');
     const sub = reg ? await reg.pushManager.getSubscription() : null;
-    const headers = await getActiveAuthHeaders();
+    const headers = await getSupabaseAuthHeaders();
+    if (!headers) {
+      return { deviceSubscribed: false, deviceCount: 0, hasBrowserSub: Boolean(sub) };
+    }
     const res = await fetch('/api/push/subscribe', {
       method: 'GET',
       headers,
-      credentials: 'include',
       cache: 'no-store',
     });
     if (!res.ok) {
-      return { deviceSubscribed: Boolean(sub), deviceCount: sub ? 1 : 0 };
+      return { deviceSubscribed: false, deviceCount: 0, hasBrowserSub: Boolean(sub) };
     }
     const data = (await res.json()) as {
       deviceCount?: number;
@@ -260,9 +266,10 @@ export async function fetchDeviceSubscriptionStatus(): Promise<{
     return {
       deviceSubscribed,
       deviceCount: data.deviceCount ?? endpoints.length,
+      hasBrowserSub: Boolean(sub),
     };
   } catch {
-    return { deviceSubscribed: false, deviceCount: 0 };
+    return { deviceSubscribed: false, deviceCount: 0, hasBrowserSub: false };
   }
 }
 
@@ -276,16 +283,19 @@ export interface TestPushResponse {
 }
 
 /**
- * Triggers a real Web Push to the signed-in user's own registered devices via /api/push/test
+ * Triggers a real Web Push strictly to the signed-in user's own registered devices via /api/push/test
  * and returns the exact push service HTTP status code(s).
  */
 export async function sendTestPushToMyDevices(): Promise<TestPushResponse> {
   try {
-    const headers = await getActiveAuthHeaders();
+    const headers = await getSupabaseAuthHeaders();
+    if (!headers) {
+      return { ok: false, sent: 0, results: [], error: 'يرجى تسجيل الدخول أولاً.' };
+    }
     const res = await fetch('/api/push/test', {
       method: 'POST',
       headers,
-      credentials: 'include',
+      cache: 'no-store',
       body: JSON.stringify({}),
     });
     const data = (await res.json().catch(() => ({}))) as TestPushResponse;
@@ -315,29 +325,41 @@ export async function sendTestPushToMyDevices(): Promise<TestPushResponse> {
   }
 }
 
+export type ServerNotificationEventPayload =
+  | {
+      entityType: 'task' | 'note';
+      entityId: string;
+      action: 'created' | 'updated' | 'completed' | 'admin_reopened';
+      previousOwnerId?: number | null;
+      logDate?: string;
+    }
+  | {
+      entityType: 'dean_day_assignment';
+      day: string;
+    };
+
 /**
- * Invokes the server-side targeted mention & assignment notification trigger in Supabase mode.
+ * Awaits the server-side targeted notification trigger (with a 6s safety timeout so UI never hangs).
+ * Sends only the entity reference + action; the server reads authoritative records from Postgres.
  */
-export async function triggerServerNotificationEvent(payload: {
-  entityType: 'task' | 'note';
-  entityId: string;
-  action: 'created' | 'updated' | 'completed' | 'admin_reopened';
-  title?: string;
-  body?: string;
-  list?: 'dean' | 'daily';
-  ownerId?: number | null;
-  previousOwnerId?: number | null;
-  previousCompletedBy?: string | null;
-}): Promise<void> {
+export async function triggerServerNotificationEvent(
+  payload: ServerNotificationEventPayload
+): Promise<void> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 6000);
   try {
-    const headers = await getActiveAuthHeaders();
+    const headers = await getSupabaseAuthHeaders();
+    if (!headers) return;
     await fetch('/api/notifications/events', {
       method: 'POST',
       headers,
-      credentials: 'include',
+      cache: 'no-store',
+      signal: controller.signal,
       body: JSON.stringify(payload),
     });
   } catch {
-    // non-fatal background trigger
+    // non-fatal so DB mutations never appear rolled back if push endpoint times out
+  } finally {
+    window.clearTimeout(timeout);
   }
 }

@@ -24,7 +24,7 @@ export interface TaskLogItem {
   log_date: string;
   list: TaskListType;
   title_snapshot: string;
-  owner_id: number;
+  owner_id: number | null;
   status: TaskStatus;
   done_by: number | null;
   done_at: string | null;
@@ -38,17 +38,39 @@ export interface TaskLogItem {
   reminder_sent_at?: string | null;
 }
 
+export interface DeanDayAssignment {
+  day: string;
+  member_id: number | null;
+  set_by: string | null;
+  updated_at: string;
+}
+
+export interface DeanDayMeta {
+  day: string;
+  member_id: number | null;
+  set_by: string | null;
+  updated_at: string | null;
+  /** True when the row was automatically carried over from the latest previous assigned day */
+  isAutoCarried: boolean;
+  /** Most recent prior day with a non-null assignment (powers "Repeat previous day's person") */
+  previousAssignment: {
+    day: string;
+    member_id: number;
+  } | null;
+}
+
 export type AdminActionType =
   | 'reopen_done_task'
   | 'edit_done_task'
   | 'reassign_done_task'
-  | 'delete_done_task';
+  | 'delete_done_task'
+  | 'set_dean_day_assignment';
 
 export interface AdminActionRecord {
   id: string;
   master_user_id: string;
   task_id: string | null;
-  task_ref_id: string;
+  task_ref_id: string | null;
   action: AdminActionType;
   old_values: Record<string, unknown>;
   new_values: Record<string, unknown>;
@@ -117,6 +139,7 @@ export interface DayDataResponse {
   isToday: boolean;
   members: Member[];
   profiles?: UserProfile[];
+  deanAssignment?: DeanDayMeta;
   dean: TaskLogItem[];
   daily: TaskLogItem[];
 }

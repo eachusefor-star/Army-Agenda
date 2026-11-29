@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { History, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../lib/api';
-import { formatCairoDateTime } from '../shared/cairoTime';
+import { formatArabicDate, formatCairoDateTime } from '../shared/cairoTime';
 import {
   getMemberName,
   resolveUserDisplayName,
@@ -16,6 +16,7 @@ interface AdminAuditSheetProps {
   open: boolean;
   onClose: () => void;
   isMaster: boolean;
+  userId?: string | null;
 }
 
 const ACTION_LABELS: Record<AdminActionType, { label: string; tone: string }> = {
@@ -35,15 +36,19 @@ const ACTION_LABELS: Record<AdminActionType, { label: string; tone: string }> = 
     label: 'حذف مهمة منجزة',
     tone: 'bg-red-50 text-red-700 dark:bg-red-500/15 dark:text-red-300 border-red-200 dark:border-red-500/35',
   },
+  set_dean_day_assignment: {
+    label: 'تعيين مسؤول استقبال العميد',
+    tone: 'bg-teal-50 text-teal-800 dark:bg-teal-500/15 dark:text-teal-300 border-teal-200 dark:border-teal-500/35',
+  },
 };
 
-export function AdminAuditSheet({ open, onClose, isMaster }: AdminAuditSheetProps) {
+export function AdminAuditSheet({ open, onClose, isMaster, userId }: AdminAuditSheetProps) {
   const [tab, setTab] = useState<'admin' | 'status'>('admin');
 
   const auditQuery = useQuery({
-    queryKey: ['admin-audit-logs'],
+    queryKey: ['admin-audit-logs', userId ?? 'anon'],
     queryFn: () => api.getAdminAuditLogs(),
-    enabled: open && isMaster,
+    enabled: open && isMaster && Boolean(userId),
     staleTime: 10_000,
   });
 
@@ -124,6 +129,26 @@ export function AdminAuditSheet({ open, onClose, isMaster }: AdminAuditSheetProp
                   tone: 'bg-slate-100 text-slate-700 border-slate-200',
                 };
                 const masterName = resolveUserDisplayName(act.master_user_id, profiles, members);
+                const isDeanAssignment = act.action === 'set_dean_day_assignment';
+                const deanDay =
+                  typeof act.new_values?.day === 'string'
+                    ? act.new_values.day
+                    : typeof act.old_values?.day === 'string'
+                      ? act.old_values.day
+                      : null;
+                const oldDeanMember =
+                  typeof act.old_values?.member_name === 'string'
+                    ? act.old_values.member_name
+                    : typeof act.old_values?.member_id === 'number'
+                      ? getMemberName(act.old_values.member_id, members)
+                      : null;
+                const newDeanMember =
+                  typeof act.new_values?.member_name === 'string'
+                    ? act.new_values.member_name
+                    : typeof act.new_values?.member_id === 'number'
+                      ? getMemberName(act.new_values.member_id, members)
+                      : null;
+
                 const oldTitle =
                   typeof act.old_values?.title === 'string' ? act.old_values.title : null;
                 const newTitle =
@@ -160,28 +185,45 @@ export function AdminAuditSheet({ open, onClose, isMaster }: AdminAuditSheetProp
                       </span>
                     </div>
 
-                    {(oldTitle || newTitle) && (
+                    {isDeanAssignment ? (
                       <div className="text-xs font-semibold text-[var(--text-primary)] break-words">
-                        {newTitle && oldTitle && newTitle !== oldTitle ? (
-                          <span>
-                            <span className="line-through text-[var(--text-muted)] me-1.5">
-                              {oldTitle}
-                            </span>
-                            <span>← {newTitle}</span>
-                          </span>
-                        ) : (
-                          <span>{newTitle || oldTitle}</span>
-                        )}
+                        استقبال العميد · {deanDay ? formatArabicDate(deanDay) : 'يوم محدد'}
                       </div>
+                    ) : (
+                      (oldTitle || newTitle) && (
+                        <div className="text-xs font-semibold text-[var(--text-primary)] break-words">
+                          {newTitle && oldTitle && newTitle !== oldTitle ? (
+                            <span>
+                              <span className="line-through text-[var(--text-muted)] me-1.5">
+                                {oldTitle}
+                              </span>
+                              <span>← {newTitle}</span>
+                            </span>
+                          ) : (
+                            <span>{newTitle || oldTitle}</span>
+                          )}
+                        </div>
+                      )
                     )}
 
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-muted)]">
-                      <span>بواسطة الماستر: {masterName}</span>
-                      {prevCompleterName && <span>المنجز الأصلي: {prevCompleterName}</span>}
-                      {oldOwner && newOwner && oldOwner !== newOwner && (
-                        <span>
-                          المسؤول: {oldOwner} ← {newOwner}
-                        </span>
+                      {isDeanAssignment ? (
+                        <>
+                          <span>بواسطة: {masterName}</span>
+                          <span>
+                            المسؤول: {oldDeanMember ?? 'غير محدد'} ← {newDeanMember ?? 'غير محدد'}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span>بواسطة الماستر: {masterName}</span>
+                          {prevCompleterName && <span>المنجز الأصلي: {prevCompleterName}</span>}
+                          {oldOwner && newOwner && oldOwner !== newOwner && (
+                            <span>
+                              المسؤول: {oldOwner} ← {newOwner}
+                            </span>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>

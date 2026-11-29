@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useMemo, useState, type DragEvent } from 'react';
+import { useMemo, useState, type DragEvent, type ReactNode } from 'react';
 import { formatCairoDateTime, toArabicNumber } from '../shared/cairoTime';
 import {
   STATUS_BADGE_TOKENS,
@@ -49,6 +49,8 @@ interface ChecklistViewProps {
   list: TaskListType;
   title: string;
   subtitle: string;
+  topSlot?: ReactNode;
+  readOnlyDay?: boolean;
   items: TaskLogItem[];
   members: Member[];
   profiles: UserProfile[];
@@ -77,6 +79,8 @@ export function ChecklistView({
   list,
   title,
   subtitle,
+  topSlot,
+  readOnlyDay = false,
   items,
   members,
   profiles,
@@ -96,6 +100,7 @@ export function ChecklistView({
   const [searchQuery, setSearchQuery] = useState('');
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const isDean = list === 'dean';
 
   const nowMs = Date.now();
 
@@ -117,7 +122,7 @@ export function ChecklistView({
         return false;
       }
 
-      if (assigneeFilter !== null && item.owner_id !== assigneeFilter) {
+      if (!isDean && assigneeFilter !== null && item.owner_id !== assigneeFilter) {
         return false;
       }
 
@@ -134,9 +139,10 @@ export function ChecklistView({
     });
   }, [items, filter, assigneeFilter, searchQuery, members, getLabel, nowMs]);
 
+  const effectiveAssigneeFilter = isDean ? null : assigneeFilter;
   const hasActiveFilters =
-    filter !== 'all' || assigneeFilter !== null || searchQuery.trim().length > 0;
-  const canReorder = !hasActiveFilters && items.length > 1;
+    filter !== 'all' || effectiveAssigneeFilter !== null || searchQuery.trim().length > 0;
+  const canReorder = !readOnlyDay && !hasActiveFilters && items.length > 1;
 
   const clearAllFilters = () => {
     setFilter('all');
@@ -283,16 +289,21 @@ export function ChecklistView({
           </div>
 
           {/* Desktop primary add action */}
-          <button
-            type="button"
-            onClick={onAddClick}
-            className="hidden sm:inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm shadow-sm shadow-blue-600/20 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>مهمة جديدة</span>
-          </button>
+          {!readOnlyDay && (
+            <button
+              type="button"
+              onClick={onAddClick}
+              className="hidden sm:inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm shadow-sm shadow-blue-600/20 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>مهمة جديدة</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Optional top slot (e.g., Dean Day Assignment Header) */}
+      {topSlot}
 
       {/* Search & Filter Controls */}
       <div className="space-y-3">
@@ -306,7 +317,11 @@ export function ChecklistView({
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={`ابحث في ${title} بالعنوان أو اسم المسؤول...`}
+            placeholder={
+              isDean
+                ? `ابحث في مهام ${title}...`
+                : `ابحث في ${title} بالعنوان أو اسم المسؤول...`
+            }
             aria-label={`البحث في ${title}`}
             className="w-full min-h-[46px] ps-10 pe-11 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/35 focus:border-blue-500 transition-all surface-card"
           />
@@ -368,47 +383,49 @@ export function ChecklistView({
           })}
         </div>
 
-        {/* Assignee Quick Filter Strip */}
-        <div
-          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 -mx-1 px-1"
-          aria-label="تصفية حسب المسؤول"
-        >
-          <button
-            type="button"
-            onClick={() => setAssigneeFilter(null)}
-            className={`min-h-[36px] px-3 rounded-full text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-              assigneeFilter === null
-                ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-transparent'
-                : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
-            }`}
+        {/* Assignee Quick Filter Strip (Daily list only; Dean list uses a single per-day person) */}
+        {!isDean && (
+          <div
+            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 -mx-1 px-1"
+            aria-label="تصفية حسب المسؤول"
           >
-            كل الأعضاء
-          </button>
-          {TEAM_MEMBERS.map((member) => {
-            const active = assigneeFilter === member.id;
-            const st = MEMBER_STYLES[member.id] ?? MEMBER_STYLES[1];
-            return (
-              <button
-                key={member.id}
-                type="button"
-                onClick={() => setAssigneeFilter(active ? null : member.id)}
-                className={`min-h-[36px] ps-1.5 pe-3 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-blue-50 dark:bg-blue-500/20 text-blue-700 dark:text-blue-200 border-blue-300 dark:border-blue-400/50'
-                    : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-default)] hover:border-slate-300 dark:hover:border-slate-700'
-                }`}
-              >
-                <span
-                  className={`w-5 h-5 rounded-full inline-flex items-center justify-center text-[10px] font-bold ${st.bg} ${st.text}`}
-                  aria-hidden="true"
+            <button
+              type="button"
+              onClick={() => setAssigneeFilter(null)}
+              className={`min-h-[36px] px-3 rounded-full text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                assigneeFilter === null
+                  ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-transparent'
+                  : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              كل الأعضاء
+            </button>
+            {TEAM_MEMBERS.map((member) => {
+              const active = assigneeFilter === member.id;
+              const st = MEMBER_STYLES[member.id] ?? MEMBER_STYLES[1];
+              return (
+                <button
+                  key={member.id}
+                  type="button"
+                  onClick={() => setAssigneeFilter(active ? null : member.id)}
+                  className={`min-h-[36px] ps-1.5 pe-3 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-blue-50 dark:bg-blue-500/20 text-blue-700 dark:text-blue-200 border-blue-300 dark:border-blue-400/50'
+                      : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-default)] hover:border-slate-300 dark:hover:border-slate-700'
+                  }`}
                 >
-                  {st.initial}
-                </span>
-                <span>{member.name}</span>
-              </button>
-            );
-          })}
-        </div>
+                  <span
+                    className={`w-5 h-5 rounded-full inline-flex items-center justify-center text-[10px] font-bold ${st.bg} ${st.text}`}
+                    aria-hidden="true"
+                  >
+                    {st.initial}
+                  </span>
+                  <span>{member.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Visible Active-Filter Chips Bar */}
         {hasActiveFilters && (
@@ -499,8 +516,10 @@ export function ChecklistView({
               );
               const isLegacyUnowned = isDone && !completedByUserId;
               const isAdminOverride = isDone && !isLegacyUnowned && !isCompleter && isMaster;
-              const isLockedForMe = isDone && !isLegacyUnowned && !isCompleter && !isMaster;
-              const canMutateTask = !isDone || isCompleter || isMaster || isLegacyUnowned;
+              const isLockedForMe =
+                readOnlyDay || (isDone && !isLegacyUnowned && !isCompleter && !isMaster);
+              const canMutateTask =
+                !readOnlyDay && (!isDone || isCompleter || isMaster || isLegacyUnowned);
 
               const completedByName = isDone
                 ? resolveUserDisplayName(completedByUserId, profiles, members, item.done_by)
@@ -513,6 +532,7 @@ export function ChecklistView({
               const reminderStr = item.remind_at ? formatCairoDateTime(item.remind_at) : '';
 
               const handleQuickToggle = () => {
+                if (readOnlyDay) return;
                 if (isDone) {
                   onRequestReopen(item, isAdminOverride);
                 } else {
@@ -641,7 +661,7 @@ export function ChecklistView({
                                 <>
                                   <StatusBadge status="done" locked size="sm" />
 
-                                  {(isCompleter || isMaster || isLegacyUnowned) && (
+                                  {!readOnlyDay && (isCompleter || isMaster || isLegacyUnowned) && (
                                     <button
                                       type="button"
                                       onClick={() => onRequestReopen(item, isAdminOverride)}
@@ -656,6 +676,8 @@ export function ChecklistView({
                                     </button>
                                   )}
                                 </>
+                              ) : readOnlyDay ? (
+                                <StatusBadge status={item.status} size="sm" />
                               ) : (
                                 <div className="relative inline-flex items-center">
                                   <StatusIcon
@@ -699,10 +721,20 @@ export function ChecklistView({
                             </div>
                           </div>
 
-                          {/* Metadata Row: Assignee, Reminder/Due Chip, Lock Attribution, Actions */}
+                          {/* Metadata Row: Read-only Owner Avatar/Name, Reminder/Due Chip, Lock Attribution, Actions */}
                           <div className="mt-3.5 pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-y-2.5 gap-x-3">
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                              <MemberChip memberId={item.owner_id} prefix="المسؤول:" />
+                              {item.owner_id ? (
+                                <MemberChip
+                                  memberId={item.owner_id}
+                                  prefix={isDean ? undefined : 'المسؤول:'}
+                                  compact={isDean}
+                                />
+                              ) : isDean ? (
+                                <span className="text-xs font-medium text-amber-700 dark:text-amber-300">
+                                  مسؤول اليوم غير محدد
+                                </span>
+                              ) : null}
 
                               {/* Scheduled reminder / due-date chip */}
                               {reminderStr && !isDone && (

@@ -210,7 +210,56 @@ begin
   end;
   assert v_blocked, 'FAIL (e3): Authenticated user was allowed to delete from admin_actions!';
 
-  raise notice 'ALL COMPLETION OWNERSHIP, MASTER ADMIN, AND AUDIT TESTS PASSED!';
+  -- ===========================================================================
+  -- TEST (g): Migration 0007 — members is read-only & claiming an already-linked
+  --           member is rejected with MEMBER_ALREADY_LINKED (23505)
+  -- ===========================================================================
+  perform set_config('request.jwt.claims', json_build_object('sub', v_user_a::text, 'role', 'authenticated')::text, true);
+
+  v_blocked := false;
+  begin
+    update public.members set auth_user_id = v_user_a where id = 1;
+  exception when insufficient_privilege or sqlstate '42501' then
+    v_blocked := true;
+  end;
+  assert v_blocked, 'FAIL (g1): Authenticated user was allowed to directly UPDATE public.members!';
+
+  -- Direct update of profiles.member_id must also be blocked
+  v_blocked := false;
+  begin
+    update public.profiles set member_id = 1 where user_id = v_user_a;
+  exception when insufficient_privilege or sqlstate '42501' then
+    v_blocked := true;
+  end;
+  assert v_blocked, 'FAIL (g2): Authenticated user was allowed to directly UPDATE profiles.member_id!';
+
+  -- Free member 4 temporarily (rolled back at end) and test exclusive claim
+  reset role;
+  update public.members set auth_user_id = null where id = 4;
+  execute 'set local role authenticated';
+  perform set_config('request.jwt.claims', json_build_object('sub', v_user_a::text, 'role', 'authenticated')::text, true);
+  perform public.bind_member_to_current_user(4::smallint);
+
+  -- User C tries to steal member 4 -> MUST fail with 23505
+  perform set_config('request.jwt.claims', json_build_object('sub', v_user_c::text, 'role', 'authenticated')::text, true);
+  v_blocked := false;
+  begin
+    perform public.bind_member_to_current_user(4::smallint);
+  exception when unique_violation or sqlstate '23505' then
+    v_blocked := true;
+  end;
+  assert v_blocked, 'FAIL (g3): User C was allowed to steal an already-linked team member!';
+
+  -- ===========================================================================
+  -- TEST (h): created_by_user_id is forced to auth.uid() server-side on tasks
+  -- ===========================================================================
+  insert into public.tasks (list, title, owner_id, position, is_active, created_by_user_id)
+  values ('daily', 'اختبار هوية المنشئ', 1, 998, true, v_user_a)
+  returning created_by_user_id into v_completed_by;
+  assert v_completed_by = v_user_c,
+    'FAIL (h): Server trigger did not override client-supplied created_by_user_id with auth.uid()!';
+
+  raise notice 'ALL COMPLETION OWNERSHIP, MASTER ADMIN, IDENTITY LINKING, AND RLS AUDIT TESTS PASSED!';
 end
 $$;
 

@@ -1,8 +1,8 @@
-import { ArrowLeft, KeyRound, Lock, Mail, Sparkles, UserPlus } from 'lucide-react';
+import { KeyRound, Lock, Mail, UserPlus } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
-import { api, setAuthToken, type AuthStatusResponse } from '../lib/api';
+import { api, type AuthStatusResponse } from '../lib/api';
 import { cairoToday, formatArabicFullDate } from '../shared/cairoTime';
 import { MEMBER_STYLES, TEAM_MEMBERS } from '../shared/types';
 
@@ -12,27 +12,18 @@ interface AuthGateProps {
 }
 
 export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
-  const supportsSignUp = Boolean(status.supportsIndividualSignUp);
-  const [mode, setMode] = useState<'login' | 'signup' | 'setup'>(
-    status.configured ? 'login' : 'setup'
-  );
-  const [email, setEmail] = useState(status.hintEmail || '');
+  const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [selectedMemberId, setSelectedMemberId] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [previewLoading, setPreviewLoading] = useState(false);
 
   const todayFormatted = formatArabicFullDate(cairoToday());
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const minLen = mode === 'signup' ? 6 : 4;
+    const minLen = 6;
     if (!email.trim() || password.length < minLen) {
-      toast.error(
-        mode === 'signup'
-          ? 'يرجى إدخال البريد الإلكتروني وكلمة مرور من ٦ أحرف على الأقل.'
-          : 'يرجى إدخال البريد الإلكتروني وكلمة مرور من ٤ أحرف على الأقل.'
-      );
+      toast.error('يرجى إدخال البريد الإلكتروني وكلمة مرور من ٦ أحرف على الأقل.');
       return;
     }
 
@@ -42,23 +33,18 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
         const result = await api.signUp({
           email: email.trim(),
           password,
-          memberId: selectedMemberId,
         });
         if (result.needsEmailConfirmation) {
           toast.success('تم إنشاء حسابك! يرجى تأكيد البريد الإلكتروني ثم تسجيل الدخول.');
           setMode('login');
+          setPassword('');
           return;
         }
-        if (result.token) setAuthToken(result.token);
-        toast.success('تم إنشاء حسابك الشخصي بنجاح — أهلاً بك في أجندة اليوم.');
+        toast.success('تم إنشاء حسابك الشخصي بنجاح — اختر اسمك في الفريق للمتابعة.');
         onAuthenticated();
       } else {
-        const result =
-          mode === 'setup'
-            ? await api.setupTeam(email.trim(), password)
-            : await api.login(email.trim(), password);
-        setAuthToken(result.token);
-        toast.success(mode === 'setup' ? 'تم إعداد الحساب بنجاح.' : 'أهلاً بك في أجندة اليوم.');
+        await api.login(email.trim(), password);
+        toast.success('أهلاً بك في أجندة اليوم.');
         onAuthenticated();
       }
     } catch (err) {
@@ -66,21 +52,6 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
       toast.error(message);
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const handleQuickPreview = async () => {
-    setPreviewLoading(true);
-    try {
-      const result = await api.previewLogin();
-      setAuthToken(result.token);
-      toast.success('تم فتح مساحة العمل السريعة بنجاح.');
-      onAuthenticated();
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'تعذر فتح المعاينة.';
-      toast.error(message);
-    } finally {
-      setPreviewLoading(false);
     }
   };
 
@@ -147,118 +118,53 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                 إعداد ربط Supabase مطلوب
               </h2>
               <p className="text-sm text-[var(--text-muted)] leading-relaxed">
-                التطبيق يعمل حالياً على استضافة ثابتة ولم يتم العثور على متغيرات اتصال Supabase بعد.
+                يعتمد التطبيق حصرياً على حسابات Supabase Auth الفردية، ولم يتم ضبط متغيرات الاتصال بعد.
               </p>
               <ol className="text-xs text-[var(--text-secondary)] space-y-2 list-decimal list-inside leading-relaxed bg-[var(--bg-subtle)] rounded-2xl p-4 border border-[var(--border-default)]">
-                <li>افتح مشروعك في Vercel ثم انتقل إلى Settings → Environment Variables.</li>
-                <li>أضف المتغيرين VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY.</li>
-                <li>أعد النشر (Redeploy) ثم سجّل الدخول بحسابك الفردي.</li>
+                <li>أضف المتغيرين <bdi dir="ltr" className="font-mono">VITE_SUPABASE_URL</bdi> و <bdi dir="ltr" className="font-mono">VITE_SUPABASE_ANON_KEY</bdi> في إعدادات البيئة.</li>
+                <li>أعد تشغيل/نشر التطبيق ثم سجّل الدخول بحسابك الشخصي.</li>
               </ol>
             </div>
           ) : (
             <>
               {/* Mode Switcher for Individual Accounts */}
-              {supportsSignUp && (
-                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[var(--bg-subtle)] mb-5">
-                  <button
-                    type="button"
-                    onClick={() => setMode('login')}
-                    className={`min-h-[44px] rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      mode === 'login'
-                        ? 'bg-[var(--bg-surface)] text-blue-700 dark:text-blue-300 shadow-xs'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    تسجيل الدخول
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMode('signup')}
-                    className={`min-h-[44px] rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      mode === 'signup'
-                        ? 'bg-[var(--bg-surface)] text-blue-700 dark:text-blue-300 shadow-xs'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    حساب فردي جديد
-                  </button>
-                </div>
-              )}
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[var(--bg-subtle)] mb-5">
+                <button
+                  type="button"
+                  onClick={() => setMode('login')}
+                  className={`min-h-[44px] rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    mode === 'login'
+                      ? 'bg-[var(--bg-surface)] text-blue-700 dark:text-blue-300 shadow-xs'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  تسجيل الدخول
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMode('signup')}
+                  className={`min-h-[44px] rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    mode === 'signup'
+                      ? 'bg-[var(--bg-surface)] text-blue-700 dark:text-blue-300 shadow-xs'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  حساب فردي جديد
+                </button>
+              </div>
 
               <div className="mb-5">
                 <h2 className="text-lg font-bold text-[var(--text-primary)]">
-                  {mode === 'signup'
-                    ? 'إنشاء حساب عضو جديد'
-                    : mode === 'setup'
-                      ? 'إعداد الدخول'
-                      : 'تسجيل الدخول بحسابك'}
+                  {mode === 'signup' ? 'إنشاء حساب عضو جديد' : 'تسجيل الدخول بحسابك'}
                 </h2>
                 <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">
                   {mode === 'signup'
                     ? 'لكل عضو حساب مستقل لتسجيل ملكية إنجاز المهام والإشعارات بدقة.'
-                    : supportsSignUp
-                      ? 'سجّل الدخول بحسابك الشخصي لتسجيل إنجازاتك ومزامنة المهام لحظياً.'
-                      : 'سجّل الدخول لمتابعة مهام اليوم لحظياً.'}
+                    : 'سجّل الدخول بحسابك الشخصي على Supabase لمزامنة مهامك وإشعاراتك.'}
                 </p>
               </div>
 
-              {status.previewAllowed && (
-                <div className="mb-5">
-                  <button
-                    type="button"
-                    onClick={handleQuickPreview}
-                    disabled={previewLoading}
-                    className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm shadow-sm shadow-blue-600/20 inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-60"
-                  >
-                    <Sparkles className="w-4 h-4 shrink-0" />
-                    <span>{previewLoading ? 'جاري فتح الأجندة...' : 'دخول سريع للمعاينة الفورية'}</span>
-                    <ArrowLeft className="w-4 h-4 shrink-0" />
-                  </button>
-
-                  <div className="relative flex items-center my-5">
-                    <div className="flex-1 border-t border-[var(--border-default)]" />
-                    <span className="px-3 text-xs text-[var(--text-muted)]">أو بالبريد الإلكتروني</span>
-                    <div className="flex-1 border-t border-[var(--border-default)]" />
-                  </div>
-                </div>
-              )}
-
               <form onSubmit={handleSubmit} className="space-y-4">
-                {mode === 'signup' && (
-                  <div>
-                    <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-                      اختر اسمك في الفريق (اختياري)
-                    </label>
-                    <div className="grid grid-cols-2 gap-2">
-                      {TEAM_MEMBERS.map((member) => {
-                        const st = MEMBER_STYLES[member.id];
-                        const active = selectedMemberId === member.id;
-                        return (
-                          <button
-                            key={member.id}
-                            type="button"
-                            onClick={() =>
-                              setSelectedMemberId(active ? null : member.id)
-                            }
-                            className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 active:scale-[0.98] transition-all cursor-pointer ${
-                              active
-                                ? 'border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                                : 'border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 text-[var(--text-secondary)] hover:border-slate-300 dark:hover:border-slate-700'
-                            }`}
-                          >
-                            <span
-                              className={`w-6 h-6 rounded-full inline-flex items-center justify-center font-bold text-[11px] shrink-0 ${st.bg} ${st.text}`}
-                            >
-                              {st.initial}
-                            </span>
-                            <span className="truncate">{member.name}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
                 <div>
                   <label
                     htmlFor="team-email"
@@ -275,7 +181,7 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                       required
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="name@office.edu.eg"
+                      placeholder="name@army.com"
                       autoComplete="email"
                       className="w-full min-h-[44px] ps-10 pe-3.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 text-sm text-[var(--text-primary)] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 text-end transition-colors"
                     />
@@ -295,7 +201,7 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                       id="team-password"
                       type="password"
                       required
-                      minLength={mode === 'signup' ? 6 : 4}
+                      minLength={6}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="••••••••"
@@ -308,11 +214,7 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                 <button
                   type="submit"
                   disabled={submitting}
-                  className={`w-full min-h-[46px] px-4 py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-60 ${
-                    status.previewAllowed
-                      ? 'border border-blue-600 dark:border-blue-400 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-500/12'
-                      : 'bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white shadow-sm shadow-blue-600/20'
-                  }`}
+                  className="w-full min-h-[46px] px-4 py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-60 bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white shadow-sm shadow-blue-600/20"
                 >
                   {mode === 'signup' ? (
                     <UserPlus className="w-4 h-4 shrink-0" />
@@ -324,9 +226,7 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                       ? 'جاري التحقق...'
                       : mode === 'signup'
                         ? 'إنشاء الحساب والدخول'
-                        : mode === 'setup'
-                          ? 'حفظ كلمة المرور والدخول'
-                          : 'تسجيل الدخول'}
+                        : 'تسجيل الدخول'}
                   </span>
                 </button>
               </form>

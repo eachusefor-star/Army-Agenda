@@ -27,7 +27,9 @@ import type { BrowserPermissionState, TestPushResponse } from '../lib/pushClient
 import { toArabicNumber } from '../shared/cairoTime';
 import { useStatusLabels } from '../shared/statusLabels';
 import {
+  MEMBER_STYLES,
   TEAM_MEMBERS,
+  type Member,
   type NotificationPreferences,
   type NotificationRecord,
   type NotificationType,
@@ -63,6 +65,9 @@ interface NotificationSheetProps {
   onBindMember: (memberId: number | null) => void;
   onOpenUrl: (url: string) => void;
   userEmail?: string | null;
+  userDisplayName?: string | null;
+  currentUserId?: string | null;
+  members?: Member[];
   onLogout?: () => void;
   themePreference?: ThemePreference;
   onChangeThemePreference?: (next: ThemePreference) => void;
@@ -160,12 +165,16 @@ export function NotificationSheet({
   onBindMember,
   onOpenUrl,
   userEmail,
+  userDisplayName,
+  currentUserId,
+  members = [],
   onLogout,
   themePreference,
   onChangeThemePreference,
 }: NotificationSheetProps) {
   const [tab, setTab] = useState<SheetTab>('inbox');
   const { locale: statusLocale, setLocale: setStatusLocale } = useStatusLabels();
+  const effectiveMembers = members.length > 0 ? members : [...TEAM_MEMBERS];
 
   const statusMeta = (() => {
     if (!pushSupported || permission === 'unsupported') {
@@ -470,11 +479,19 @@ export function NotificationSheet({
                 className="w-full min-h-[44px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 text-sm font-medium text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-blue-500/40 disabled:opacity-60"
               >
                 <option value="">اختر اسمك لربط حسابك...</option>
-                {TEAM_MEMBERS.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} — استقبال إشارات @{m.name} والمهام المسندة إليّ
-                  </option>
-                ))}
+                {effectiveMembers.map((m) => {
+                  const takenByOther = Boolean(
+                    m.auth_user_id && currentUserId && m.auth_user_id !== currentUserId
+                  );
+                  return (
+                    <option key={m.id} value={m.id} disabled={takenByOther}>
+                      {m.name} —{' '}
+                      {takenByOther
+                        ? 'مرتبط بحساب آخر'
+                        : `استقبال إشارات @${m.name} والمهام المسندة إليّ`}
+                    </option>
+                  );
+                })}
               </select>
               <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
                 لا يتم إرسال الإشعارات عشوائياً لكل الفريق؛ الخادم يرسل الإشعار فقط للشخص المُشار
@@ -694,7 +711,8 @@ export function NotificationSheet({
                       <span>
                         {lastTestResult.sent > 0
                           ? `تم التسليم إلى ${toArabicNumber(lastTestResult.sent)} جهاز`
-                          : lastTestResult.skippedReason === 'no_subscriptions'
+                          : lastTestResult.skippedReason === 'no_devices' ||
+                              lastTestResult.skippedReason === 'no_subscriptions'
                             ? 'لا توجد أجهزة مسجّلة لحسابك بعد'
                             : lastTestResult.skippedReason === 'vapid_not_configured'
                               ? 'مفاتيح VAPID غير مضبوطة على الخادم'
@@ -737,29 +755,43 @@ export function NotificationSheet({
               )}
             </div>
 
-            {/* 6. Account & Logout Card */}
+            {/* 6. Account & Logout / Switch Account Card */}
             {onLogout && (
               <div className="rounded-2xl bg-[var(--bg-subtle)]/65 dark:bg-slate-900/70 border border-[var(--border-default)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-[var(--text-primary)]">
-                    الحساب المسجّل حالياً
-                  </div>
-                  {userEmail && (
-                    <div
-                      className="text-xs text-[var(--text-muted)] truncate mt-0.5"
-                      dir="ltr"
-                    >
-                      {userEmail}
+                <div className="flex items-center gap-3 min-w-0">
+                  {(() => {
+                    const st = boundMemberId ? MEMBER_STYLES[boundMemberId] : null;
+                    return (
+                      <span
+                        className={`w-9 h-9 rounded-full inline-flex items-center justify-center font-bold text-sm shrink-0 ${
+                          st ? `${st.bg} ${st.text}` : 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                        }`}
+                      >
+                        {st?.initial || (userDisplayName || userEmail || 'ع').slice(0, 1)}
+                      </span>
+                    );
+                  })()}
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[var(--text-primary)] truncate">
+                      {userDisplayName || 'الحساب المسجّل حالياً'}
                     </div>
-                  )}
+                    {userEmail && (
+                      <div
+                        className="text-xs text-[var(--text-muted)] truncate mt-0.5"
+                        dir="ltr"
+                      >
+                        {userEmail}
+                      </div>
+                    )}
+                  </div>
                 </div>
                 <button
                   type="button"
                   onClick={onLogout}
-                  className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl border border-red-200 dark:border-red-500/35 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-500/12 text-sm font-bold inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer shrink-0"
+                  className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl border border-red-200 dark:border-red-500/35 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-500/12 text-xs font-bold inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer shrink-0"
                 >
                   <LogOut className="w-4 h-4" />
-                  <span>تسجيل الخروج</span>
+                  <span>تسجيل الخروج / تبديل الحساب</span>
                 </button>
               </div>
             )}

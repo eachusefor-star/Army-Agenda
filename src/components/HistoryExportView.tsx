@@ -28,9 +28,10 @@ import { StatusBadge } from './StatusBadge';
 
 interface HistoryExportViewProps {
   todayDate: string;
+  userId?: string | null;
 }
 
-export function HistoryExportView({ todayDate }: HistoryExportViewProps) {
+export function HistoryExportView({ todayDate, userId }: HistoryExportViewProps) {
   const [selectedDate, setSelectedDate] = useState<string>(() => cairoDateOffset(-1));
   const [fromDate, setFromDate] = useState<string>(() => cairoDateOffset(-6));
   const [toDate, setToDate] = useState<string>(() => todayDate);
@@ -42,8 +43,9 @@ export function HistoryExportView({ todayDate }: HistoryExportViewProps) {
   const [exporting, setExporting] = useState(false);
 
   const historyQuery = useQuery({
-    queryKey: ['history', selectedDate],
+    queryKey: ['history', userId ?? 'anon', selectedDate],
     queryFn: () => api.getHistory(selectedDate),
+    enabled: Boolean(userId),
   });
 
   const dean = historyQuery.data?.dean ?? [];

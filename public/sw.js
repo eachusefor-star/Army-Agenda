@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'agenda-shell-v3';
+const CACHE_VERSION = 'agenda-shell-v4';
 const APP_SHELL_URLS = [
   '/',
   '/index.html',
@@ -8,7 +8,7 @@ const APP_SHELL_URLS = [
   '/icons/icon-512.png',
 ];
 
-// Install: pre-cache the app shell and activate immediately for seamless updates
+// Install: pre-cache ONLY static public app shell assets and activate immediately
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
@@ -35,17 +35,36 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Handle explicit logout cache-purge command from the app
+self.addEventListener('message', (event) => {
+  const data = event.data;
+  if (data && data.type === 'CLEAR_USER_CACHES') {
+    event.waitUntil(
+      caches
+        .keys()
+        .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+        .catch(() => {})
+    );
+  }
+});
+
 function isApiOrPrivateRequest(url, request) {
   if (request.method !== 'GET') return true;
-  if (request.headers.has('Authorization')) return true;
+  if (request.headers.has('Authorization') || request.headers.has('Cookie') || request.headers.has('apikey')) {
+    return true;
+  }
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws')) return true;
   if (
     url.hostname.endsWith('.supabase.co') ||
     url.hostname.endsWith('.supabase.in') ||
     url.pathname.includes('/auth/v1/') ||
     url.pathname.includes('/rest/v1/') ||
-    url.pathname.includes('/realtime/v1/')
+    url.pathname.includes('/realtime/v1/') ||
+    url.pathname.includes('/storage/v1/')
   ) {
+    return true;
+  }
+  if (url.searchParams.has('token') || url.searchParams.has('access_token') || url.searchParams.has('code')) {
     return true;
   }
   return false;
@@ -64,7 +83,7 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
 
-  // Never cache authentication, Supabase, or API requests — always network-only
+  // Never cache authentication, Supabase, API, or user-specific requests — strictly network-only
   if (isApiOrPrivateRequest(url, request)) {
     event.respondWith(fetch(request));
     return;
@@ -75,7 +94,12 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response && response.ok && response.type === 'basic') {
+          if (
+            response &&
+            response.ok &&
+            response.type === 'basic' &&
+            !response.headers.get('Set-Cookie')
+          ) {
             const clone = response.clone();
             caches.open(CACHE_VERSION).then((cache) => cache.put('/index.html', clone)).catch(() => {});
           }
@@ -88,7 +112,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static app shell assets (JS, CSS, icons): cache-first with background refresh
+  // Static public app shell assets (JS, CSS, icons): cache-first with background refresh
   if (isStaticAsset(url)) {
     event.respondWith(
       caches.match(request).then((cached) => {
