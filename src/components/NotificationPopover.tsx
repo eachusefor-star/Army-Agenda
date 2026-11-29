@@ -11,6 +11,7 @@ import {
   Clock,
   Languages,
   LogOut,
+  MessageSquare,
   Monitor,
   Moon,
   Send,
@@ -126,6 +127,13 @@ function getTypeStyle(type: NotificationType): {
         bg: 'bg-indigo-50 dark:bg-indigo-500/15',
         text: 'text-indigo-700 dark:text-indigo-300',
         label: 'إسناد مهمة',
+      };
+    case 'note':
+      return {
+        icon: MessageSquare,
+        bg: 'bg-teal-50 dark:bg-teal-500/15',
+        text: 'text-teal-700 dark:text-teal-300',
+        label: 'ملاحظة جديدة',
       };
     default:
       return {
@@ -612,6 +620,13 @@ export function NotificationSheet({
                 checked={preferences.assignments_enabled}
                 disabled={savingPreferences}
                 onChange={(checked) => onUpdatePreferences({ assignments_enabled: checked })}
+              />
+              <ToggleRow
+                label="ملاحظات الفريق"
+                description="عندما يرسل أحد أعضاء الفريق ملاحظة جديدة مع تفعيل إشعار الجميع."
+                checked={preferences.notes_enabled}
+                disabled={savingPreferences}
+                onChange={(checked) => onUpdatePreferences({ notes_enabled: checked })}
               />
             </div>
 

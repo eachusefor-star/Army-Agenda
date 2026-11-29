@@ -14,7 +14,6 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
 import { useMemo, useState, type DragEvent, type ReactNode } from 'react';
 import { formatCairoDateTime, toArabicNumber } from '../shared/cairoTime';
 import {
@@ -51,6 +50,7 @@ interface ChecklistViewProps {
   subtitle: string;
   topSlot?: ReactNode;
   readOnlyDay?: boolean;
+  deanDayMemberId?: number | null;
   items: TaskLogItem[];
   members: Member[];
   profiles: UserProfile[];
@@ -81,6 +81,7 @@ export function ChecklistView({
   subtitle,
   topSlot,
   readOnlyDay = false,
+  deanDayMemberId = null,
   items,
   members,
   profiles,
@@ -500,56 +501,55 @@ export function ChecklistView({
         />
       ) : (
         <div className="space-y-3" data-list={list}>
-          <AnimatePresence initial={false}>
-            {filteredItems.map((item, idx) => {
-              const isDone = item.status === 'done';
-              const overdue = isTaskOverdue(item, nowMs);
-              const isDragging = draggedId === item.task_id;
-              const isDragTarget = dragOverId === item.task_id;
-              const statusTokens = STATUS_BADGE_TOKENS[item.status];
-              const StatusIcon = getStatusIcon(item.status);
+          {filteredItems.map((item, idx) => {
+            const isDone = item.status === 'done';
+            const overdue = isTaskOverdue(item, nowMs);
+            const isDragging = draggedId === item.task_id;
+            const isDragTarget = dragOverId === item.task_id;
+            const statusTokens = STATUS_BADGE_TOKENS[item.status];
+            const StatusIcon = getStatusIcon(item.status);
+            const effectiveOwnerId =
+              isDean && !isDone ? (deanDayMemberId ?? item.owner_id) : item.owner_id;
 
-              // Ownership & Master Admin override evaluation (mirrors DB trigger)
-              const completedByUserId = item.completed_by ?? null;
-              const isCompleter = Boolean(
-                currentUserId && completedByUserId && currentUserId === completedByUserId
-              );
-              const isLegacyUnowned = isDone && !completedByUserId;
-              const isAdminOverride = isDone && !isLegacyUnowned && !isCompleter && isMaster;
-              const isLockedForMe =
-                readOnlyDay || (isDone && !isLegacyUnowned && !isCompleter && !isMaster);
-              const canMutateTask =
-                !readOnlyDay && (!isDone || isCompleter || isMaster || isLegacyUnowned);
+            // Ownership & Master Admin override evaluation (mirrors DB trigger)
+            const completedByUserId = item.completed_by ?? null;
+            const isCompleter = Boolean(
+              currentUserId && completedByUserId && currentUserId === completedByUserId
+            );
+            const isLegacyUnowned = isDone && !completedByUserId;
+            const isAdminOverride = isDone && !isLegacyUnowned && !isCompleter && isMaster;
+            const isLockedForMe =
+              readOnlyDay || (isDone && !isLegacyUnowned && !isCompleter && !isMaster);
+            const canMutateTask =
+              !readOnlyDay && (!isDone || isCompleter || isMaster || isLegacyUnowned);
 
-              const completedByName = isDone
-                ? resolveUserDisplayName(completedByUserId, profiles, members, item.done_by)
+            const completedByName = isDone
+              ? resolveUserDisplayName(completedByUserId, profiles, members, item.done_by)
+              : '';
+            const completedDateStr = formatCairoDateTime(item.completed_at ?? item.done_at);
+            const reopenedAdminDateStr =
+              !isDone && item.reopened_by_admin_at
+                ? formatCairoDateTime(item.reopened_by_admin_at)
                 : '';
-              const completedDateStr = formatCairoDateTime(item.completed_at ?? item.done_at);
-              const reopenedAdminDateStr =
-                !isDone && item.reopened_by_admin_at
-                  ? formatCairoDateTime(item.reopened_by_admin_at)
-                  : '';
-              const reminderStr = item.remind_at ? formatCairoDateTime(item.remind_at) : '';
+            const reminderStr = item.remind_at ? formatCairoDateTime(item.remind_at) : '';
 
-              const handleQuickToggle = () => {
-                if (readOnlyDay) return;
-                if (isDone) {
-                  onRequestReopen(item, isAdminOverride);
-                } else {
-                  onStatusChange(item, 'done');
-                }
-              };
+            const handleQuickToggle = () => {
+              if (readOnlyDay) return;
+              if (isDone) {
+                onRequestReopen(item, isAdminOverride);
+              } else {
+                onStatusChange(item, 'done');
+              }
+            };
 
-              return (
-                <motion.div
-                  key={item.task_id}
-                  layout
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: isDragging ? 0.55 : isDone ? 0.88 : 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.98 }}
-                  transition={{ duration: 0.18, ease: 'easeOut' }}
-                >
-                  <SwipeableCard
+            return (
+              <div
+                key={item.task_id}
+                className={`transition-opacity duration-150 ${
+                  isDragging ? 'opacity-55' : isDone ? 'opacity-88' : 'opacity-100'
+                }`}
+              >
+                <SwipeableCard
                     disabled={isLockedForMe}
                     swipeRightAction={
                       canMutateTask
@@ -724,10 +724,10 @@ export function ChecklistView({
                           {/* Metadata Row: Read-only Owner Avatar/Name, Reminder/Due Chip, Lock Attribution, Actions */}
                           <div className="mt-3.5 pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-y-2.5 gap-x-3">
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                              {item.owner_id ? (
+                              {effectiveOwnerId ? (
                                 <MemberChip
-                                  memberId={item.owner_id}
-                                  prefix={isDean ? undefined : 'المسؤول:'}
+                                  memberId={effectiveOwnerId}
+                                  prefix={isDean ? 'مسؤول اليوم:' : 'المسؤول:'}
                                   compact={isDean}
                                 />
                               ) : isDean ? (
@@ -831,11 +831,10 @@ export function ChecklistView({
                         </div>
                       </div>
                     </article>
-                  </SwipeableCard>
-                </motion.div>
-              );
-            })}
-          </AnimatePresence>
+                </SwipeableCard>
+              </div>
+            );
+          })}
         </div>
       )}
     </section>

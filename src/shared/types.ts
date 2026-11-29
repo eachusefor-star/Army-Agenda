@@ -1,7 +1,7 @@
 export type TaskListType = 'dean' | 'daily';
 export type TaskStatus = 'todo' | 'doing' | 'done';
 export type NoteType = 'general' | 'important';
-export type NotificationType = 'reminder' | 'mention' | 'assignment' | 'general';
+export type NotificationType = 'reminder' | 'mention' | 'assignment' | 'note' | 'general';
 
 export type UserRole = 'master' | 'member';
 
@@ -96,10 +96,14 @@ export interface NoteItem {
   is_done: boolean;
   done_at: string | null;
   created_by: number | null;
+  created_by_user_id?: string | null;
   created_at: string;
+  edited_at?: string | null;
   archived_at: string | null;
   remind_at?: string | null;
   reminder_sent_at?: string | null;
+  /** Client-only optimistic placeholder marker */
+  _optimistic?: boolean;
 }
 
 export interface NotificationRecord {
@@ -122,6 +126,7 @@ export interface NotificationPreferences {
   reminders_enabled: boolean;
   mentions_enabled: boolean;
   assignments_enabled: boolean;
+  notes_enabled: boolean;
   quiet_hours_start: string | null; // "HH:MM"
   quiet_hours_end: string | null; // "HH:MM"
 }

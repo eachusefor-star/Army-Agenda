@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   Calendar,
+  CalendarPlus,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -33,6 +34,7 @@ interface DeanDayHeaderProps {
   isSaving: boolean;
   onSelectDate: (nextDate: string) => void;
   onSelectMember: (memberId: number | null) => void;
+  onAssignConsecutiveDays?: (memberId: number) => void;
 }
 
 export function DeanDayHeader({
@@ -45,9 +47,11 @@ export function DeanDayHeader({
   isSaving,
   onSelectDate,
   onSelectMember,
+  onAssignConsecutiveDays,
 }: DeanDayHeaderProps) {
   const effectiveMembers = members.length > 0 ? members : [...TEAM_MEMBERS];
   const tomorrowDate = shiftIsoDate(todayDate, 1);
+  const nextAfterSelectedDate = shiftIsoDate(selectedDate, 1);
   const yesterdayDate = shiftIsoDate(todayDate, -1);
 
   const isToday = selectedDate === todayDate;
@@ -65,6 +69,8 @@ export function DeanDayHeader({
 
   const fullArabicDate = formatArabicDate(selectedDate);
   const selectedMemberId = assignment?.member_id ?? null;
+  const selectedMemberName =
+    selectedMemberId !== null ? getMemberName(selectedMemberId, effectiveMembers) : null;
   const prevAssignment = assignment?.previousAssignment ?? null;
   const prevMemberName = prevAssignment
     ? getMemberName(prevAssignment.member_id, effectiveMembers)
@@ -285,31 +291,51 @@ export function DeanDayHeader({
           })}
         </div>
 
-        {/* Utility Row: Repeat Previous Day + Clear Selection */}
+        {/* Utility Row: Assign 2 Days in a Row + Repeat Previous Day + Clear Selection */}
         <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
-          {prevAssignment && prevMemberName ? (
-            <button
-              type="button"
-              disabled={isSaving || !canRepeatPrevious}
-              onClick={() => onSelectMember(prevAssignment.member_id)}
-              className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
-                canRepeatPrevious
-                  ? 'border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-300 dark:hover:bg-blue-500/15 dark:hover:text-blue-300 text-[var(--text-secondary)] active:scale-95 cursor-pointer'
-                  : 'text-[var(--text-muted)] cursor-default opacity-75'
-              }`}
-            >
-              <Repeat2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>
-                {canRepeatPrevious
-                  ? `تكرار مسؤول اليوم السابق (${prevMemberName})`
-                  : `مطابق لمسؤول اليوم السابق (${prevMemberName})`}
+          <div className="flex items-center gap-2 flex-wrap">
+            {selectedMemberId !== null &&
+              selectedMemberName &&
+              !isPastDay &&
+              onAssignConsecutiveDays && (
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => onAssignConsecutiveDays(selectedMemberId)}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold border border-blue-200 dark:border-blue-500/35 bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/15 dark:hover:bg-blue-500/25 text-blue-700 dark:text-blue-300 inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <CalendarPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    تعيين {selectedMemberName} لليوم التالي أيضاً (
+                    {formatArabicShortDate(nextAfterSelectedDate)})
+                  </span>
+                </button>
+              )}
+
+            {prevAssignment && prevMemberName ? (
+              <button
+                type="button"
+                disabled={isSaving || !canRepeatPrevious}
+                onClick={() => onSelectMember(prevAssignment.member_id)}
+                className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
+                  canRepeatPrevious
+                    ? 'border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-300 dark:hover:bg-blue-500/15 dark:hover:text-blue-300 text-[var(--text-secondary)] active:scale-95 cursor-pointer'
+                    : 'text-[var(--text-muted)] cursor-default opacity-75'
+                }`}
+              >
+                <Repeat2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {canRepeatPrevious
+                    ? `تكرار مسؤول اليوم السابق (${prevMemberName})`
+                    : `مطابق لمسؤول اليوم السابق (${prevMemberName})`}
+                </span>
+              </button>
+            ) : (
+              <span className="text-[11px] text-[var(--text-muted)]">
+                كل مهام استقبال العميد لهذا اليوم تُسند تلقائياً لنفس الشخص المختار.
               </span>
-            </button>
-          ) : (
-            <span className="text-[11px] text-[var(--text-muted)]">
-              سيتم اعتماد اختيارك تلقائياً كافتراضي للأيام التالية (مع إمكانية تعديله في أي يوم).
-            </span>
-          )}
+            )}
+          </div>
 
           {selectedMemberId !== null && (
             <button

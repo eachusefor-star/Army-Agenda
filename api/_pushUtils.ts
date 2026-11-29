@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
 import * as webpush from 'web-push';
 
-export type ServerNotificationType = 'reminder' | 'mention' | 'assignment' | 'general';
+export type ServerNotificationType = 'reminder' | 'mention' | 'assignment' | 'note' | 'general';
 
 export interface VercelResponse extends ServerResponse {
   status?: (code: number) => VercelResponse;
@@ -282,13 +282,16 @@ interface StoredNotificationRow {
   url: string;
   entity_type: string | null;
   entity_id: string | null;
+  created_by?: string | null;
   push_sent_at: string | null;
+  push_tag?: string | null;
 }
 
 interface StoredPrefRow {
   reminders_enabled: boolean;
   mentions_enabled: boolean;
   assignments_enabled: boolean;
+  notes_enabled?: boolean | null;
   quiet_hours_start: string | null;
   quiet_hours_end: string | null;
 }
@@ -322,6 +325,9 @@ function isNotificationAllowedByPrefs(
   }
   if (type === 'assignment' && !prefs.assignments_enabled) {
     return { allowed: false, skipReason: 'disabled_preference', detail: 'disabled_preference:assignments' };
+  }
+  if (type === 'note' && prefs.notes_enabled === false) {
+    return { allowed: false, skipReason: 'disabled_preference', detail: 'disabled_preference:notes' };
   }
   if (isWithinQuietHoursCairo(prefs.quiet_hours_start, prefs.quiet_hours_end)) {
     return { allowed: false, skipReason: 'quiet_hours', detail: 'quiet_hours' };
@@ -410,6 +416,10 @@ export async function deliverPushForNotification(opts: {
   userBearerOverride?: string;
   bypassPreferences?: boolean;
   skipDuplicateSkipLog?: boolean;
+  /** When true, allows updating an already-pushed notification in place using its push tag */
+  allowResend?: boolean;
+  /** Controls OS re-alerting when replacing a notification with the same tag (defaults to true) */
+  renotify?: boolean;
 }): Promise<{
   ok: boolean;
   sent: number;
@@ -438,10 +448,17 @@ export async function deliverPushForNotification(opts: {
   const notificationId = opts.notificationId || opts.directPayload?.notificationId || null;
 
   if (opts.notificationId && !opts.directPayload) {
-    const notifRes = await fetch(
-      `${cfg.origin}/rest/v1/notifications?id=eq.${encodeURIComponent(opts.notificationId)}&select=id,user_id,type,title,body,url,entity_type,entity_id,push_sent_at&limit=1`,
+    let notifRes = await fetch(
+      `${cfg.origin}/rest/v1/notifications?id=eq.${encodeURIComponent(opts.notificationId)}&select=id,user_id,type,title,body,url,entity_type,entity_id,created_by,push_sent_at,push_tag&limit=1`,
       { headers }
     );
+    if (!notifRes.ok) {
+      // Fallback if migration 0009's push_tag column is not applied yet
+      notifRes = await fetch(
+        `${cfg.origin}/rest/v1/notifications?id=eq.${encodeURIComponent(opts.notificationId)}&select=id,user_id,type,title,body,url,entity_type,entity_id,created_by,push_sent_at&limit=1`,
+        { headers }
+      );
+    }
     if (!notifRes.ok) {
       return { ok: false, sent: 0, skippedReason: 'notification_lookup_failed', results: [] };
     }
@@ -450,7 +467,7 @@ export async function deliverPushForNotification(opts: {
     if (!row) {
       return { ok: false, sent: 0, skippedReason: 'notification_not_found', results: [] };
     }
-    if (row.push_sent_at) {
+    if (row.push_sent_at && !opts.allowResend) {
       return { ok: true, sent: 0, skippedReason: 'already_sent', results: [] };
     }
     recipientId = row.user_id;
@@ -459,9 +476,12 @@ export async function deliverPushForNotification(opts: {
     body = row.body;
     url = row.url || '/';
     tag =
-      row.entity_type && row.entity_id
-        ? `${row.type}-${row.entity_type}-${row.entity_id}`
-        : `notif-${row.id}`;
+      row.push_tag ||
+      (row.type === 'note' && row.created_by
+        ? `note-author-${row.created_by}`
+        : row.entity_type && row.entity_id
+          ? `${row.type}-${row.entity_type}-${row.entity_id}`
+          : `notif-${row.id}`);
   }
 
   if (!recipientId || !title) {
@@ -490,10 +510,17 @@ export async function deliverPushForNotification(opts: {
   // 2. Check recipient's notification_preferences (unless explicitly bypassed for test push)
   if (!opts.bypassPreferences) {
     try {
-      const prefRes = await fetch(
-        `${cfg.origin}/rest/v1/notification_preferences?user_id=eq.${encodeURIComponent(recipientId)}&select=reminders_enabled,mentions_enabled,assignments_enabled,quiet_hours_start,quiet_hours_end&limit=1`,
+      let prefRes = await fetch(
+        `${cfg.origin}/rest/v1/notification_preferences?user_id=eq.${encodeURIComponent(recipientId)}&select=reminders_enabled,mentions_enabled,assignments_enabled,notes_enabled,quiet_hours_start,quiet_hours_end&limit=1`,
         { headers }
       );
+      if (!prefRes.ok) {
+        // Fallback if migration 0009's notes_enabled column is not applied yet
+        prefRes = await fetch(
+          `${cfg.origin}/rest/v1/notification_preferences?user_id=eq.${encodeURIComponent(recipientId)}&select=reminders_enabled,mentions_enabled,assignments_enabled,quiet_hours_start,quiet_hours_end&limit=1`,
+          { headers }
+        );
+      }
       if (prefRes.ok) {
         const prefRows = (await prefRes.json()) as StoredPrefRow[];
         const prefCheck = isNotificationAllowedByPrefs(type, prefRows[0] ?? null);
@@ -577,6 +604,7 @@ export async function deliverPushForNotification(opts: {
     body,
     url: url.startsWith('/') ? url : '/',
     tag: tag || `${type}-${Date.now()}`,
+    renotify: opts.renotify !== false,
   });
 
   const urgency = type === 'reminder' || type === 'mention' ? 'high' : 'normal';

@@ -21,7 +21,7 @@ import {
   StickyNote,
   Sun,
 } from 'lucide-react';
-import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { MotionConfig } from 'motion/react';
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Toaster, toast } from 'sonner';
 import { AuthGate } from './components/AuthGate';
@@ -29,7 +29,6 @@ import { BottomSheet } from './components/BottomSheet';
 import { ChecklistView } from './components/ChecklistView';
 import { DeanDayHeader } from './components/DeanDayHeader';
 import { MemberLinkGate } from './components/MemberLinkGate';
-import { NoteFormSheet } from './components/NoteFormSheet';
 import { NotesView } from './components/NotesView';
 import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
 import { ProgressRing } from './components/ProgressRing';
@@ -42,11 +41,13 @@ import { useRealtimeSync } from './hooks/useRealtimeSync';
 import { useTheme } from './hooks/useTheme';
 import { api } from './lib/api';
 import { isSupabaseEnabled, supabase } from './lib/supabase';
+import { clearSessionRuntimeCaches } from './lib/supabaseApi';
 import {
   cairoToday,
   formatArabicDate,
   formatArabicShortDate,
   isValidIsoDate,
+  shiftIsoDate,
   toArabicNumber,
 } from './shared/cairoTime';
 import { StatusLabelProvider, useStatusLabels } from './shared/statusLabels';
@@ -56,7 +57,6 @@ import {
   resolveUserDisplayName,
   type DayDataResponse,
   type NoteItem,
-  type NoteType,
   type TaskListType,
   type TaskLogItem,
   type TaskStatus,
@@ -78,9 +78,10 @@ type ActiveTab = 'dean' | 'daily' | 'notes' | 'history';
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 15_000,
+      staleTime: 30_000,
+      gcTime: 5 * 60_000,
       retry: 1,
-      refetchOnWindowFocus: true,
+      refetchOnWindowFocus: false,
     },
   },
 });
@@ -125,12 +126,32 @@ function getInitialDeanDateFromUrl(): string {
   return fallback;
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function getInitialNoteIdFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  const param = new URLSearchParams(window.location.search).get('note');
+  return param && UUID_REGEX.test(param) ? param : null;
+}
+
+function getInitialNotifIdFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  const param = new URLSearchParams(window.location.search).get('notif');
+  return param && UUID_REGEX.test(param) ? param : null;
+}
+
 function AgendaApp() {
   const qc = useQueryClient();
   const { theme, preference: themePreference, setThemePreference, toggleTheme } = useTheme();
   const { locale: statusLocale, toggleLocale: toggleStatusLocale } = useStatusLabels();
   const [activeTab, setActiveTab] = useState<ActiveTab>(getInitialTabFromUrl);
   const [deanSelectedDate, setDeanSelectedDate] = useState<string>(getInitialDeanDateFromUrl);
+  const [highlightedNoteId, setHighlightedNoteId] = useState<string | null>(getInitialNoteIdFromUrl);
+  const [pendingReadNotifId, setPendingReadNotifId] = useState<string | null>(
+    getInitialNotifIdFromUrl
+  );
+  const [notesUnreadCutoff, setNotesUnreadCutoff] = useState<string | null>(null);
+  const hasCapturedNotesCutoffRef = useRef(false);
 
   // Sheets state
   const [taskSheetOpen, setTaskSheetOpen] = useState(false);
@@ -141,18 +162,15 @@ function AgendaApp() {
     isAdminOverride: boolean;
   } | null>(null);
   const [deleteOverrideTarget, setDeleteOverrideTarget] = useState<TaskLogItem | null>(null);
-  const [noteSheetOpen, setNoteSheetOpen] = useState(false);
-  const [editingNote, setEditingNote] = useState<NoteItem | null>(null);
   const [notifSheetOpen, setNotifSheetOpen] = useState(false);
   const [auditSheetOpen, setAuditSheetOpen] = useState(false);
 
-  // Auth status query — always verify live Supabase user, never serve stale identity across logins
+  // Auth status query — live-verified via getUser() and cleared strictly on login/logout/user switch
   const authQuery = useQuery({
     queryKey: ['auth-status'],
     queryFn: () => api.getAuthStatus(),
-    staleTime: 0,
-    gcTime: 0,
-    refetchOnMount: 'always',
+    staleTime: 60_000,
+    gcTime: 5 * 60_000,
   });
 
   const isAuthenticated = Boolean(authQuery.data?.authenticated);
@@ -166,24 +184,36 @@ function AgendaApp() {
     setEditingTaskIsOverride(false);
     setReopenTarget(null);
     setDeleteOverrideTarget(null);
-    setNoteSheetOpen(false);
-    setEditingNote(null);
     setNotifSheetOpen(false);
     setAuditSheetOpen(false);
+    setHighlightedNoteId(null);
+    setNotesUnreadCutoff(null);
+    hasCapturedNotesCutoffRef.current = false;
   }, []);
 
   const prevUserIdRef = useRef<string | null>(null);
+  const hasInitializedAuthRef = useRef(false);
 
   useEffect(() => {
     if (!isSupabaseEnabled || !supabase) return;
-    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
       const nextUid = session?.user?.id ?? null;
-      if (nextUid !== prevUserIdRef.current) {
+
+      // Ignore INITIAL_SESSION hydration on page load so we don't wipe in-flight queries
+      if (event === 'INITIAL_SESSION' && !hasInitializedAuthRef.current) {
+        hasInitializedAuthRef.current = true;
         prevUserIdRef.current = nextUid;
+        return;
+      }
+
+      hasInitializedAuthRef.current = true;
+      if (event === 'SIGNED_OUT' || nextUid !== prevUserIdRef.current) {
+        prevUserIdRef.current = nextUid;
+        clearSessionRuntimeCaches();
         resetAllSheets();
         qc.clear();
+        void qc.invalidateQueries({ queryKey: ['auth-status'] });
       }
-      void qc.invalidateQueries({ queryKey: ['auth-status'] });
     });
     return () => {
       data.subscription.unsubscribe();
@@ -205,6 +235,7 @@ function AgendaApp() {
     (newDate: string) => {
       const previousToday = prevTodayRef.current;
       prevTodayRef.current = newDate;
+      clearSessionRuntimeCaches();
       setDeanSelectedDate((curr) => (curr === previousToday ? newDate : curr));
       void qc.invalidateQueries({ queryKey: ['day'] });
       void qc.invalidateQueries({ queryKey: ['history'] });
@@ -231,6 +262,15 @@ function AgendaApp() {
       if (dayParam && isValidIsoDate(dayParam)) {
         setDeanSelectedDate(dayParam);
       }
+      const noteParam = parsed.searchParams.get('note');
+      if (noteParam && UUID_REGEX.test(noteParam)) {
+        setActiveTab('notes');
+        setHighlightedNoteId(noteParam);
+      }
+      const notifParam = parsed.searchParams.get('notif');
+      if (notifParam && UUID_REGEX.test(notifParam)) {
+        setPendingReadNotifId(notifParam);
+      }
     } catch {
       // ignore invalid URLs
     }
@@ -240,16 +280,18 @@ function AgendaApp() {
   const notifications = useNotifications({
     isAuthenticated,
     userId: currentUserId,
+    boundMemberId: authQuery.data?.boundMemberId ?? null,
     onNavigateUrl: handleNavigateUrl,
   });
 
-  const boundMemberId = authQuery.data?.boundMemberId ?? notifications.boundMemberId ?? null;
+  const boundMemberId = authQuery.data?.boundMemberId ?? null;
   const isReadyForData = isAuthenticated && Boolean(currentUserId) && boundMemberId !== null;
 
   const dayQueryPrefix = ['day', currentUserId ?? 'anon'] as const;
   const dayQueryKey = ['day', currentUserId ?? 'anon', todayDate] as const;
   const deanDayQueryKey = ['day', currentUserId ?? 'anon', deanSelectedDate] as const;
   const notesQueryKey = ['notes', currentUserId ?? 'anon'] as const;
+  const noteReadStateQueryKey = ['note-read-state', currentUserId ?? 'anon'] as const;
   const adminAuditQueryKey = ['admin-audit-logs', currentUserId ?? 'anon'] as const;
 
   // Today's tasks & logs query (user-scoped key)
@@ -266,10 +308,17 @@ function AgendaApp() {
     enabled: isReadyForData,
   });
 
-  // Persistent notes query (user-scoped key)
+  // Persistent team chat notes query (user-scoped key)
   const notesQuery = useQuery({
     queryKey: notesQueryKey,
     queryFn: () => api.getNotes(),
+    enabled: isReadyForData,
+  });
+
+  // Per-user Notes read cursor (powers unread badge & "new notes" divider)
+  const noteReadStateQuery = useQuery({
+    queryKey: noteReadStateQueryKey,
+    queryFn: () => api.getNoteReadState(),
     enabled: isReadyForData,
   });
 
@@ -285,16 +334,93 @@ function AgendaApp() {
   const deanDayIsPast = deanSelectedDate < todayDate;
 
   const notes = notesQuery.data?.notes ?? [];
+  const notesLastReadAt = noteReadStateQuery.data?.last_read_at ?? null;
 
   const allTodayTasks = [...todayDeanTasks, ...dailyTasks];
   const totalTodayCount = allTodayTasks.length;
   const totalTodayDone = allTodayTasks.filter((t) => t.status === 'done').length;
 
-  // Live Realtime cache sync (agenda tables + user's notifications table)
+  // Live Realtime cache sync (agenda tables + user's notifications & note_read_state)
   useRealtimeSync({
     enabled: isAuthenticated && Boolean(currentUserId),
     userId: currentUserId,
   });
+
+  // Mark deep-linked notification read on cold launch or warm navigation
+  useEffect(() => {
+    if (!isReadyForData || !currentUserId) return;
+    if (pendingReadNotifId) {
+      const targetId = pendingReadNotifId;
+      setPendingReadNotifId(null);
+      void api.markNotificationRead(targetId).then(() => {
+        void qc.invalidateQueries({ queryKey: ['notifications', currentUserId] });
+      });
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('notif');
+        window.history.replaceState({}, '', url.toString());
+      } catch {
+        // ignore history error
+      }
+    }
+  }, [isReadyForData, currentUserId, pendingReadNotifId, qc]);
+
+  useEffect(() => {
+    if (!isReadyForData || !currentUserId || !highlightedNoteId) return;
+    void api.markNotificationsForNoteRead(highlightedNoteId).then(() => {
+      void qc.invalidateQueries({ queryKey: ['notifications', currentUserId] });
+    });
+  }, [isReadyForData, currentUserId, highlightedNoteId, qc]);
+
+  // Mark Notes read mutation (persists last_read_at per user in Postgres)
+  const markNotesReadMutation = useMutation({
+    mutationFn: (timestampIso?: string) => api.markNotesRead(timestampIso),
+    onSuccess: (res) => {
+      qc.setQueryData(noteReadStateQueryKey, res);
+    },
+  });
+
+  // Capture unread divider cutoff once when entering Notes tab, then advance read cursor
+  useEffect(() => {
+    if (activeTab !== 'notes') {
+      hasCapturedNotesCutoffRef.current = false;
+      setNotesUnreadCutoff(null);
+      return;
+    }
+    if (!isReadyForData || !notesQuery.isSuccess || !noteReadStateQuery.isSuccess) return;
+    if (hasCapturedNotesCutoffRef.current) return;
+
+    hasCapturedNotesCutoffRef.current = true;
+    const effectiveCutoff =
+      notesLastReadAt ??
+      (() => {
+        const unreadNoteNotifs = notifications.notifications
+          .filter((n) => !n.read_at && n.type === 'note')
+          .sort((a, b) => a.created_at.localeCompare(b.created_at));
+        if (unreadNoteNotifs.length > 0) {
+          const earliestMs = Date.parse(unreadNoteNotifs[0].created_at);
+          if (!Number.isNaN(earliestMs)) {
+            return new Date(earliestMs - 5000).toISOString();
+          }
+        }
+        return new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      })();
+    setNotesUnreadCutoff(effectiveCutoff);
+
+    const latestRealNote = [...notes].reverse().find((n) => !n._optimistic);
+    const readCursor = latestRealNote?.created_at || new Date().toISOString();
+    if (!notesLastReadAt || readCursor > notesLastReadAt) {
+      markNotesReadMutation.mutate(readCursor);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    activeTab,
+    isReadyForData,
+    notesQuery.isSuccess,
+    noteReadStateQuery.isSuccess,
+    notesLastReadAt,
+    notes,
+  ]);
 
   // ---------------------------------------------------------------------------
   // Optimistic Task & Dean Day Assignment Mutations
@@ -349,6 +475,27 @@ function AgendaApp() {
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: dayQueryPrefix });
+    },
+  });
+
+  const deanConsecutiveDaysMutation = useMutation({
+    mutationFn: (vars: { startDay: string; memberId: number }) =>
+      api.setDeanConsecutiveDays(vars.startDay, vars.memberId),
+    onSuccess: (_data, vars) => {
+      const name = getMemberName(vars.memberId, deanDayMembers);
+      const nextDay = shiftIsoDate(vars.startDay, 1);
+      toast.success(
+        `تم تعيين ${name} لاستقبال العميد يومين متتاليين (${formatArabicShortDate(vars.startDay)} و${formatArabicShortDate(nextDay)}).`
+      );
+      void qc.invalidateQueries({ queryKey: dayQueryPrefix });
+      void qc.invalidateQueries({ queryKey: adminAuditQueryKey });
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'تعذر تعيين مسؤول استقبال العميد ليومين متتاليين.'
+      );
     },
   });
 
@@ -575,89 +722,84 @@ function AgendaApp() {
   });
 
   // ---------------------------------------------------------------------------
-  // Optimistic Notes Mutations
+  // Optimistic Chat Notes Mutations (Author-only edit, Author/Master delete)
   // ---------------------------------------------------------------------------
 
-  const createNoteMutation = useMutation({
-    mutationFn: (vars: {
-      body: string;
-      type: NoteType | null;
-      note_date: string | null;
-      created_by: number | null;
-      remind_at?: string | null;
-    }) => api.createNote(vars),
-    onSuccess: () => {
-      setNoteSheetOpen(false);
-      setEditingNote(null);
-      toast.success('تمت إضافة الملاحظة.');
-      void qc.invalidateQueries({ queryKey: notesQueryKey });
-    },
-    onError: (err) => {
-      toast.error(err instanceof Error ? err.message : 'تعذر حفظ الملاحظة.');
-    },
-  });
-
-  const updateNoteMutation = useMutation({
-    mutationFn: (vars: {
-      noteId: string;
-      body?: string;
-      type?: NoteType | null;
-      note_date?: string | null;
-      is_done?: boolean;
-      remind_at?: string | null;
-    }) =>
-      api.updateNote(vars.noteId, {
-        body: vars.body,
-        type: vars.type,
-        note_date: vars.note_date,
-        is_done: vars.is_done,
-        remind_at: vars.remind_at,
-      }),
+  const sendNoteMutation = useMutation({
+    mutationFn: (vars: { body: string; notifyEveryone: boolean }) => api.createNote(vars),
     onMutate: async (vars) => {
       await qc.cancelQueries({ queryKey: notesQueryKey });
       const previous = qc.getQueryData<{ notes: NoteItem[] }>(notesQueryKey);
-      if (previous) {
-        qc.setQueryData<{ notes: NoteItem[] }>(notesQueryKey, {
-          notes: previous.notes.map((n) => {
-            if (n.id !== vars.noteId) return n;
-            const nextDone = vars.is_done !== undefined ? vars.is_done : n.is_done;
-            return {
-              ...n,
-              body: vars.body !== undefined ? vars.body : n.body,
-              type: vars.type !== undefined ? vars.type : n.type,
-              note_date: vars.note_date !== undefined ? vars.note_date : n.note_date,
-              remind_at: vars.remind_at !== undefined ? vars.remind_at : n.remind_at,
-              is_done: nextDone,
-              done_at:
-                vars.is_done !== undefined
-                  ? nextDone
-                    ? new Date().toISOString()
-                    : null
-                  : n.done_at,
-            };
-          }),
-        });
-      }
-      return { previous };
+      const tempId = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const optimisticNote: NoteItem = {
+        id: tempId,
+        body: vars.body.trim(),
+        type: null,
+        note_date: null,
+        is_done: false,
+        done_at: null,
+        created_by: boundMemberId,
+        created_by_user_id: currentUserId,
+        created_at: new Date().toISOString(),
+        edited_at: null,
+        archived_at: null,
+        _optimistic: true,
+      };
+      qc.setQueryData<{ notes: NoteItem[] }>(notesQueryKey, {
+        notes: [...(previous?.notes ?? []), optimisticNote],
+      });
+      return { previous, tempId };
     },
-    onSuccess: (_res, vars) => {
-      if (vars.body !== undefined) {
-        setNoteSheetOpen(false);
-        setEditingNote(null);
-        toast.success('تم تعديل الملاحظة.');
-      }
+    onSuccess: (createdNote, _vars, ctx) => {
+      qc.setQueryData<{ notes: NoteItem[] }>(notesQueryKey, (curr) => {
+        const list = curr?.notes ?? [];
+        const withoutTemp = list.filter((n) => n.id !== ctx?.tempId);
+        if (withoutTemp.some((n) => n.id === createdNote.id)) {
+          return { notes: withoutTemp };
+        }
+        return { notes: [...withoutTemp, createdNote] };
+      });
+      markNotesReadMutation.mutate(createdNote.created_at);
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (err, _vars, ctx) => {
       if (ctx?.previous) qc.setQueryData(notesQueryKey, ctx.previous);
-      toast.error('تعذر تحديث الملاحظة.');
+      toast.error(err instanceof Error ? err.message : 'تعذر إرسال الملاحظة.');
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: notesQueryKey });
     },
   });
 
-  const archiveNoteMutation = useMutation({
-    mutationFn: (note: NoteItem) => api.archiveNote(note.id),
+  const editNoteMutation = useMutation({
+    mutationFn: (vars: { noteId: string; body: string }) =>
+      api.updateNote(vars.noteId, { body: vars.body }),
+    onMutate: async (vars) => {
+      await qc.cancelQueries({ queryKey: notesQueryKey });
+      const previous = qc.getQueryData<{ notes: NoteItem[] }>(notesQueryKey);
+      if (previous) {
+        const nowIso = new Date().toISOString();
+        qc.setQueryData<{ notes: NoteItem[] }>(notesQueryKey, {
+          notes: previous.notes.map((n) =>
+            n.id === vars.noteId ? { ...n, body: vars.body.trim(), edited_at: nowIso } : n
+          ),
+        });
+      }
+      return { previous };
+    },
+    onSuccess: () => {
+      toast.success('تم تعديل الملاحظة.');
+    },
+    onError: (err, _vars, ctx) => {
+      if (ctx?.previous) qc.setQueryData(notesQueryKey, ctx.previous);
+      toast.error(err instanceof Error ? err.message : 'تعذر تعديل الملاحظة.');
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: notesQueryKey });
+    },
+  });
+
+  const deleteNoteMutation = useMutation({
+    mutationFn: (note: NoteItem) => api.deleteNote(note.id),
     onMutate: async (note) => {
       await qc.cancelQueries({ queryKey: notesQueryKey });
       const previous = qc.getQueryData<{ notes: NoteItem[] }>(notesQueryKey);
@@ -668,24 +810,12 @@ function AgendaApp() {
       }
       return { previous };
     },
-    onSuccess: (_res, note) => {
-      toast('تمت أرشفة الملاحظة', {
-        description: note.body.slice(0, 70),
-        action: {
-          label: 'تراجع',
-          onClick: () => {
-            void api.restoreNote(note.id).then(() => {
-              void qc.invalidateQueries({ queryKey: notesQueryKey });
-              toast.success('تم استرجاع الملاحظة.');
-            });
-          },
-        },
-        duration: 6000,
-      });
+    onSuccess: () => {
+      toast.success('تم حذف الملاحظة.');
     },
-    onError: (_err, _note, ctx) => {
+    onError: (err, _note, ctx) => {
       if (ctx?.previous) qc.setQueryData(notesQueryKey, ctx.previous);
-      toast.error('تعذر أرشفة الملاحظة.');
+      toast.error(err instanceof Error ? err.message : 'تعذر حذف الملاحظة.');
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: notesQueryKey });
@@ -745,18 +875,32 @@ function AgendaApp() {
   const activeUserInitial = activeUserDisplayName.trim().charAt(0) || '؟';
 
   const currentTaskList: TaskListType = activeTab === 'daily' ? 'daily' : 'dean';
-  const openNotesCount = notes.filter((n) => !n.is_done).length;
+  const unreadNotesCount = (() => {
+    if (activeTab === 'notes') return 0;
+    const otherNotes = notes.filter((n) => {
+      if (n._optimistic) return false;
+      const isOwn =
+        (currentUserId && n.created_by_user_id && n.created_by_user_id === currentUserId) ||
+        (!n.created_by_user_id && boundMemberId != null && n.created_by === boundMemberId);
+      return !isOwn;
+    });
+    if (notesLastReadAt) {
+      return otherNotes.filter((n) => n.created_at > notesLastReadAt).length;
+    }
+    // Before first visit to Notes, count unread 'note' notifications or notes from last 24h
+    const unreadNoteNotifs = notifications.notifications.filter(
+      (n) => !n.read_at && n.type === 'note'
+    ).length;
+    if (unreadNoteNotifs > 0) return unreadNoteNotifs;
+    const dayAgoIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    return otherNotes.filter((n) => n.created_at > dayAgoIso).length;
+  })();
   const arabicTodayLabel = formatArabicDate(todayDate);
 
   const openFabAction = () => {
-    if (activeTab === 'notes') {
-      setEditingNote(null);
-      setNoteSheetOpen(true);
-    } else {
-      setEditingTask(null);
-      setEditingTaskIsOverride(false);
-      setTaskSheetOpen(true);
-    }
+    setEditingTask(null);
+    setEditingTaskIsOverride(false);
+    setTaskSheetOpen(true);
   };
 
   const navItems: Array<{
@@ -785,7 +929,7 @@ function AgendaApp() {
       label: 'ملاحظات',
       mobileLabel: 'ملاحظات',
       icon: StickyNote,
-      badge: openNotesCount,
+      badge: unreadNotesCount,
     },
   ];
 
@@ -1121,52 +1265,60 @@ function AgendaApp() {
       {/* =====================================================================
           MAIN CONTENT STREAM (max-w-4xl centered on desktop)
          ===================================================================== */}
-      <main className="flex-1 w-full min-w-0 px-3.5 sm:px-6 lg:px-10 pt-4 sm:pt-7 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-12">
-        <div className="w-full max-w-4xl mx-auto">
+      <main
+        className={
+          activeTab === 'notes'
+            ? 'flex-1 w-full min-w-0 p-0 pb-[calc(4rem+env(safe-area-inset-bottom))] lg:px-10 lg:py-6 flex flex-col'
+            : 'flex-1 w-full min-w-0 px-3.5 sm:px-6 lg:px-10 pt-4 sm:pt-7 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-12'
+        }
+      >
+        <div className={activeTab === 'notes' ? 'w-full max-w-4xl mx-auto flex-1 flex flex-col min-h-0' : 'w-full max-w-4xl mx-auto'}>
           <OfflineBanner />
 
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={activeTab}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.14, ease: 'easeOut' }}
-            >
-              {activeTab === 'dean' && (
-                <ChecklistView
-                  list="dean"
-                  title="استقبال العميد"
-                  subtitle="تجهيزات ومهام الاستقبال — يُختار مسؤول واحد لكل يوم، والمهام المنجزة تبقى مقفولة حتى إعادة فتحها يدوياً."
-                  items={deanTasks}
-                  members={deanDayMembers}
-                  profiles={deanDayProfiles}
-                  currentUserId={currentUserId}
-                  isMaster={isMaster}
-                  isLoading={deanDayQuery.isLoading}
-                  readOnlyDay={deanDayIsPast}
-                  topSlot={
-                    <DeanDayHeader
-                      selectedDate={deanSelectedDate}
-                      todayDate={todayDate}
-                      members={deanDayMembers}
-                      profiles={deanDayProfiles}
-                      assignment={deanAssignment}
-                      isLoading={deanDayQuery.isLoading}
-                      isSaving={deanAssignMutation.isPending}
-                      onSelectDate={(nextDate) => {
-                        if (isValidIsoDate(nextDate)) {
-                          setDeanSelectedDate(nextDate);
-                        }
-                      }}
-                      onSelectMember={(memberId) =>
-                        deanAssignMutation.mutate({
-                          day: deanSelectedDate,
-                          memberId,
-                        })
+          <div className={activeTab === 'notes' ? 'flex-1 flex flex-col min-h-0' : undefined}>
+            {activeTab === 'dean' && (
+              <ChecklistView
+                list="dean"
+                title="استقبال العميد"
+                subtitle="تجهيزات ومهام الاستقبال — مسؤول واحد لكل يوم تنطبق عليه كل المهام تلقائياً، والمهام المنجزة تبقى مقفولة."
+                items={deanTasks}
+                members={deanDayMembers}
+                profiles={deanDayProfiles}
+                currentUserId={currentUserId}
+                isMaster={isMaster}
+                isLoading={deanDayQuery.isLoading}
+                readOnlyDay={deanDayIsPast}
+                deanDayMemberId={deanAssignment?.member_id ?? null}
+                topSlot={
+                  <DeanDayHeader
+                    selectedDate={deanSelectedDate}
+                    todayDate={todayDate}
+                    members={deanDayMembers}
+                    profiles={deanDayProfiles}
+                    assignment={deanAssignment}
+                    isLoading={deanDayQuery.isLoading}
+                    isSaving={
+                      deanAssignMutation.isPending || deanConsecutiveDaysMutation.isPending
+                    }
+                    onSelectDate={(nextDate) => {
+                      if (isValidIsoDate(nextDate)) {
+                        setDeanSelectedDate(nextDate);
                       }
-                    />
-                  }
+                    }}
+                    onSelectMember={(memberId) =>
+                      deanAssignMutation.mutate({
+                        day: deanSelectedDate,
+                        memberId,
+                      })
+                    }
+                    onAssignConsecutiveDays={(memberId) =>
+                      deanConsecutiveDaysMutation.mutate({
+                        startDay: deanSelectedDate,
+                        memberId,
+                      })
+                    }
+                  />
+                }
                   onAddClick={() => {
                     setEditingTask(null);
                     setEditingTaskIsOverride(false);
@@ -1250,22 +1402,24 @@ function AgendaApp() {
               {activeTab === 'notes' && (
                 <NotesView
                   notes={notes}
+                  members={dayMembers.length > 0 ? dayMembers : authMembers}
+                  profiles={dayProfiles}
+                  currentUserId={currentUserId}
+                  boundMemberId={boundMemberId}
+                  isMaster={isMaster}
                   isLoading={notesQuery.isLoading}
-                  onAddClick={() => {
-                    setEditingNote(null);
-                    setNoteSheetOpen(true);
+                  sending={sendNoteMutation.isPending}
+                  unreadCutoffAt={notesUnreadCutoff}
+                  highlightedNoteId={highlightedNoteId}
+                  onClearHighlight={() => setHighlightedNoteId(null)}
+                  onSend={(payload) => sendNoteMutation.mutate(payload)}
+                  onEdit={(noteId, body) => editNoteMutation.mutate({ noteId, body })}
+                  onDelete={(note) => deleteNoteMutation.mutate(note)}
+                  onSeenLatest={(latestCreatedAt) => {
+                    if (!notesLastReadAt || latestCreatedAt > notesLastReadAt) {
+                      markNotesReadMutation.mutate(latestCreatedAt);
+                    }
                   }}
-                  onEditClick={(note) => {
-                    setEditingNote(note);
-                    setNoteSheetOpen(true);
-                  }}
-                  onToggleDone={(note) =>
-                    updateNoteMutation.mutate({
-                      noteId: note.id,
-                      is_done: !note.is_done,
-                    })
-                  }
-                  onArchive={(note) => archiveNoteMutation.mutate(note)}
                 />
               )}
 
@@ -1274,26 +1428,27 @@ function AgendaApp() {
                   <HistoryExportView todayDate={todayDate} userId={currentUserId} />
                 </Suspense>
               )}
-            </motion.div>
-          </AnimatePresence>
+          </div>
         </div>
       </main>
 
       {/* =====================================================================
-          MOBILE FLOATING "+ إضافة" BUTTON (on tabs 1-3, hidden on read-only past Dean day)
+          MOBILE FLOATING "+ إضافة" BUTTON (hidden on Notes chat, History, and past Dean day)
          ===================================================================== */}
-      {activeTab !== 'history' && !(activeTab === 'dean' && deanDayIsPast) && (
-        <button
-          type="button"
-          onClick={openFabAction}
-          aria-label={activeTab === 'notes' ? 'إضافة ملاحظة جديدة' : 'إضافة مهمة جديدة'}
-          style={{ boxShadow: 'var(--shadow-fab)' }}
-          className="sm:hidden fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] end-4 z-30 min-h-[48px] px-5 rounded-full bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm inline-flex items-center gap-2 active:scale-95 transition-transform cursor-pointer no-print"
-        >
-          <Plus className="w-5 h-5" />
-          <span>إضافة</span>
-        </button>
-      )}
+      {activeTab !== 'history' &&
+        activeTab !== 'notes' &&
+        !(activeTab === 'dean' && deanDayIsPast) && (
+          <button
+            type="button"
+            onClick={openFabAction}
+            aria-label="إضافة مهمة جديدة"
+            style={{ boxShadow: 'var(--shadow-fab)' }}
+            className="sm:hidden fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] end-4 z-30 min-h-[48px] px-5 rounded-full bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm inline-flex items-center gap-2 active:scale-95 transition-transform cursor-pointer no-print"
+          >
+            <Plus className="w-5 h-5" />
+            <span>إضافة</span>
+          </button>
+        )}
 
       {/* =====================================================================
           MOBILE FIXED BOTTOM TAB BAR (3 Tabs)
@@ -1511,29 +1666,6 @@ function AgendaApp() {
           />
         </Suspense>
       )}
-
-      <NoteFormSheet
-        open={noteSheetOpen}
-        editingNote={editingNote}
-        submitting={createNoteMutation.isPending || updateNoteMutation.isPending}
-        onClose={() => {
-          setNoteSheetOpen(false);
-          setEditingNote(null);
-        }}
-        onSubmit={(values) => {
-          if (editingNote) {
-            updateNoteMutation.mutate({
-              noteId: editingNote.id,
-              body: values.body,
-              type: values.type,
-              note_date: values.note_date,
-              remind_at: values.remind_at,
-            });
-          } else {
-            createNoteMutation.mutate(values);
-          }
-        }}
-      />
 
       {/* Notification Center & Display Settings Sheet (Lazy-loaded) */}
       {notifSheetOpen && (

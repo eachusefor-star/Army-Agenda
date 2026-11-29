@@ -332,6 +332,7 @@ export type ServerNotificationEventPayload =
       action: 'created' | 'updated' | 'completed' | 'admin_reopened';
       previousOwnerId?: number | null;
       logDate?: string;
+      notifyEveryone?: boolean;
     }
   | {
       entityType: 'dean_day_assignment';

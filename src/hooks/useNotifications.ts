@@ -18,6 +18,7 @@ import type { NotificationPreferences } from '../shared/types';
 interface UseNotificationsOptions {
   isAuthenticated: boolean;
   userId?: string | null;
+  boundMemberId?: number | null;
   onNavigateUrl: (url: string) => void;
 }
 
@@ -25,6 +26,7 @@ const DEFAULT_PREFERENCES: NotificationPreferences = {
   reminders_enabled: true,
   mentions_enabled: true,
   assignments_enabled: true,
+  notes_enabled: true,
   quiet_hours_start: null,
   quiet_hours_end: null,
 };
@@ -40,6 +42,7 @@ const DEFAULT_PREFERENCES: NotificationPreferences = {
 export function useNotifications({
   isAuthenticated,
   userId,
+  boundMemberId: authBoundMemberId = null,
   onNavigateUrl,
 }: UseNotificationsOptions) {
   const qc = useQueryClient();
@@ -64,11 +67,12 @@ export function useNotifications({
     setLastTestResult(null);
   }, [userId]);
 
-  // In-app Notification Center query (scoped strictly to userId)
+  // In-app Notification Center query (scoped strictly to userId; synced live via Realtime)
   const notificationsQuery = useQuery({
     queryKey: ['notifications', userId ?? 'anon'],
     queryFn: () => api.getNotifications(),
     enabled: isAuthenticated && Boolean(userId),
+    staleTime: 60_000,
   });
 
   // Per-user notification preferences (quiet hours default OFF)
@@ -76,19 +80,13 @@ export function useNotifications({
     queryKey: ['notification-preferences', userId ?? 'anon'],
     queryFn: () => api.getNotificationPreferences(),
     enabled: isAuthenticated && Boolean(userId),
-  });
-
-  // Member identity bound to auth.uid()
-  const boundMemberQuery = useQuery({
-    queryKey: ['bound-member-id', userId ?? 'anon'],
-    queryFn: () => api.getMyBoundMemberId(),
-    enabled: isAuthenticated && Boolean(userId),
+    staleTime: 120_000,
   });
 
   const notifications = notificationsQuery.data?.notifications ?? [];
   const unreadCount = notifications.filter((n) => !n.read_at).length;
   const preferences = preferencesQuery.data?.preferences ?? DEFAULT_PREFERENCES;
-  const boundMemberId = boundMemberQuery.data ?? null;
+  const boundMemberId = authBoundMemberId;
 
   const refreshDeviceStatus = useCallback(async () => {
     setPermission(getBrowserPermission());
@@ -274,8 +272,7 @@ export function useNotifications({
 
   const bindMemberMutation = useMutation({
     mutationFn: (memberId: number | null) => api.bindMemberIdentity(memberId),
-    onSuccess: (_res, memberId) => {
-      qc.setQueryData(['bound-member-id', userId ?? 'anon'], memberId);
+    onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['auth-status'] });
       void qc.invalidateQueries({ queryKey: ['notifications', userId ?? 'anon'] });
       void qc.invalidateQueries({ queryKey: ['day', userId ?? 'anon'] });

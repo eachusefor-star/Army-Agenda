@@ -1,47 +1,59 @@
 import {
+  ArrowDown,
+  AtSign,
+  BellOff,
   BellRing,
-  Calendar,
   Check,
+  MessageSquare,
   Pencil,
-  Plus,
-  RotateCcw,
   Search,
+  Send,
+  ShieldAlert,
   Trash2,
   X,
 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
-import { useMemo, useState } from 'react';
 import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react';
+import {
+  cairoDateOffset,
   cairoToday,
-  formatArabicShortDate,
-  formatCairoDateTime,
+  formatArabicDate,
   formatCairoTime,
   toArabicNumber,
 } from '../shared/cairoTime';
-import { isNoteOverdue } from '../shared/statusLabels';
 import {
-  getMemberName,
-  NOTE_TYPE_META,
+  MEMBER_STYLES,
+  resolveUserDisplayName,
+  type Member,
   type NoteItem,
-  type NoteType,
+  type UserProfile,
 } from '../shared/types';
-import { AnimatedCheckbox } from './AnimatedCheckbox';
-import { EmptyState } from './EmptyState';
-import { MemberChip } from './MemberChip';
 import { RichArabicText } from './RichArabicText';
-import { SkeletonCards } from './SkeletonCards';
-import { StatusBadge } from './StatusBadge';
-import { SwipeableCard } from './SwipeableCard';
-
-type NoteFilter = 'all' | NoteType | 'none';
+import { CompactListSkeleton } from './SkeletonCards';
 
 interface NotesViewProps {
   notes: NoteItem[];
+  members: Member[];
+  profiles: UserProfile[];
+  currentUserId: string | null;
+  boundMemberId: number | null;
+  isMaster: boolean;
   isLoading: boolean;
-  onAddClick: () => void;
-  onEditClick: (note: NoteItem) => void;
-  onToggleDone: (note: NoteItem) => void;
-  onArchive: (note: NoteItem) => void;
+  sending: boolean;
+  unreadCutoffAt: string | null;
+  highlightedNoteId: string | null;
+  onClearHighlight: () => void;
+  onSend: (payload: { body: string; notifyEveryone: boolean }) => void;
+  onEdit: (noteId: string, body: string) => void;
+  onDelete: (note: NoteItem) => void;
+  onSeenLatest: (latestCreatedAt: string) => void;
 }
 
 function normalizeArabic(text: string): string {
@@ -54,377 +66,736 @@ function normalizeArabic(text: string): string {
     .trim();
 }
 
+function getNoteCairoDay(isoTimestamp: string): string {
+  const date = new Date(isoTimestamp);
+  if (Number.isNaN(date.getTime())) return cairoToday();
+  return cairoToday(date);
+}
+
+function formatDayDividerLabel(dayIso: string, todayIso: string, yesterdayIso: string): string {
+  if (dayIso === todayIso) return 'اليوم';
+  if (dayIso === yesterdayIso) return 'أمس';
+  return formatArabicDate(dayIso);
+}
+
 export function NotesView({
   notes,
+  members,
+  profiles,
+  currentUserId,
+  boundMemberId,
+  isMaster,
   isLoading,
-  onAddClick,
-  onEditClick,
-  onToggleDone,
-  onArchive,
+  sending,
+  unreadCutoffAt,
+  highlightedNoteId,
+  onClearHighlight,
+  onSend,
+  onEdit,
+  onDelete,
+  onSeenLatest,
 }: NotesViewProps) {
-  const [filter, setFilter] = useState<NoteFilter>('all');
+  const [composerText, setComposerText] = useState('');
+  const [notifyEveryone, setNotifyEveryone] = useState(true);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const todayCairo = cairoToday();
-  const nowMs = Date.now();
 
-  const counts = useMemo(() => {
-    return {
-      all: notes.length,
-      important: notes.filter((n) => n.type === 'important').length,
-      general: notes.filter((n) => n.type === 'general').length,
-      none: notes.filter((n) => n.type === null).length,
-      open: notes.filter((n) => !n.is_done).length,
-    };
-  }, [notes]);
+  // Inline edit & inline delete confirmation state
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingDraft, setEditingDraft] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  const sortedAndFiltered = useMemo(() => {
-    const normalizedQuery = normalizeArabic(searchQuery);
+  // Scroll tracking & "jump to latest" button state
+  const feedRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const noteElementRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const isNearBottomRef = useRef(true);
+  const didInitialScrollRef = useRef(false);
+  const prevNoteCountRef = useRef(0);
+  const lastSeenSentRef = useRef<string | null>(null);
 
-    const filtered = notes.filter((n) => {
-      if (filter === 'none' && n.type !== null) return false;
-      if (filter !== 'all' && filter !== 'none' && n.type !== filter) return false;
+  const [showJumpButton, setShowJumpButton] = useState(false);
+  const [newIncomingCount, setNewIncomingCount] = useState(0);
+  const [activeHighlightId, setActiveHighlightId] = useState<string | null>(null);
 
-      if (normalizedQuery) {
-        const typeArabic = n.type ? NOTE_TYPE_META[n.type].label : 'بدون نوع';
-        const typeEnglish = n.type ?? 'none';
-        const authorName = n.created_by ? getMemberName(n.created_by) : '';
-        const haystack = normalizeArabic(
-          `${n.body} ${typeArabic} ${typeEnglish} ${authorName}`
-        );
-        if (!haystack.includes(normalizedQuery)) return false;
+  const todayIso = cairoToday();
+  const yesterdayIso = cairoDateOffset(-1);
+
+  // Teammates list for quick @mention buttons (never self)
+  const mentionableTeammates = useMemo(
+    () =>
+      members.filter(
+        (m) =>
+          (boundMemberId == null || m.id !== boundMemberId) &&
+          (!currentUserId || m.auth_user_id !== currentUserId)
+      ),
+    [members, boundMemberId, currentUserId]
+  );
+
+  // Ensure chronological order (oldest -> newest) + optional search filter
+  const visibleNotes = useMemo(() => {
+    const ordered = [...notes].sort((a, b) => a.created_at.localeCompare(b.created_at));
+    const q = normalizeArabic(searchQuery);
+    if (!q) return ordered;
+
+    return ordered.filter((note) => {
+      const authorName = resolveUserDisplayName(
+        note.created_by_user_id ?? null,
+        profiles,
+        members,
+        note.created_by
+      );
+      const haystack = normalizeArabic(`${note.body} ${authorName}`);
+      return haystack.includes(q);
+    });
+  }, [notes, searchQuery, profiles, members]);
+
+  // Determine the first unread note from another user to place the "ملاحظات جديدة" divider
+  const firstUnreadNoteId = useMemo(() => {
+    if (!unreadCutoffAt || searchQuery.trim()) return null;
+    const found = visibleNotes.find((note) => {
+      if (note._optimistic) return false;
+      const isOwn =
+        (currentUserId && note.created_by_user_id && note.created_by_user_id === currentUserId) ||
+        (!note.created_by_user_id && boundMemberId != null && note.created_by === boundMemberId);
+      if (isOwn) return false;
+      return note.created_at > unreadCutoffAt;
+    });
+    return found?.id ?? null;
+  }, [visibleNotes, unreadCutoffAt, searchQuery, currentUserId, boundMemberId]);
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    const el = feedRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+    isNearBottomRef.current = true;
+    setShowJumpButton(false);
+    setNewIncomingCount(0);
+  }, []);
+
+  const notifySeenIfNeeded = useCallback(
+    (latestIso: string) => {
+      if (!latestIso || lastSeenSentRef.current === latestIso) return;
+      lastSeenSentRef.current = latestIso;
+      onSeenLatest(latestIso);
+    },
+    [onSeenLatest]
+  );
+
+  // Handle scroll position checks
+  const handleFeedScroll = useCallback(() => {
+    const el = feedRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < 96;
+    isNearBottomRef.current = nearBottom;
+    setShowJumpButton(!nearBottom);
+    if (nearBottom) {
+      setNewIncomingCount(0);
+      const lastReal = [...notes].reverse().find((n) => !n._optimistic);
+      if (lastReal) {
+        notifySeenIfNeeded(lastReal.created_at);
       }
+    }
+  }, [notes, notifySeenIfNeeded]);
 
-      return true;
+  // Initial scroll to latest message once notes finish loading (unless deep-linking to a specific note)
+  useLayoutEffect(() => {
+    if (isLoading || didInitialScrollRef.current) return;
+    if (highlightedNoteId) {
+      didInitialScrollRef.current = true;
+      prevNoteCountRef.current = notes.length;
+      return;
+    }
+    const el = feedRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      isNearBottomRef.current = true;
+    }
+    didInitialScrollRef.current = true;
+    prevNoteCountRef.current = notes.length;
+  }, [isLoading, notes.length, highlightedNoteId]);
+
+  // Auto-scroll when new notes arrive (always on own send, or when already near bottom)
+  useEffect(() => {
+    if (!didInitialScrollRef.current) return;
+    if (notes.length > prevNoteCountRef.current) {
+      const addedCount = notes.length - prevNoteCountRef.current;
+      const newest = notes[notes.length - 1];
+      const isOwnNewest = Boolean(
+        newest &&
+          (newest._optimistic ||
+            (currentUserId && newest.created_by_user_id === currentUserId))
+      );
+
+      if (isOwnNewest || isNearBottomRef.current) {
+        requestAnimationFrame(() => scrollToBottom('smooth'));
+        if (newest && !newest._optimistic) {
+          notifySeenIfNeeded(newest.created_at);
+        }
+      } else {
+        setNewIncomingCount((c) => c + addedCount);
+        setShowJumpButton(true);
+      }
+    }
+    prevNoteCountRef.current = notes.length;
+  }, [notes, currentUserId, scrollToBottom, notifySeenIfNeeded]);
+
+  // Deep-link scroll & temporary highlight ring when opened from a note notification
+  useEffect(() => {
+    if (!highlightedNoteId || isLoading) return;
+    // Clear search filter if active so target note is visible
+    if (searchQuery) {
+      setSearchQuery('');
+    }
+    const targetEl = noteElementRefs.current.get(highlightedNoteId);
+    if (!targetEl) return;
+
+    setActiveHighlightId(highlightedNoteId);
+    requestAnimationFrame(() => {
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
     });
 
-    return [...filtered].sort((a, b) => {
-      if (a.is_done !== b.is_done) return a.is_done ? 1 : -1;
-      const aImp = a.type === 'important' ? 0 : 1;
-      const bImp = b.type === 'important' ? 0 : 1;
-      if (aImp !== bImp) return aImp - bImp;
+    const timer = window.setTimeout(() => {
+      setActiveHighlightId(null);
+      onClearHighlight();
+    }, 3200);
 
-      const aHasDate = a.note_date ? 0 : 1;
-      const bHasDate = b.note_date ? 0 : 1;
-      if (aHasDate !== bHasDate) return aHasDate - bHasDate;
-      if (a.note_date && b.note_date && a.note_date !== b.note_date) {
-        return a.note_date.localeCompare(b.note_date);
+    return () => window.clearTimeout(timer);
+  }, [highlightedNoteId, isLoading, visibleNotes.length, searchQuery, onClearHighlight]);
+
+  // Auto-resize composer textarea cleanly
+  const resizeComposer = useCallback(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+  }, []);
+
+  useEffect(() => {
+    resizeComposer();
+  }, [composerText, resizeComposer]);
+
+  const handleSubmitSend = useCallback(() => {
+    const trimmed = composerText.trim();
+    if (!trimmed) return;
+    onSend({ body: trimmed, notifyEveryone });
+    setComposerText('');
+    if (composerRef.current) {
+      composerRef.current.style.height = 'auto';
+    }
+  }, [composerText, notifyEveryone, onSend]);
+
+  const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      // Allow Shift+Enter for multiline; plain Enter sends on desktop keyboards
+      const isCoarsePointer =
+        typeof window !== 'undefined' &&
+        window.matchMedia &&
+        window.matchMedia('(pointer: coarse)').matches;
+      if (!isCoarsePointer) {
+        e.preventDefault();
+        handleSubmitSend();
       }
+    }
+  };
 
-      return b.created_at.localeCompare(a.created_at);
+  const insertMention = (memberName: string) => {
+    const token = `@${memberName} `;
+    setComposerText((prev) => {
+      if (!prev) return token;
+      const needsSpace = !/\s$/.test(prev);
+      return `${prev}${needsSpace ? ' ' : ''}${token}`;
     });
-  }, [notes, filter, searchQuery]);
+    composerRef.current?.focus();
+  };
 
-  const filterChips: Array<{ id: NoteFilter; label: string; count: number; accent?: string }> = [
-    { id: 'all', label: 'الكل', count: counts.all },
-    { id: 'important', label: 'هام', count: counts.important, accent: '#EA580C' },
-    { id: 'general', label: 'عامة', count: counts.general, accent: '#2563EB' },
-    { id: 'none', label: 'بدون نوع', count: counts.none },
-  ];
+  const startEditing = (note: NoteItem) => {
+    setConfirmDeleteId(null);
+    setEditingId(note.id);
+    setEditingDraft(note.body);
+  };
 
-  const hasActiveFilterOrSearch = filter !== 'all' || searchQuery.trim().length > 0;
-  const activeFilterLabel = filterChips.find((c) => c.id === filter)?.label;
+  const cancelEditing = () => {
+    setEditingId(null);
+    setEditingDraft('');
+  };
+
+  const submitEdit = (noteId: string, originalBody: string) => {
+    const trimmed = editingDraft.trim();
+    if (!trimmed) return;
+    if (trimmed === originalBody.trim()) {
+      cancelEditing();
+      return;
+    }
+    onEdit(noteId, trimmed);
+    cancelEditing();
+  };
+
+  // Resolve author avatar metadata (style + initial + display name)
+  const getAuthorMeta = (note: NoteItem) => {
+    const displayName = resolveUserDisplayName(
+      note.created_by_user_id ?? null,
+      profiles,
+      members,
+      note.created_by
+    );
+    const linkedMember =
+      (note.created_by_user_id
+        ? members.find((m) => m.auth_user_id === note.created_by_user_id)
+        : null) ??
+      (note.created_by != null ? members.find((m) => m.id === note.created_by) : null) ??
+      null;
+    const style = linkedMember ? MEMBER_STYLES[linkedMember.id] : null;
+    const initial = style?.initial || displayName.trim().charAt(0) || '؟';
+    return { displayName, style, initial };
+  };
 
   return (
-    <section aria-label="الملاحظات" className="space-y-5">
-      {/* Header Card */}
-      <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] surface-card p-4 sm:p-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-[var(--text-primary)] tracking-tight">
-              ملاحظات الفريق
-            </h1>
-            <p className="text-xs sm:text-sm text-[var(--text-muted)] mt-0.5 leading-relaxed">
-              طلبات الشراء، النواقص، وأي تذكير مستمر — تفضل موجودة لحد ما تخلصها ({toArabicNumber(counts.open)} مفتوحة).
-            </p>
+    <section
+      aria-label="ملاحظات الفريق"
+      className="flex flex-col h-[calc(100dvh-3.5rem-4rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] lg:h-[calc(100dvh-3rem)] bg-[var(--bg-surface)] lg:rounded-2xl lg:border lg:border-[var(--border-default)] lg:surface-card overflow-hidden"
+    >
+      {/* ===================================================================
+          CHAT HEADER BAR
+         =================================================================== */}
+      <header className="shrink-0 px-4 sm:px-5 py-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)]">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <MessageSquare className="w-[18px] h-[18px]" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-bold text-[var(--text-primary)] tracking-tight leading-tight truncate">
+                ملاحظات الفريق
+              </h1>
+              <p className="text-[11px] sm:text-xs text-[var(--text-muted)] tabular-nums truncate mt-0.5">
+                {toArabicNumber(notes.length)} ملاحظة • محادثة مشتركة لجميع الأعضاء
+              </p>
+            </div>
           </div>
 
           <button
             type="button"
-            onClick={onAddClick}
-            className="hidden sm:inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm shadow-sm shadow-blue-600/20 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
+            onClick={() => {
+              setSearchOpen((prev) => {
+                if (prev) setSearchQuery('');
+                return !prev;
+              });
+            }}
+            aria-label={searchOpen ? 'إغلاق البحث' : 'البحث في الملاحظات'}
+            aria-pressed={searchOpen}
+            className={`min-h-[42px] min-w-[42px] rounded-xl inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+              searchOpen || searchQuery
+                ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+            }`}
           >
-            <Plus className="w-4 h-4" />
-            <span>ملاحظة جديدة</span>
+            {searchOpen ? <X className="w-4 h-4" /> : <Search className="w-4 h-4" />}
           </button>
         </div>
-      </div>
 
-      {/* Search & Filter Controls */}
-      <div className="space-y-3">
-        <div className="relative">
-          <Search
-            className="w-4 h-4 text-[var(--text-muted)] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="ابحث في الملاحظات بالمحتوى أو النوع (هام، عامة، بدون نوع)..."
-            aria-label="البحث في الملاحظات حسب المحتوى أو النوع"
-            className="w-full min-h-[46px] ps-10 pe-11 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/35 focus:border-blue-500 transition-all surface-card"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="مسح البحث"
-              className="absolute end-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
-        </div>
-
-        {/* Type Filter Chips */}
-        <div
-          className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5 -mx-1 px-1"
-          role="tablist"
-          aria-label="تصفية الملاحظات حسب النوع"
-        >
-          {filterChips.map((chip) => {
-            const active = filter === chip.id;
-            return (
-              <button
-                key={chip.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setFilter(chip.id)}
-                className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center gap-2 active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap shrink-0 border ${
-                  active
-                    ? 'bg-blue-600 dark:bg-blue-500 text-white border-transparent shadow-sm shadow-blue-600/20'
-                    : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-default)] hover:border-slate-300 dark:hover:border-slate-700'
-                }`}
-              >
-                {chip.accent && (
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: active ? '#FFFFFF' : chip.accent }}
-                    aria-hidden="true"
-                  />
-                )}
-                <span>{chip.label}</span>
-                <span
-                  className={`text-xs font-bold tabular-nums px-1.5 py-0.5 rounded-md ${
-                    active
-                      ? 'bg-white/20 text-white'
-                      : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
-                  }`}
-                >
-                  {toArabicNumber(chip.count)}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Active Filter Chips */}
-        {hasActiveFilterOrSearch && (
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-[11px] font-semibold text-[var(--text-muted)]">
-              التصفية النشطة:
-            </span>
-            {filter !== 'all' && activeFilterLabel && (
-              <button
-                type="button"
-                onClick={() => setFilter('all')}
-                className="min-h-[32px] px-2.5 rounded-full text-xs font-semibold bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/35 inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <span>النوع: {activeFilterLabel}</span>
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            )}
-            {searchQuery.trim() && (
+        {searchOpen && (
+          <div className="relative mt-2.5">
+            <Search
+              className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              autoFocus
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="ابحث بنص الملاحظة أو اسم الكاتب..."
+              aria-label="البحث في الملاحظات"
+              className="w-full min-h-[42px] ps-9 pe-9 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 text-sm text-[var(--text-primary)] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/35 focus:border-blue-500"
+            />
+            {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="min-h-[32px] px-2.5 rounded-full text-xs font-semibold bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/35 inline-flex items-center gap-1.5 cursor-pointer"
+                aria-label="مسح البحث"
+                className="absolute end-1 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               >
-                <span>بحث: «{searchQuery.trim()}»</span>
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                <X className="w-4 h-4" />
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                setFilter('all');
-                setSearchQuery('');
-              }}
-              className="min-h-[32px] px-2.5 rounded-full text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer"
-            >
-              مسح الكل
-            </button>
           </div>
+        )}
+      </header>
+
+      {/* ===================================================================
+          SCROLLABLE CHAT FEED (Oldest at top -> Newest at bottom)
+         =================================================================== */}
+      <div className="relative flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)]/55">
+        <div
+          ref={feedRef}
+          onScroll={handleFeedScroll}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-5 py-4 space-y-3"
+        >
+          {isLoading ? (
+            <div className="py-4">
+              <CompactListSkeleton count={5} />
+            </div>
+          ) : notes.length === 0 ? (
+            <div className="h-full min-h-[240px] flex flex-col items-center justify-center text-center px-6 py-10">
+              <div className="w-12 h-12 rounded-2xl bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center mb-3">
+                <MessageSquare className="w-6 h-6" />
+              </div>
+              <p className="text-base font-bold text-[var(--text-primary)]">
+                ابدأ أول ملاحظة للفريق
+              </p>
+              <p className="text-xs sm:text-sm text-[var(--text-muted)] max-w-sm mt-1 leading-relaxed">
+                كل الملاحظات تظهر هنا بترتيب المحادثة للجميع، ويمكنك اختيار إشعار الكل أو الإشارة إلى عضو محدد باستخدام @الاسم.
+              </p>
+            </div>
+          ) : visibleNotes.length === 0 ? (
+            <div className="h-full min-h-[200px] flex flex-col items-center justify-center text-center px-6 py-10 space-y-2">
+              <p className="text-sm font-bold text-[var(--text-primary)]">
+                لا توجد ملاحظات مطابقة للبحث «{searchQuery.trim()}»
+              </p>
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="min-h-[40px] px-4 rounded-xl text-xs font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-500/15 cursor-pointer"
+              >
+                مسح البحث
+              </button>
+            </div>
+          ) : (
+            visibleNotes.map((note, index) => {
+              const currentDay = getNoteCairoDay(note.created_at);
+              const prevDay =
+                index > 0 ? getNoteCairoDay(visibleNotes[index - 1].created_at) : null;
+              const showDayDivider = currentDay !== prevDay;
+              const showUnreadDivider = firstUnreadNoteId === note.id;
+
+              const isAuthor = Boolean(
+                currentUserId &&
+                  note.created_by_user_id &&
+                  note.created_by_user_id === currentUserId
+              );
+              const canEdit = isAuthor && !note._optimistic;
+              const canDelete = (isAuthor || isMaster) && !note._optimistic;
+              const isMasterDeletingOther = !isAuthor && isMaster;
+
+              const isEditingThis = editingId === note.id;
+              const isConfirmingDelete = confirmDeleteId === note.id;
+              const isHighlighted = activeHighlightId === note.id;
+
+              const author = getAuthorMeta(note);
+              const timeLabel = formatCairoTime(note.created_at);
+
+              return (
+                <div key={note.id} className="space-y-3">
+                  {/* Cairo Calendar Day Divider */}
+                  {showDayDivider && (
+                    <div
+                      className="flex items-center gap-3 py-1.5 select-none"
+                      role="separator"
+                      aria-label={formatDayDividerLabel(currentDay, todayIso, yesterdayIso)}
+                    >
+                      <span className="h-px flex-1 bg-[var(--border-default)]" />
+                      <span className="text-[11px] font-bold text-[var(--text-muted)] px-2.5 py-0.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-default)] tabular-nums">
+                        {formatDayDividerLabel(currentDay, todayIso, yesterdayIso)}
+                      </span>
+                      <span className="h-px flex-1 bg-[var(--border-default)]" />
+                    </div>
+                  )}
+
+                  {/* Unread "New Notes" Divider */}
+                  {showUnreadDivider && (
+                    <div
+                      className="flex items-center gap-2.5 py-1 select-none"
+                      role="separator"
+                      aria-label="ملاحظات جديدة"
+                    >
+                      <span className="h-px flex-1 bg-blue-500/45" />
+                      <span className="text-[11px] font-bold text-blue-600 dark:text-blue-400 px-2">
+                        ملاحظات جديدة
+                      </span>
+                      <span className="h-px flex-1 bg-blue-500/45" />
+                    </div>
+                  )}
+
+                  {/* Chat Message Row */}
+                  <article
+                    ref={(el) => {
+                      if (el) noteElementRefs.current.set(note.id, el);
+                      else noteElementRefs.current.delete(note.id);
+                    }}
+                    data-note-id={note.id}
+                    className={`group flex items-start gap-2.5 sm:gap-3 rounded-2xl p-3 sm:p-3.5 border transition-all ${
+                      note._optimistic ? 'opacity-70' : ''
+                    } ${
+                      isHighlighted
+                        ? 'ring-2 ring-blue-500 border-blue-400 bg-blue-50/90 dark:bg-blue-500/20'
+                        : isAuthor
+                          ? 'bg-blue-50/55 dark:bg-blue-500/10 border-blue-200/75 dark:border-blue-500/25'
+                          : 'bg-[var(--bg-surface)] border-[var(--border-default)]'
+                    }`}
+                  >
+                    {/* Author Avatar */}
+                    <div
+                      className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold ring-1 shrink-0 mt-0.5 ${
+                        author.style
+                          ? `${author.style.bg} ${author.style.text} ${author.style.ring}`
+                          : 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 ring-blue-500/25'
+                      }`}
+                      aria-hidden="true"
+                    >
+                      {author.initial}
+                    </div>
+
+                    {/* Message Content Column */}
+                    <div className="flex-1 min-w-0">
+                      {/* Header Row: Author Name, Time, Edited tag, Action icons */}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 min-w-0">
+                          <span className="text-xs sm:text-sm font-bold text-[var(--text-primary)] truncate">
+                            {author.displayName}
+                          </span>
+                          <span className="text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">
+                            {note._optimistic ? 'جاري الإرسال...' : timeLabel}
+                          </span>
+                          {note.edited_at && !note._optimistic && (
+                            <span className="text-[11px] text-[var(--text-muted)] italic shrink-0">
+                              • معدّلة
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Author Edit / Delete or Master Delete */}
+                        {(canEdit || canDelete) && !isEditingThis && !isConfirmingDelete && (
+                          <div className="flex items-center gap-0.5 shrink-0 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => startEditing(note)}
+                                aria-label="تعديل الملاحظة"
+                                title="تعديل"
+                                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/15 transition-colors cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingId(null);
+                                  setConfirmDeleteId(note.id);
+                                }}
+                                aria-label={
+                                  isMasterDeletingOther
+                                    ? 'حذف الملاحظة بصلاحية الإدارة'
+                                    : 'حذف الملاحظة'
+                                }
+                                title={
+                                  isMasterDeletingOther ? 'حذف بصلاحية الإدارة (ماستر)' : 'حذف'
+                                }
+                                className={`min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                                  isMasterDeletingOther
+                                    ? 'text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/15'
+                                    : 'text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/15'
+                                }`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Body OR Inline Edit Form */}
+                      {isEditingThis ? (
+                        <div className="mt-2 space-y-2">
+                          <textarea
+                            autoFocus
+                            rows={2}
+                            maxLength={1500}
+                            value={editingDraft}
+                            onChange={(e) => setEditingDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.preventDefault();
+                                cancelEditing();
+                              } else if (e.key === 'Enter' && !e.shiftKey) {
+                                e.preventDefault();
+                                submitEdit(note.id, note.body);
+                              }
+                            }}
+                            aria-label="تعديل نص الملاحظة"
+                            className="w-full rounded-xl border border-blue-400 dark:border-blue-500 bg-[var(--bg-surface)] px-3 py-2 text-sm text-[var(--text-primary)] leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-500/35 resize-none"
+                          />
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={!editingDraft.trim()}
+                              onClick={() => submitEdit(note.id, note.body)}
+                              className="min-h-[36px] px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>حفظ</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={cancelEditing}
+                              className="min-h-[36px] px-3 rounded-lg border border-[var(--border-default)] text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                            >
+                              إلغاء
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="mt-1 text-sm sm:text-[15px] leading-relaxed whitespace-pre-line break-words text-[var(--text-primary)]">
+                          <RichArabicText text={note.body} />
+                        </p>
+                      )}
+
+                      {/* Inline Delete Confirmation Bar (No window.confirm) */}
+                      {isConfirmingDelete && (
+                        <div className="mt-2.5 pt-2 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-red-700 dark:text-red-300 inline-flex items-center gap-1.5">
+                            {isMasterDeletingOther && (
+                              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>
+                              {isMasterDeletingOther
+                                ? 'حذف ملاحظة عضو آخر بصلاحية الإدارة؟'
+                                : 'حذف هذه الملاحظة نهائياً؟'}
+                            </span>
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteId(null);
+                                onDelete(note);
+                              }}
+                              className="min-h-[36px] px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+                            >
+                              تأكيد الحذف
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="min-h-[36px] px-3 rounded-lg border border-[var(--border-default)] text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                            >
+                              إلغاء
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </article>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Floating "Jump to latest" / "New notes" pill when scrolled up */}
+        {showJumpButton && (
+          <button
+            type="button"
+            onClick={() => scrollToBottom('smooth')}
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 min-h-[38px] px-3.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+          >
+            <ArrowDown className="w-3.5 h-3.5" />
+            <span>
+              {newIncomingCount > 0
+                ? `${toArabicNumber(newIncomingCount)} ملاحظة جديدة`
+                : 'الانتقال للأحدث'}
+            </span>
+          </button>
         )}
       </div>
 
-      {/* Notes Stream */}
-      {isLoading ? (
-        <SkeletonCards count={3} />
-      ) : notes.length === 0 ? (
-        <EmptyState
-          variant="notes"
-          title="مفيش ملاحظات حالياً"
-          description="اكتب أي حاجة ناقصة، طلب شراء، أو ملاحظة سريعة للفريق وهتظهر عند الكل لحظياً."
-          actionLabel="إضافة أول ملاحظة"
-          onAction={onAddClick}
-        />
-      ) : sortedAndFiltered.length === 0 ? (
-        <EmptyState
-          variant="filter"
-          title={searchQuery.trim() ? 'مفيش نتائج مطابقة للبحث' : 'مفيش ملاحظات في التصنيف ده'}
-          description="جرّب كلمة بحث تانية أو اعرض كل الملاحظات."
-          actionLabel={hasActiveFilterOrSearch ? 'مسح البحث والتصفية' : 'عرض كل الملاحظات'}
-          onAction={() => {
-            setFilter('all');
-            setSearchQuery('');
-          }}
-        />
-      ) : (
-        <div className="space-y-3">
-          <AnimatePresence initial={false}>
-            {sortedAndFiltered.map((note) => {
-              const isImportant = note.type === 'important';
-              const typeMeta = note.type ? NOTE_TYPE_META[note.type] : null;
-              const overdue = isNoteOverdue(note, todayCairo, nowMs);
-              const reminderStr = note.remind_at ? formatCairoDateTime(note.remind_at) : '';
+      {/* ===================================================================
+          FIXED BOTTOM CHAT COMPOSER BAR
+         =================================================================== */}
+      <div className="shrink-0 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-3 sm:px-4 pt-2.5 pb-3 space-y-2">
+        {/* Top Row: "Notify everyone" Toggle (ON by default) + Optional @mention shortcuts */}
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={notifyEveryone}
+            onClick={() => setNotifyEveryone((v) => !v)}
+            className="min-h-[34px] inline-flex items-center gap-2 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+          >
+            <span
+              className={`w-9 h-5 rounded-full p-0.5 transition-colors inline-flex items-center shrink-0 ${
+                notifyEveryone
+                  ? 'bg-blue-600 dark:bg-blue-500 justify-start'
+                  : 'bg-slate-300 dark:bg-slate-700 justify-end'
+              }`}
+            >
+              <span className="w-4 h-4 rounded-full bg-white shadow-xs" />
+            </span>
+            {notifyEveryone ? (
+              <BellRing className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+            ) : (
+              <BellOff className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+            )}
+            <span className={notifyEveryone ? 'text-[var(--text-primary)] font-bold' : ''}>
+              إشعار الجميع
+            </span>
+            <span className="text-[11px] text-[var(--text-muted)] hidden sm:inline">
+              {notifyEveryone ? '• سيصل إشعار لكل الفريق' : '• بدون إشعار جماعي'}
+            </span>
+          </button>
 
-              return (
-                <motion.div
-                  key={note.id}
-                  layout
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: note.is_done ? 0.78 : 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.98 }}
-                  transition={{ duration: 0.18, ease: 'easeOut' }}
+          {mentionableTeammates.length > 0 && (
+            <div
+              className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full"
+              aria-label="إشارة سريعة إلى عضو"
+            >
+              <AtSign
+                className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0"
+                aria-hidden="true"
+              />
+              {mentionableTeammates.map((member) => (
+                <button
+                  key={member.id}
+                  type="button"
+                  onClick={() => insertMention(member.name)}
+                  className="min-h-[28px] px-2 rounded-lg text-[11px] font-semibold text-[var(--text-secondary)] bg-[var(--bg-subtle)] hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-500/15 dark:hover:text-blue-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <SwipeableCard
-                    swipeRightAction={{
-                      label: note.is_done ? 'تراجع' : 'تم',
-                      icon: note.is_done ? (
-                        <RotateCcw className="w-4 h-4" />
-                      ) : (
-                        <Check className="w-4 h-4" />
-                      ),
-                      toneClass: note.is_done
-                        ? 'bg-slate-600 text-white'
-                        : 'bg-emerald-600 text-white',
-                      onTrigger: () => onToggleDone(note),
-                    }}
-                    swipeLeftAction={{
-                      label: 'تعديل',
-                      icon: <Pencil className="w-4 h-4" />,
-                      toneClass: 'bg-blue-600 text-white',
-                      onTrigger: () => onEditClick(note),
-                    }}
-                  >
-                    <article
-                      className={`rounded-2xl bg-[var(--bg-surface)] border surface-card-interactive p-4 sm:p-5 ${
-                        overdue
-                          ? 'border-orange-300/90 dark:border-orange-500/45'
-                          : isImportant && !note.is_done
-                            ? 'border-orange-300/70 dark:border-orange-500/35'
-                            : 'border-[var(--border-default)]'
-                      }`}
-                    >
-                      <div className="flex items-start gap-3">
-                        <div className="pt-0.5 shrink-0">
-                          <AnimatedCheckbox
-                            checked={note.is_done}
-                            ariaLabel={
-                              note.is_done ? 'إلغاء إتمام الملاحظة' : 'تحديد الملاحظة كمنجزة'
-                            }
-                            onToggle={() => onToggleDone(note)}
-                          />
-                        </div>
-
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-start justify-between gap-2.5">
-                            <p
-                              className={`text-[15px] sm:text-base leading-relaxed whitespace-pre-line break-words text-[var(--text-primary)] ${
-                                note.is_done
-                                  ? 'line-through decoration-emerald-500/60 text-[var(--text-muted)]'
-                                  : ''
-                              }`}
-                            >
-                              <RichArabicText text={note.body} />
-                            </p>
-
-                            {overdue && <StatusBadge status="overdue" size="xs" />}
-                          </div>
-
-                          {/* Metadata & Actions */}
-                          <div className="mt-3 pt-2.5 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-[var(--text-muted)]">
-                              {typeMeta && (
-                                <span
-                                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${typeMeta.bg} ${typeMeta.text} ${typeMeta.border}`}
-                                >
-                                  {typeMeta.label}
-                                </span>
-                              )}
-
-                              {note.note_date && (
-                                <span
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border tabular-nums ${
-                                    overdue
-                                      ? 'bg-orange-50 dark:bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-200 dark:border-orange-500/40'
-                                      : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-default)]'
-                                  }`}
-                                >
-                                  <Calendar className="w-3 h-3" aria-hidden="true" />
-                                  <span>{formatArabicShortDate(note.note_date)}</span>
-                                </span>
-                              )}
-
-                              {reminderStr && !note.is_done && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border-default)] tabular-nums">
-                                  <BellRing className="w-3 h-3" aria-hidden="true" />
-                                  <span>{reminderStr}</span>
-                                </span>
-                              )}
-
-                              {note.created_by && (
-                                <MemberChip memberId={note.created_by} compact />
-                              )}
-
-                              {note.is_done && note.done_at && (
-                                <span className="tabular-nums font-medium text-emerald-700 dark:text-emerald-400">
-                                  تمت {formatCairoTime(note.done_at)}
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="flex items-center gap-0.5 ms-auto">
-                              <button
-                                type="button"
-                                onClick={() => onEditClick(note)}
-                                aria-label="تعديل الملاحظة"
-                                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/15 active:scale-95 transition-all cursor-pointer"
-                              >
-                                <Pencil className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onArchive(note)}
-                                aria-label="أرشفة الملاحظة"
-                                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/15 active:scale-95 transition-all cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </article>
-                  </SwipeableCard>
-                </motion.div>
-              );
-            })}
-          </AnimatePresence>
+                  {member.name}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
-      )}
+
+        {/* Bottom Row: Auto-expanding Input + Send Button */}
+        <div className="flex items-end gap-2">
+          <textarea
+            ref={composerRef}
+            rows={1}
+            maxLength={1500}
+            value={composerText}
+            onChange={(e) => setComposerText(e.target.value)}
+            onKeyDown={handleComposerKeyDown}
+            placeholder="اكتب ملاحظة للفريق... (أو استخدم @الاسم للإشارة)"
+            aria-label="كتابة ملاحظة جديدة للفريق"
+            className="flex-1 min-h-[44px] max-h-[128px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-slate-400 dark:placeholder:text-slate-500 leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-500/35 focus:border-blue-500 resize-none"
+          />
+
+          <button
+            type="button"
+            disabled={!composerText.trim() || sending}
+            onClick={handleSubmitSend}
+            aria-label="إرسال الملاحظة"
+            className="min-h-[44px] min-w-[44px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm inline-flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer disabled:opacity-45 disabled:pointer-events-none shrink-0"
+          >
+            <Send className="w-4 h-4 rtl:-scale-x-100" />
+            <span className="hidden sm:inline">إرسال</span>
+          </button>
+        </div>
+      </div>
     </section>
   );
 }

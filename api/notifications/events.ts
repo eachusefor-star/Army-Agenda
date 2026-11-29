@@ -32,6 +32,14 @@ interface TaskDbRow {
 interface NoteDbRow {
   id: string;
   body: string;
+  created_by_user_id: string | null;
+  created_at: string;
+}
+
+interface RecentNoteNotificationRow {
+  id: string;
+  user_id: string;
+  created_at: string;
 }
 
 interface AdminActionDbRow {
@@ -55,6 +63,7 @@ interface NotificationEventBody {
   logDate?: string;
   action?: 'created' | 'updated' | 'completed' | 'admin_reopened';
   previousOwnerId?: number | null;
+  notifyEveryone?: boolean;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -186,8 +195,10 @@ export default async function handler(
       entity_type: string;
       entity_id: string;
       created_by: string;
+      push_tag?: string | null;
     }> = [];
 
+    const collapsedNotificationIds: string[] = [];
     const notifiedRecipients = new Set<string>();
 
     if (payload.entityType === 'task' && payload.entityId) {
@@ -345,9 +356,9 @@ export default async function handler(
         }
       }
     } else if (payload.entityType === 'note' && payload.entityId) {
-      // Load authoritative note row from Postgres
+      // Load authoritative note row from Postgres (including author & created_at)
       const noteRes = await fetch(
-        `${cfg.origin}/rest/v1/notes?id=eq.${encodeURIComponent(payload.entityId)}&select=id,body&limit=1`,
+        `${cfg.origin}/rest/v1/notes?id=eq.${encodeURIComponent(payload.entityId)}&select=id,body,created_by_user_id,created_at&limit=1`,
         { headers: srHeaders }
       );
       if (!noteRes.ok) {
@@ -361,10 +372,26 @@ export default async function handler(
         return;
       }
 
+      // Security check: only the verified author of a newly created note can trigger note notifications
+      if (noteRow.created_by_user_id && noteRow.created_by_user_id !== auth.userId) {
+        sendJson(res, 200, { ok: true, created: 0, pushed: 0 });
+        return;
+      }
+      if (payload.action !== 'created') {
+        sendJson(res, 200, { ok: true, created: 0, pushed: 0 });
+        return;
+      }
+      const noteAgeMs = Date.now() - Date.parse(noteRow.created_at);
+      if (!Number.isNaN(noteAgeMs) && noteAgeMs > 5 * 60 * 1000) {
+        sendJson(res, 200, { ok: true, created: 0, pushed: 0 });
+        return;
+      }
+
       const noteBody = (noteRow.body || '').trim().slice(0, 220);
       const deepUrl = `/?tab=notes&note=${encodeURIComponent(noteRow.id)}`;
+      const notifyEveryone = payload.notifyEveryone !== false;
 
-      // Targeted Mention notifications -> ONLY mentioned user_id(s), never self
+      // 1. Targeted @mention notifications -> ONLY mentioned user_id(s), never self
       const mentioned = extractMentionedUserIds(noteBody, members, auth.userId);
       for (const m of mentioned) {
         if (notifiedRecipients.has(m.userId)) continue;
@@ -379,6 +406,89 @@ export default async function handler(
           entity_id: noteRow.id,
           created_by: auth.userId,
         });
+      }
+
+      // 2. When "Notify everyone" is ON: notify every other team member with type='note',
+      //    collapsing bursts from the same author within 2 minutes into ONE notification (same push tag)
+      if (notifyEveryone) {
+        const pushTag = `note-author-${auth.userId}`;
+        const twoMinAgoIso = new Date(Date.now() - 2 * 60 * 1000).toISOString();
+
+        // Check for recent 'note' notifications from this same author within the last 2 minutes
+        const recentRes = await fetch(
+          `${cfg.origin}/rest/v1/notifications?type=eq.note&created_by=eq.${encodeURIComponent(auth.userId)}&created_at=gte.${encodeURIComponent(twoMinAgoIso)}&order=created_at.desc&select=id,user_id,created_at`,
+          { headers: srHeaders }
+        ).catch(() => null);
+
+        const recentByRecipient = new Map<string, RecentNoteNotificationRow>();
+        if (recentRes && recentRes.ok) {
+          const recentRows = (await recentRes.json().catch(() => [])) as RecentNoteNotificationRow[];
+          for (const row of recentRows) {
+            if (!recentByRecipient.has(row.user_id)) {
+              recentByRecipient.set(row.user_id, row);
+            }
+          }
+        }
+
+        const otherMembers = members.filter(
+          (m): m is MemberRow & { auth_user_id: string } =>
+            Boolean(m.auth_user_id) &&
+            m.auth_user_id !== auth.userId &&
+            !notifiedRecipients.has(m.auth_user_id!)
+        );
+
+        await Promise.all(
+          otherMembers.map(async (member) => {
+            notifiedRecipients.add(member.auth_user_id);
+            const existing = recentByRecipient.get(member.auth_user_id);
+
+            if (existing) {
+              // Collapse rapid notes within 2 minutes into the existing notification row
+              const patchBody = {
+                title: `ملاحظات جديدة من ${actorLabel}`,
+                body: `آخرها: ${noteBody}`,
+                url: deepUrl,
+                entity_id: noteRow.id,
+                read_at: null,
+                push_tag: pushTag,
+              };
+              let patchRes = await fetch(
+                `${cfg.origin}/rest/v1/notifications?id=eq.${encodeURIComponent(existing.id)}`,
+                {
+                  method: 'PATCH',
+                  headers: srHeaders,
+                  body: JSON.stringify(patchBody),
+                }
+              );
+              if (!patchRes.ok) {
+                const { push_tag: _drop, ...fallbackPatch } = patchBody;
+                patchRes = await fetch(
+                  `${cfg.origin}/rest/v1/notifications?id=eq.${encodeURIComponent(existing.id)}`,
+                  {
+                    method: 'PATCH',
+                    headers: srHeaders,
+                    body: JSON.stringify(fallbackPatch),
+                  }
+                );
+              }
+              if (patchRes.ok) {
+                collapsedNotificationIds.push(existing.id);
+              }
+            } else {
+              notificationsToInsert.push({
+                user_id: member.auth_user_id,
+                type: 'note',
+                title: `ملاحظة جديدة من ${actorLabel}`,
+                body: noteBody,
+                url: deepUrl,
+                entity_type: 'note',
+                entity_id: noteRow.id,
+                created_by: auth.userId,
+                push_tag: pushTag,
+              });
+            }
+          })
+        );
       }
     } else if (payload.entityType === 'dean_day_assignment' && payload.day) {
       const targetDay = payload.day;
@@ -474,41 +584,66 @@ export default async function handler(
       }
     }
 
-    if (notificationsToInsert.length === 0) {
+    if (notificationsToInsert.length === 0 && collapsedNotificationIds.length === 0) {
       sendJson(res, 200, { ok: true, created: 0, pushed: 0 });
       return;
     }
 
-    const insertRes = await fetch(`${cfg.origin}/rest/v1/notifications`, {
-      method: 'POST',
-      headers: {
-        ...srHeaders,
-        Prefer: 'return=representation',
-      },
-      body: JSON.stringify(notificationsToInsert),
-    });
+    let createdRows: Array<{ id: string }> = [];
+    if (notificationsToInsert.length > 0) {
+      let insertRes = await fetch(`${cfg.origin}/rest/v1/notifications`, {
+        method: 'POST',
+        headers: {
+          ...srHeaders,
+          Prefer: 'return=representation',
+        },
+        body: JSON.stringify(notificationsToInsert),
+      });
 
-    if (!insertRes.ok) {
-      const errText = await insertRes.text().catch(() => '');
-      console.error('[notifications/events] insert failed:', insertRes.status, errText);
-      sendJson(res, 500, { ok: false, error: 'Failed to create notifications.' });
-      return;
+      if (!insertRes.ok && notificationsToInsert.some((n) => 'push_tag' in n)) {
+        // Fallback if migration 0009's push_tag column has not been applied yet
+        const stripped = notificationsToInsert.map(({ push_tag: _drop, ...rest }) => rest);
+        insertRes = await fetch(`${cfg.origin}/rest/v1/notifications`, {
+          method: 'POST',
+          headers: {
+            ...srHeaders,
+            Prefer: 'return=representation',
+          },
+          body: JSON.stringify(stripped),
+        });
+      }
+
+      if (!insertRes.ok) {
+        const errText = await insertRes.text().catch(() => '');
+        console.error('[notifications/events] insert failed:', insertRes.status, errText);
+        sendJson(res, 500, { ok: false, error: 'Failed to create notifications.' });
+        return;
+      }
+
+      createdRows = (await insertRes.json()) as Array<{ id: string }>;
     }
 
-    const createdRows = (await insertRes.json()) as Array<{ id: string }>;
-
-    // Await Web Push delivery for every created notification (respects preferences & writes push_delivery_logs)
+    // Await Web Push delivery for newly created notifications + silently replace collapsed ones via push tag
     let pushedCount = 0;
-    await Promise.all(
-      createdRows.map(async (row) => {
+    await Promise.all([
+      ...createdRows.map(async (row) => {
         const result = await deliverPushForNotification({ notificationId: row.id });
         if (result.sent > 0) pushedCount += result.sent;
-      })
-    );
+      }),
+      ...collapsedNotificationIds.map(async (id) => {
+        const result = await deliverPushForNotification({
+          notificationId: id,
+          allowResend: true,
+          renotify: false,
+        });
+        if (result.sent > 0) pushedCount += result.sent;
+      }),
+    ]);
 
     sendJson(res, 200, {
       ok: true,
       created: createdRows.length,
+      collapsed: collapsedNotificationIds.length,
       pushed: pushedCount,
     });
   } catch (err) {

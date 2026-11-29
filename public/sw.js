@@ -145,6 +145,7 @@ self.addEventListener('push', (event) => {
     tag: 'agenda-general',
     type: 'general',
     notificationId: '',
+    renotify: true,
   };
 
   try {
@@ -161,6 +162,7 @@ self.addEventListener('push', (event) => {
           type: typeof parsed.type === 'string' ? parsed.type : 'general',
           notificationId:
             typeof parsed.notificationId === 'string' ? parsed.notificationId : '',
+          renotify: typeof parsed.renotify === 'boolean' ? parsed.renotify : true,
         };
       }
     }
@@ -183,10 +185,14 @@ self.addEventListener('push', (event) => {
       tag: payload.tag,
       dir: 'rtl',
       lang: 'ar',
-      silent: false,
-      renotify: true,
+      silent: !payload.renotify,
+      renotify: payload.renotify,
       requireInteraction: isHighPriority,
-      vibrate: isHighPriority ? [240, 100, 240, 100, 240] : [180, 90, 180],
+      vibrate: payload.renotify
+        ? isHighPriority
+          ? [240, 100, 240, 100, 240]
+          : [180, 90, 180]
+        : undefined,
       data: {
         url: payload.url,
         notificationId: payload.notificationId,
@@ -204,6 +210,19 @@ self.addEventListener('notificationclick', (event) => {
   const notificationId =
     typeof data.notificationId === 'string' ? data.notificationId : '';
 
+  let coldLaunchUrl = targetUrl;
+  if (notificationId) {
+    try {
+      const parsed = new URL(targetUrl, self.location.origin);
+      if (!parsed.searchParams.has('notif')) {
+        parsed.searchParams.set('notif', notificationId);
+      }
+      coldLaunchUrl = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    } catch {
+      coldLaunchUrl = targetUrl;
+    }
+  }
+
   event.waitUntil(
     self.clients
       .matchAll({ type: 'window', includeUncontrolled: true })
@@ -220,7 +239,7 @@ self.addEventListener('notificationclick', (event) => {
           }
         }
         if (self.clients.openWindow) {
-          return self.clients.openWindow(targetUrl);
+          return self.clients.openWindow(coldLaunchUrl);
         }
       })
   );

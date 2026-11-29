@@ -1,4 +1,4 @@
-import { cairoToday } from '../shared/cairoTime';
+import { cairoToday, shiftIsoDate } from '../shared/cairoTime';
 import {
   TEAM_MEMBERS,
   type AdminActionRecord,
@@ -9,7 +9,6 @@ import {
   type HistoryResponse,
   type Member,
   type NoteItem,
-  type NoteType,
   type NotificationPreferences,
   type NotificationRecord,
   type TaskListType,
@@ -208,34 +207,139 @@ function mapJoinedLog(row: JoinedTaskLogRow): TaskLogItem {
   };
 }
 
-/**
- * Always resolves the current user by verifying the JWT with Supabase Auth (`getUser()`),
- * NEVER trusting unverified cached localStorage sessions.
- */
-async function getVerifiedAuthUserId(): Promise<string | null> {
-  const client = getClient();
-  const { data, error } = await client.auth.getUser();
-  if (error || !data.user) return null;
-  return data.user.id;
+// ---------------------------------------------------------------------------
+// Per-Token / Per-User Short-Lived Runtime Caches (Strictly cleared on logout
+// or any token/account change — zero cross-user bleed)
+// ---------------------------------------------------------------------------
+interface VerifiedUserRecord {
+  id: string;
+  email: string | null;
 }
 
-async function fetchMembers(): Promise<Member[]> {
+let verifiedUserCache: {
+  accessToken: string;
+  user: VerifiedUserRecord | null;
+  expiresAt: number;
+} | null = null;
+
+let verifiedUserInFlight: {
+  accessToken: string;
+  promise: Promise<VerifiedUserRecord | null>;
+} | null = null;
+
+const ensuredDatesCache = new Set<string>();
+
+let membersCache: { userId: string; data: Member[]; expiresAt: number } | null = null;
+let profilesCache: { userId: string; data: UserProfile[]; expiresAt: number } | null = null;
+
+export function invalidateMetadataCache(): void {
+  membersCache = null;
+  profilesCache = null;
+}
+
+export function clearSessionRuntimeCaches(): void {
+  verifiedUserCache = null;
+  verifiedUserInFlight = null;
+  ensuredDatesCache.clear();
+  membersCache = null;
+  profilesCache = null;
+}
+
+/**
+ * Always resolves the current user by verifying the JWT with Supabase Auth (`getUser()`),
+ * NEVER trusting unverified cached sessions. Deduplicates concurrent calls and caches the
+ * live verification result strictly keyed by the exact `access_token` for 15 seconds.
+ */
+async function getVerifiedAuthUser(forceFresh = false): Promise<VerifiedUserRecord | null> {
+  const client = getClient();
+  const { data: sessionData } = await client.auth.getSession();
+  const accessToken = sessionData.session?.access_token ?? null;
+  if (!accessToken) {
+    verifiedUserCache = null;
+    verifiedUserInFlight = null;
+    return null;
+  }
+
+  const now = Date.now();
+  if (
+    !forceFresh &&
+    verifiedUserCache &&
+    verifiedUserCache.accessToken === accessToken &&
+    verifiedUserCache.expiresAt > now
+  ) {
+    return verifiedUserCache.user;
+  }
+
+  if (!forceFresh && verifiedUserInFlight && verifiedUserInFlight.accessToken === accessToken) {
+    return verifiedUserInFlight.promise;
+  }
+
+  const promise = client.auth
+    .getUser()
+    .then(({ data, error }) => {
+      if (error || !data.user) {
+        verifiedUserCache = null;
+        return null;
+      }
+      const verified: VerifiedUserRecord = {
+        id: data.user.id,
+        email: data.user.email ?? null,
+      };
+      verifiedUserCache = {
+        accessToken,
+        user: verified,
+        expiresAt: Date.now() + 15_000,
+      };
+      return verified;
+    })
+    .finally(() => {
+      if (verifiedUserInFlight?.accessToken === accessToken) {
+        verifiedUserInFlight = null;
+      }
+    });
+
+  verifiedUserInFlight = { accessToken, promise };
+  return promise;
+}
+
+async function getVerifiedAuthUserId(): Promise<string | null> {
+  const user = await getVerifiedAuthUser();
+  return user?.id ?? null;
+}
+
+async function fetchMembers(userId?: string | null): Promise<Member[]> {
+  const uid = userId ?? (await getVerifiedAuthUserId()) ?? 'anon';
+  const now = Date.now();
+  if (membersCache && membersCache.userId === uid && membersCache.expiresAt > now) {
+    return membersCache.data;
+  }
+
   const client = getClient();
   const { data, error } = await client
     .from('members')
     .select('id, name, auth_user_id')
     .order('id', { ascending: true });
   if (!error && data && data.length > 0) {
-    return data as Member[];
+    const result = data as Member[];
+    membersCache = { userId: uid, data: result, expiresAt: Date.now() + 60_000 };
+    return result;
   }
   const fallback = await client.from('members').select('id, name').order('id', { ascending: true });
   if (fallback.error || !fallback.data || fallback.data.length === 0) {
     return [...TEAM_MEMBERS];
   }
-  return fallback.data as Member[];
+  const result = fallback.data as Member[];
+  membersCache = { userId: uid, data: result, expiresAt: Date.now() + 60_000 };
+  return result;
 }
 
-async function fetchProfiles(): Promise<UserProfile[]> {
+async function fetchProfiles(userId?: string | null): Promise<UserProfile[]> {
+  const uid = userId ?? (await getVerifiedAuthUserId()) ?? 'anon';
+  const now = Date.now();
+  if (profilesCache && profilesCache.userId === uid && profilesCache.expiresAt > now) {
+    return profilesCache.data;
+  }
+
   const client = getClient();
   const { data, error } = await client
     .from('profiles')
@@ -243,7 +347,9 @@ async function fetchProfiles(): Promise<UserProfile[]> {
   if (error || !data) {
     return [];
   }
-  return data as UserProfile[];
+  const result = data as UserProfile[];
+  profilesCache = { userId: uid, data: result, expiresAt: Date.now() + 60_000 };
+  return result;
 }
 
 async function fetchMyRole(userId: string): Promise<UserRole> {
@@ -263,6 +369,7 @@ const DEFAULT_PREFS: NotificationPreferences = {
   reminders_enabled: true,
   mentions_enabled: true,
   assignments_enabled: true,
+  notes_enabled: true,
   quiet_hours_start: null,
   quiet_hours_end: null,
 };
@@ -289,14 +396,15 @@ export const supabaseApi = {
       };
     }
 
-    // Verify the active session live with Supabase Auth (never trust unverified getSession cache)
-    const { data: userData, error: userError } = await supabase.auth.getUser();
-    if (userError || !userData.user) {
+    // Verify the active session live with Supabase Auth (deduplicated per access_token)
+    const verifiedUser = await getVerifiedAuthUser();
+    if (!verifiedUser) {
       // Clear any stale/revoked local session token so no ghost user remains
       const { data: stale } = await supabase.auth.getSession();
       if (stale.session) {
         await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
       }
+      clearSessionRuntimeCaches();
       return {
         authenticated: false,
         userId: null,
@@ -311,8 +419,8 @@ export const supabaseApi = {
       };
     }
 
-    const uid = userData.user.id;
-    const email = userData.user.email ?? null;
+    const uid = verifiedUser.id;
+    const email = verifiedUser.email;
     const [role, profileRes, members] = await Promise.all([
       fetchMyRole(uid),
       supabase
@@ -324,7 +432,7 @@ export const supabaseApi = {
           (r) => r.data as { display_name?: string | null; member_id?: number | null } | null,
           () => null
         ),
-      fetchMembers(),
+      fetchMembers(uid),
     ]);
 
     const linkedMember = members.find((m) => m.auth_user_id === uid) ?? null;
@@ -354,6 +462,7 @@ export const supabaseApi = {
   }) {
     const client = getClient();
     purgeLegacyLocalIdentityKey();
+    clearSessionRuntimeCaches();
     await client.auth.signOut({ scope: 'local' }).catch(() => {});
 
     const cleanedEmail = payload.email.trim();
@@ -383,6 +492,7 @@ export const supabaseApi = {
           () => {},
           () => {}
         );
+      invalidateMetadataCache();
     }
 
     return {
@@ -396,6 +506,7 @@ export const supabaseApi = {
   async login(email: string, password: string) {
     const client = getClient();
     purgeLegacyLocalIdentityKey();
+    clearSessionRuntimeCaches();
     // Always clear any prior local session before signing into a new account
     await client.auth.signOut({ scope: 'local' }).catch(() => {});
 
@@ -414,6 +525,7 @@ export const supabaseApi = {
   },
 
   async logout() {
+    clearSessionRuntimeCaches();
     if (isSupabaseEnabled && supabase) {
       await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
     }
@@ -428,10 +540,16 @@ export const supabaseApi = {
   // ---------------------------------------------------------------------------
   // Days & Tasks (with ensure_day_logs RPC + optional remind_at)
   // ---------------------------------------------------------------------------
-  async ensureDayLogs(date: string): Promise<{ date: string; inserted: number }> {
+  async ensureDayLogs(date: string, force = false): Promise<{ date: string; inserted: number }> {
+    const uid = (await getVerifiedAuthUserId()) ?? 'anon';
+    const cacheKey = `${uid}:${date}`;
+    if (!force && ensuredDatesCache.has(cacheKey)) {
+      return { date, inserted: 0 };
+    }
     const client = getClient();
     const { data, error } = await client.rpc('ensure_day_logs', { p_date: date });
     if (error) throw translateSupabaseError(error);
+    ensuredDatesCache.add(cacheKey);
     return { date, inserted: typeof data === 'number' ? data : 0 };
   },
 
@@ -441,15 +559,16 @@ export const supabaseApi = {
     const targetDate = date === 'today' ? today : date;
     const isToday = targetDate === today;
     const isTodayOrFuture = targetDate >= today;
+    const uid = await getVerifiedAuthUserId();
 
-    // Ensure logs & auto-carried Dean assignment exist for today and any future scheduled day
+    // Run ensure_day_logs at most ONCE per date per session (avoids blocking write RPC on every refetch)
     if (isTodayOrFuture) {
       await supabaseApi.ensureDayLogs(targetDate);
     }
 
     const [members, profiles, logsRes, deanAssignRes, prevDeanAssignRes] = await Promise.all([
-      fetchMembers(),
-      fetchProfiles(),
+      fetchMembers(uid),
+      fetchProfiles(uid),
       client
         .from('task_logs')
         .select(
@@ -565,6 +684,18 @@ export const supabaseApi = {
     });
 
     return { ok: true, day, member_id: memberId };
+  },
+
+  async setDeanConsecutiveDays(
+    startDay: string,
+    memberId: number
+  ): Promise<{ ok: boolean; days: [string, string]; member_id: number }> {
+    const nextDay = shiftIsoDate(startDay, 1);
+    await Promise.all([
+      supabaseApi.setDeanDayAssignment(startDay, memberId),
+      supabaseApi.setDeanDayAssignment(nextDay, memberId),
+    ]);
+    return { ok: true, days: [startDay, nextDay], member_id: memberId };
   },
 
   async createTask(payload: {
@@ -770,7 +901,7 @@ export const supabaseApi = {
     const client = getClient();
     const { error } = await client.from('tasks').update({ is_active: true }).eq('id', taskId);
     if (error) throw translateSupabaseError(error);
-    await supabaseApi.ensureDayLogs(cairoToday());
+    await supabaseApi.ensureDayLogs(cairoToday(), true);
     return { ok: true };
   },
 
@@ -879,163 +1010,189 @@ export const supabaseApi = {
   },
 
   // ---------------------------------------------------------------------------
-  // Notes (with optional remind_at)
+  // Team Notes Chat Feed (No assignee, newest at bottom, author/master RLS)
   // ---------------------------------------------------------------------------
   async getNotes(): Promise<{ notes: NoteItem[] }> {
     const client = getClient();
     const res = await client
       .from('notes')
       .select(
-        'id, body, type, note_date, is_done, done_at, created_by, created_at, archived_at, remind_at, reminder_sent_at'
+        'id, body, type, note_date, is_done, done_at, created_by, created_by_user_id, created_at, edited_at, archived_at'
       )
       .is('archived_at', null)
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: true });
 
     if (!res.error) {
       return { notes: (res.data ?? []) as NoteItem[] };
     }
 
+    // Graceful fallback if migration 0009 (edited_at) has not been applied yet
     const fallback = await client
+      .from('notes')
+      .select(
+        'id, body, type, note_date, is_done, done_at, created_by, created_by_user_id, created_at, archived_at'
+      )
+      .is('archived_at', null)
+      .order('created_at', { ascending: true });
+
+    if (!fallback.error) {
+      return { notes: (fallback.data ?? []) as NoteItem[] };
+    }
+
+    const legacy = await client
       .from('notes')
       .select('id, body, type, note_date, is_done, done_at, created_by, created_at, archived_at')
       .is('archived_at', null)
-      .order('created_at', { ascending: false });
-    if (fallback.error) throw translateSupabaseError(fallback.error);
-    return { notes: (fallback.data ?? []) as NoteItem[] };
+      .order('created_at', { ascending: true });
+    if (legacy.error) throw translateSupabaseError(legacy.error);
+    return { notes: (legacy.data ?? []) as NoteItem[] };
   },
 
   async createNote(payload: {
     body: string;
-    type?: NoteType | null;
-    note_date?: string | null;
-    created_by?: number | null;
-    remind_at?: string | null;
+    notifyEveryone?: boolean;
   }): Promise<NoteItem> {
     const client = getClient();
-    const remindAt = payload.remind_at && payload.remind_at.trim() ? payload.remind_at.trim() : null;
+    const trimmed = payload.body.trim();
+    if (!trimmed) {
+      throw new Error('يرجى كتابة نص الملاحظة.');
+    }
 
-    // created_by_user_id is enforced server-side to auth.uid() by DB trigger (migration 0007)
+    // Author identity (created_by_user_id & created_by) is enforced server-side by DB trigger
+    // (migration 0009) — notes have no assignee/owner.
     let res = await client
       .from('notes')
       .insert({
-        body: payload.body.trim(),
-        type: payload.type ?? null,
-        note_date: payload.note_date && payload.note_date.trim() ? payload.note_date.trim() : null,
-        created_by: payload.created_by ?? null,
+        body: trimmed,
         is_done: false,
-        remind_at: remindAt,
-        reminder_sent_at: null,
       })
       .select(
-        'id, body, type, note_date, is_done, done_at, created_by, created_at, archived_at, remind_at, reminder_sent_at'
+        'id, body, type, note_date, is_done, done_at, created_by, created_by_user_id, created_at, edited_at, archived_at'
       )
       .single();
 
-    if (res.error) {
-      res = await client
+    if (
+      res.error &&
+      (res.error.code === '42703' ||
+        (res.error.message || '').toLowerCase().includes('does not exist'))
+    ) {
+      res = (await client
         .from('notes')
         .insert({
-          body: payload.body.trim(),
-          type: payload.type ?? null,
-          note_date: payload.note_date && payload.note_date.trim() ? payload.note_date.trim() : null,
-          created_by: payload.created_by ?? null,
+          body: trimmed,
           is_done: false,
         })
         .select('id, body, type, note_date, is_done, done_at, created_by, created_at, archived_at')
-        .single();
+        .single()) as typeof res;
     }
 
     if (res.error || !res.data) throw translateSupabaseError(res.error);
     const createdNote = res.data as NoteItem;
 
-    // Await server-side targeted mention notification ONLY (authoritative DB read on server)
+    // Trigger server-side note broadcast (when notifyEveryone is ON) and/or @mention notifications
     await triggerServerNotificationEvent({
       entityType: 'note',
       entityId: createdNote.id,
       action: 'created',
+      notifyEveryone: payload.notifyEveryone !== false,
     });
 
     return createdNote;
   },
 
-  async updateNote(
-    noteId: string,
-    payload: {
-      body?: string;
-      type?: NoteType | null;
-      note_date?: string | null;
-      is_done?: boolean;
-      remind_at?: string | null;
-    }
-  ): Promise<NoteItem> {
+  async updateNote(noteId: string, payload: { body: string }): Promise<NoteItem> {
     const client = getClient();
-    const updateBody: Record<string, unknown> = {};
-    if (payload.body !== undefined) updateBody.body = payload.body.trim();
-    if (payload.type !== undefined) updateBody.type = payload.type;
-    if (payload.note_date !== undefined) {
-      updateBody.note_date =
-        payload.note_date && payload.note_date.trim() ? payload.note_date.trim() : null;
-    }
-    if (payload.is_done !== undefined) {
-      updateBody.is_done = payload.is_done;
-      updateBody.done_at = payload.is_done ? new Date().toISOString() : null;
-    }
-    if (payload.remind_at !== undefined) {
-      updateBody.remind_at =
-        payload.remind_at && payload.remind_at.trim() ? payload.remind_at.trim() : null;
-      updateBody.reminder_sent_at = null;
+    const trimmed = payload.body.trim();
+    if (!trimmed) {
+      throw new Error('لا يمكن حفظ ملاحظة فارغة.');
     }
 
+    // Author-only RLS & automatic edited_at timestamp are enforced server-side
     let res = await client
       .from('notes')
-      .update(updateBody)
+      .update({ body: trimmed })
       .eq('id', noteId)
       .select(
-        'id, body, type, note_date, is_done, done_at, created_by, created_at, archived_at, remind_at, reminder_sent_at'
+        'id, body, type, note_date, is_done, done_at, created_by, created_by_user_id, created_at, edited_at, archived_at'
       )
       .single();
 
-    if (res.error && payload.remind_at !== undefined) {
-      delete updateBody.remind_at;
-      delete updateBody.reminder_sent_at;
-      res = await client
+    if (
+      res.error &&
+      (res.error.code === '42703' ||
+        (res.error.message || '').toLowerCase().includes('does not exist'))
+    ) {
+      res = (await client
         .from('notes')
-        .update(updateBody)
+        .update({ body: trimmed })
         .eq('id', noteId)
         .select('id, body, type, note_date, is_done, done_at, created_by, created_at, archived_at')
-        .single();
+        .single()) as typeof res;
     }
 
     if (res.error || !res.data) throw translateSupabaseError(res.error);
-    const updatedNote = res.data as NoteItem;
-
-    if (payload.body !== undefined) {
-      await triggerServerNotificationEvent({
-        entityType: 'note',
-        entityId: updatedNote.id,
-        action: 'updated',
-      });
-    }
-    return updatedNote;
+    return res.data as NoteItem;
   },
 
-  async archiveNote(noteId: string): Promise<{ ok: boolean }> {
+  async deleteNote(noteId: string): Promise<{ ok: boolean }> {
     const client = getClient();
-    const { error } = await client
-      .from('notes')
-      .update({ archived_at: new Date().toISOString() })
-      .eq('id', noteId);
+    // Author-only OR Master delete enforced by PostgreSQL RLS
+    const { error } = await client.from('notes').delete().eq('id', noteId);
     if (error) throw translateSupabaseError(error);
     return { ok: true };
   },
 
-  async restoreNote(noteId: string): Promise<{ ok: boolean }> {
+  async getNoteReadState(): Promise<{ last_read_at: string | null }> {
     const client = getClient();
-    const { error } = await client
-      .from('notes')
-      .update({ archived_at: null })
-      .eq('id', noteId);
-    if (error) throw translateSupabaseError(error);
+    const userId = await getVerifiedAuthUserId();
+    if (!userId) return { last_read_at: null };
+
+    const { data, error } = await client
+      .from('note_read_state')
+      .select('last_read_at')
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (error || !data) {
+      return { last_read_at: null };
+    }
+    return { last_read_at: (data.last_read_at as string | null) ?? null };
+  },
+
+  async markNotesRead(timestampIso?: string): Promise<{ last_read_at: string }> {
+    const ts = timestampIso || new Date().toISOString();
+    const client = getClient();
+    const userId = await getVerifiedAuthUserId();
+    if (!userId) return { last_read_at: ts };
+
+    const { error } = await client.from('note_read_state').upsert(
+      {
+        user_id: userId,
+        last_read_at: ts,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'user_id' }
+    );
+    if (error) {
+      // Graceful no-op if migration 0009 has not been applied yet
+      return { last_read_at: ts };
+    }
+    return { last_read_at: ts };
+  },
+
+  async markNotificationsForNoteRead(noteId: string): Promise<{ ok: boolean }> {
+    const client = getClient();
+    const userId = await getVerifiedAuthUserId();
+    if (!userId || !noteId) return { ok: false };
+
+    await client
+      .from('notifications')
+      .update({ read_at: new Date().toISOString() })
+      .eq('user_id', userId)
+      .eq('entity_type', 'note')
+      .eq('entity_id', noteId)
+      .is('read_at', null);
+
     return { ok: true };
   },
 
@@ -1184,27 +1341,43 @@ export const supabaseApi = {
     const userId = await getVerifiedAuthUserId();
     if (!userId) return { preferences: { ...DEFAULT_PREFS } };
 
-    const { data, error } = await client
+    let res = await client
       .from('notification_preferences')
       .select(
-        'user_id, reminders_enabled, mentions_enabled, assignments_enabled, quiet_hours_start, quiet_hours_end'
+        'user_id, reminders_enabled, mentions_enabled, assignments_enabled, notes_enabled, quiet_hours_start, quiet_hours_end'
       )
       .eq('user_id', userId)
       .maybeSingle();
 
-    if (error || !data) {
+    if (
+      res.error &&
+      (res.error.code === '42703' ||
+        (res.error.message || '').toLowerCase().includes('notes_enabled'))
+    ) {
+      res = (await client
+        .from('notification_preferences')
+        .select(
+          'user_id, reminders_enabled, mentions_enabled, assignments_enabled, quiet_hours_start, quiet_hours_end'
+        )
+        .eq('user_id', userId)
+        .maybeSingle()) as typeof res;
+    }
+
+    if (res.error || !res.data) {
       return { preferences: { ...DEFAULT_PREFS, user_id: userId } };
     }
 
+    const row = res.data as Record<string, unknown>;
     const trimTime = (t: string | null) => (t ? t.slice(0, 5) : null);
     return {
       preferences: {
-        user_id: data.user_id as string,
-        reminders_enabled: Boolean(data.reminders_enabled),
-        mentions_enabled: Boolean(data.mentions_enabled),
-        assignments_enabled: Boolean(data.assignments_enabled),
-        quiet_hours_start: trimTime(data.quiet_hours_start as string | null),
-        quiet_hours_end: trimTime(data.quiet_hours_end as string | null),
+        user_id: row.user_id as string,
+        reminders_enabled: Boolean(row.reminders_enabled),
+        mentions_enabled: Boolean(row.mentions_enabled),
+        assignments_enabled: Boolean(row.assignments_enabled),
+        notes_enabled: row.notes_enabled === undefined ? true : Boolean(row.notes_enabled),
+        quiet_hours_start: trimTime((row.quiet_hours_start as string | null) ?? null),
+        quiet_hours_end: trimTime((row.quiet_hours_end as string | null) ?? null),
       },
     };
   },
@@ -1222,6 +1395,7 @@ export const supabaseApi = {
       reminders_enabled: patch.reminders_enabled ?? current.reminders_enabled,
       mentions_enabled: patch.mentions_enabled ?? current.mentions_enabled,
       assignments_enabled: patch.assignments_enabled ?? current.assignments_enabled,
+      notes_enabled: patch.notes_enabled ?? current.notes_enabled,
       quiet_hours_start:
         patch.quiet_hours_start !== undefined
           ? patch.quiet_hours_start || null
@@ -1232,18 +1406,39 @@ export const supabaseApi = {
           : current.quiet_hours_end,
     };
 
-    const { error } = await client.from('notification_preferences').upsert(
+    let { error } = await client.from('notification_preferences').upsert(
       {
         user_id: userId,
         reminders_enabled: next.reminders_enabled,
         mentions_enabled: next.mentions_enabled,
         assignments_enabled: next.assignments_enabled,
+        notes_enabled: next.notes_enabled,
         quiet_hours_start: next.quiet_hours_start,
         quiet_hours_end: next.quiet_hours_end,
         updated_at: new Date().toISOString(),
       },
       { onConflict: 'user_id' }
     );
+
+    if (
+      error &&
+      (error.code === '42703' || (error.message || '').toLowerCase().includes('notes_enabled'))
+    ) {
+      const retry = await client.from('notification_preferences').upsert(
+        {
+          user_id: userId,
+          reminders_enabled: next.reminders_enabled,
+          mentions_enabled: next.mentions_enabled,
+          assignments_enabled: next.assignments_enabled,
+          quiet_hours_start: next.quiet_hours_start,
+          quiet_hours_end: next.quiet_hours_end,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' }
+      );
+      error = retry.error;
+    }
+
     if (error) throw translateSupabaseError(error);
     return { preferences: next };
   },
@@ -1254,6 +1449,7 @@ export const supabaseApi = {
       p_member_id: memberId,
     });
     if (error) throw translateSupabaseError(error);
+    invalidateMetadataCache();
     return { ok: true };
   },
 
