@@ -56,6 +56,7 @@ export interface ExportDataResponse {
 }
 
 export interface RealtimeEvent {
+  eventId?: string;
   type: 'tasks:changed' | 'logs:changed' | 'notes:changed';
   action?: 'created' | 'updated' | 'deleted' | 'restored' | 'reordered';
   clientId?: string;
@@ -64,8 +65,22 @@ export interface RealtimeEvent {
   note?: NoteItem;
   taskTitle?: string;
   taskStatus?: TaskStatus;
+  ownerId?: number;
+  ownerName?: string;
   mentions?: string[];
   actorName?: string;
+}
+
+export interface PushNotificationPayload {
+  eventId: string;
+  title: string;
+  body: string;
+  tab: 'dean' | 'daily' | 'notes';
+  tag: string;
+  urgent?: boolean;
+  mentions?: string[];
+  ownerId?: number;
+  senderClientId?: string;
 }
 
 export const TEAM_MEMBERS: readonly Member[] = [

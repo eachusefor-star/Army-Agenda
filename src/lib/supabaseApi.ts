@@ -1,5 +1,12 @@
+import { broadcastSupabaseEvent } from '../hooks/useRealtimeSync';
 import { cairoToday } from '../shared/cairoTime';
 import {
+  buildNotificationFromEvent,
+  createNotificationEventId,
+} from '../shared/notificationCopy';
+import {
+  extractMentions,
+  getMemberName,
   TEAM_MEMBERS,
   type DayDataResponse,
   type ExportDataResponse,
@@ -7,12 +14,31 @@ import {
   type Member,
   type NoteItem,
   type NoteType,
+  type RealtimeEvent,
   type TaskListType,
   type TaskLogItem,
   type TaskStatus,
 } from '../shared/types';
 import type { AuthStatusResponse } from './api';
+import { dispatchTeamPush, getDeviceId } from './pushClient';
 import { supabase } from './supabase';
+
+function notifyTeammatesFromSupabase(event: RealtimeEvent): void {
+  const enriched: RealtimeEvent = {
+    ...event,
+    eventId: event.eventId || createNotificationEventId(event.type),
+    clientId: getDeviceId(),
+  };
+
+  // 1. Instant delivery to teammates who have the app open
+  broadcastSupabaseEvent(enriched);
+
+  // 2. Background OS Web Push to teammates whose app/phone is closed
+  const pushCopy = buildNotificationFromEvent(enriched);
+  if (pushCopy) {
+    void dispatchTeamPush(pushCopy);
+  }
+}
 
 // Track recently mutated record IDs in this tab so Realtime notifications don't self-alert
 const recentLocalIds = new Map<string, number>();
@@ -249,7 +275,7 @@ export const supabaseApi = {
 
     if (logErr) throw translateSupabaseError(logErr);
 
-    return {
+    const createdItem: TaskLogItem = {
       task_id: taskRow.id as string,
       log_date: today,
       list: payload.list,
@@ -261,6 +287,20 @@ export const supabaseApi = {
       position: nextPos,
       is_active: true,
     };
+
+    notifyTeammatesFromSupabase({
+      eventId: `task-new-${createdItem.task_id}`,
+      type: 'tasks:changed',
+      action: 'created',
+      list: payload.list,
+      date: today,
+      taskTitle: trimmed,
+      ownerId: payload.owner_id,
+      ownerName: getMemberName(payload.owner_id),
+      mentions: extractMentions(trimmed),
+    });
+
+    return createdItem;
   },
 
   async updateTask(
@@ -274,8 +314,27 @@ export const supabaseApi = {
     if (payload.owner_id !== undefined) updateBody.owner_id = payload.owner_id;
 
     // The Postgres trigger trg_sync_today_task_log_snapshot keeps today's log snapshot in sync automatically
-    const { error } = await client.from('tasks').update(updateBody).eq('id', taskId);
+    const { data: updatedRow, error } = await client
+      .from('tasks')
+      .update(updateBody)
+      .eq('id', taskId)
+      .select('id, list, title, owner_id')
+      .single();
     if (error) throw translateSupabaseError(error);
+
+    if (updatedRow) {
+      notifyTeammatesFromSupabase({
+        eventId: `task-upd-${taskId}-${Date.now()}`,
+        type: 'tasks:changed',
+        action: 'updated',
+        list: updatedRow.list as TaskListType,
+        date: cairoToday(),
+        taskTitle: updatedRow.title as string,
+        ownerId: updatedRow.owner_id as number,
+        ownerName: getMemberName(updatedRow.owner_id as number),
+        mentions: extractMentions(updatedRow.title as string),
+      });
+    }
     return { ok: true };
   },
 
@@ -363,12 +422,29 @@ export const supabaseApi = {
 
     if (updErr) throw translateSupabaseError(updErr);
 
-    return {
+    const updatedItem: TaskLogItem = {
       ...current,
       status: nextStatus,
       done_by: nextDoneBy,
       done_at: nextDoneAt,
     };
+
+    if (nextStatus === 'done' || nextStatus === 'doing') {
+      notifyTeammatesFromSupabase({
+        eventId: `log-${taskId}-${nextStatus}-${Date.now()}`,
+        type: 'logs:changed',
+        action: 'updated',
+        list: updatedItem.list,
+        date: payload.log_date,
+        taskTitle: updatedItem.title_snapshot,
+        taskStatus: nextStatus,
+        ownerId: updatedItem.owner_id,
+        ownerName: getMemberName(updatedItem.owner_id),
+        actorName: nextDoneBy ? getMemberName(nextDoneBy) : undefined,
+      });
+    }
+
+    return updatedItem;
   },
 
   // ---------------------------------------------------------------------------
@@ -407,7 +483,17 @@ export const supabaseApi = {
 
     if (error || !data) throw translateSupabaseError(error);
     markLocalMutation(data.id as string);
-    return data as NoteItem;
+    const createdNote = data as NoteItem;
+
+    notifyTeammatesFromSupabase({
+      eventId: `note-new-${createdNote.id}`,
+      type: 'notes:changed',
+      action: 'created',
+      note: createdNote,
+      mentions: extractMentions(createdNote.body),
+    });
+
+    return createdNote;
   },
 
   async updateNote(
@@ -442,7 +528,18 @@ export const supabaseApi = {
       .single();
 
     if (error || !data) throw translateSupabaseError(error);
-    return data as NoteItem;
+    const updatedNote = data as NoteItem;
+    const mentions = payload.body !== undefined ? extractMentions(updatedNote.body) : [];
+    if (mentions.length > 0) {
+      notifyTeammatesFromSupabase({
+        eventId: `note-upd-${updatedNote.id}-${Date.now()}`,
+        type: 'notes:changed',
+        action: 'updated',
+        note: updatedNote,
+        mentions,
+      });
+    }
+    return updatedNote;
   },
 
   async archiveNote(noteId: string): Promise<{ ok: boolean }> {

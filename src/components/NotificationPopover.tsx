@@ -1,16 +1,32 @@
-import { Bell, BellOff, BellRing, Check, Clock, Volume2 } from 'lucide-react';
-import { TEAM_MEMBERS } from '../shared/types';
+import {
+  AlertTriangle,
+  Bell,
+  BellOff,
+  BellRing,
+  Check,
+  CheckCircle2,
+  Clock,
+  Send,
+  Smartphone,
+  Volume2,
+} from 'lucide-react';
 import type { NotificationPrefs } from '../hooks/useNotifications';
+import type { PushRegistrationStatus } from '../lib/pushClient';
+import { TEAM_MEMBERS } from '../shared/types';
 import { BottomSheet } from './BottomSheet';
 
 interface NotificationSheetProps {
   open: boolean;
   onClose: () => void;
   permission: NotificationPermission | 'unsupported';
+  pushStatus: PushRegistrationStatus;
+  pushError: string | null;
   prefs: NotificationPrefs;
   onUpdatePrefs: (patch: Partial<NotificationPrefs>) => void;
   onRequestPermission: () => Promise<NotificationPermission | 'unsupported'>;
+  onRetryPushSync: () => Promise<unknown>;
   onTestNotification: () => void;
+  onTestTeamPush: () => void;
   onCheckEveningNow: () => void;
 }
 
@@ -18,69 +34,133 @@ export function NotificationSheet({
   open,
   onClose,
   permission,
+  pushStatus,
+  pushError,
   prefs,
   onUpdatePrefs,
   onRequestPermission,
+  onRetryPushSync,
   onTestNotification,
+  onTestTeamPush,
   onCheckEveningNow,
 }: NotificationSheetProps) {
   return (
     <BottomSheet
       open={open}
       onClose={onClose}
-      title="التنبيهات والإشعارات"
-      subtitle="إشعارات خارجية في قائمة إشعارات الجهاز مع صوت واهتزاز للملاحظات والإشارات والمهام."
+      title="التنبيهات وإشعارات الخلفية"
+      subtitle="إشعارات فورية لكل الفريق بصوت واهتزاز — توصل حتى لو التطبيق مقفول."
     >
-      <div className="space-y-5">
+      <div className="space-y-4">
         {/* Browser / OS Notifications Permission Card */}
-        <div className="rounded-2xl bg-[#FAF8F4] dark:bg-[#121B1D] border border-[#E6E0D4] dark:border-[#243235] p-4">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-[#0F6B63]/10 dark:bg-[#3CC1B1]/15 text-[#0F6B63] dark:text-[#3CC1B1] flex items-center justify-center shrink-0">
-                {permission === 'granted' ? (
-                  <BellRing className="w-5 h-5" />
-                ) : permission === 'denied' ? (
-                  <BellOff className="w-5 h-5 text-[#C2410C]" />
-                ) : (
-                  <Bell className="w-5 h-5" />
-                )}
-              </div>
-              <div>
-                <p className="font-display text-sm font-bold text-[#1B2A2F] dark:text-[#E8EFEF]">
-                  إشعارات قائمة النظام (خارج التطبيق)
-                </p>
-                <p className="text-xs text-[#6B7776] dark:text-[#96A8A7] mt-0.5 leading-relaxed">
-                  {permission === 'granted' &&
-                    'مفعّلة — هتظهر الإشعارات في قائمة إشعارات الموبايل والكمبيوتر مع صوت واهتزاز.'}
-                  {permission === 'default' &&
-                    'اضغط تفعيل عشان الإشعارات تظهر بره في قائمة إشعارات جهازك مع صوت زي باقي التطبيقات.'}
-                  {permission === 'denied' &&
-                    'محظورة من المتصفح حالياً. يمكنك السماح بها من أيقونة القفل بجانب العنوان.'}
-                  {permission === 'unsupported' &&
-                    'متصفحك لا يدعم إشعارات النظام — ستصلك التنبيهات بالصوت داخل التطبيق.'}
-                </p>
-              </div>
+        <div className="rounded-2xl bg-[#FAF8F4] dark:bg-[#121B1D] border border-[#E6E0D4] dark:border-[#243235] p-4 space-y-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#0F6B63]/10 dark:bg-[#3CC1B1]/15 text-[#0F6B63] dark:text-[#3CC1B1] flex items-center justify-center shrink-0">
+              {permission === 'granted' ? (
+                <BellRing className="w-5 h-5" />
+              ) : permission === 'denied' ? (
+                <BellOff className="w-5 h-5 text-[#C2410C]" />
+              ) : (
+                <Bell className="w-5 h-5" />
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="font-display text-sm font-bold text-[#1B2A2F] dark:text-[#E8EFEF]">
+                إشعارات النظام والخلفية (Web Push)
+              </p>
+              <p className="text-xs text-[#6B7776] dark:text-[#96A8A7] mt-0.5 leading-relaxed">
+                {permission === 'granted' &&
+                  'إذن الإشعارات مفعّل على هذا الجهاز — لازم كل عضو من الأربعة يفعّله مرة واحدة على موبايله.'}
+                {permission === 'default' &&
+                  'اضغط تفعيل عشان الإشعارات توصلك في قائمة إشعارات الموبايل حتى لو التطبيق مقفول تماماً.'}
+                {permission === 'denied' &&
+                  'محظورة من المتصفح حالياً. افتح إعدادات الموقع من أيقونة القفل واسمح بالإشعارات.'}
+                {permission === 'unsupported' &&
+                  'متصفحك لا يدعم إشعارات الخلفية — ستصلك التنبيهات بالصوت داخل التطبيق.'}
+              </p>
             </div>
           </div>
+
+          {/* Background Push Registration Status */}
+          {permission === 'granted' && (
+            <div
+              className={`rounded-xl px-3 py-2.5 text-xs flex items-start gap-2 leading-relaxed ${
+                pushStatus === 'subscribed'
+                  ? 'bg-[#1E8E5A]/10 text-[#156540] dark:bg-[#22C55E]/15 dark:text-[#7CE7AE]'
+                  : 'bg-[#B7791F]/10 text-[#8A5A11] dark:bg-[#D69E2E]/15 dark:text-[#F4CB7C]'
+              }`}
+            >
+              {pushStatus === 'subscribed' ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    هذا الجهاز مسجّل في <strong>إشعارات الخلفية</strong> — هيوصلك الإشعار حتى لو
+                    قفلت المتصفح أو الموبايل مقفول.
+                  </span>
+                </>
+              ) : pushStatus === 'ios_requires_install' ? (
+                <>
+                  <Smartphone className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    على <strong>iPhone</strong>: أضف التطبيق أولاً للشاشة الرئيسية (Share ← Add to
+                    Home Screen) وافتحه من الأيقونة لتفعيل إشعارات الخلفية.
+                  </span>
+                </>
+              ) : pushStatus === 'not_configured' ? (
+                <>
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    إشعارات الخلفية تحتاج إضافة <code>VAPID_PUBLIC_KEY</code> و
+                    <code>VAPID_PRIVATE_KEY</code> في متغيرات Vercel (الإشعارات شغالة حالياً أثناء
+                    فتح التطبيق).
+                  </span>
+                </>
+              ) : pushStatus === 'missing_table' ? (
+                <>
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    {pushError ||
+                      'شغّل ملف 0002_push_subscriptions.sql في Supabase SQL Editor لتفعيل إشعارات الخلفية.'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div className="flex-1 space-y-1.5">
+                    <div>
+                      {pushError || 'جاري ربط الجهاز بإشعارات الخلفية...'}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void onRetryPushSync()}
+                      className="underline font-semibold cursor-pointer"
+                    >
+                      إعادة محاولة الربط
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
 
           {permission === 'default' && (
             <button
               type="button"
               onClick={() => void onRequestPermission()}
-              className="mt-3 w-full min-h-[44px] px-4 py-2 rounded-xl bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818] text-sm font-semibold transition-colors cursor-pointer"
+              className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818] text-sm font-semibold transition-colors cursor-pointer"
             >
-              تفعيل إشعارات الجهاز والصوت
+              تفعيل إشعارات الجهاز والخلفية
             </button>
           )}
         </div>
 
-        {/* Viewer Identity (for personalized @mention alerts) */}
+        {/* Viewer Identity (for personalized @mention alerts & device tagging) */}
         <div>
           <label
             htmlFor="notif-member-select"
             className="block text-xs font-semibold text-[#1B2A2F] dark:text-[#DCE6E6] mb-1.5"
           >
-            أنا مين؟ (لتخصيص تنبيهات الإشارة @الاسم)
+            أنا مين؟ (لتخصيص تنبيهات الإشارة @الاسم وربط جهازك)
           </label>
           <select
             id="notif-member-select"
@@ -92,7 +172,7 @@ export function NotificationSheet({
             }
             className="w-full min-h-[44px] rounded-xl border border-[#E6E0D4] dark:border-[#273538] bg-[#FAF8F4] dark:bg-[#121B1D] px-3.5 text-sm font-medium text-[#1B2A2F] dark:text-[#E8EFEF] focus:outline-none focus:ring-2 focus:ring-[#0F6B63]/40 dark:focus:ring-[#3CC1B1]/40"
           >
-            <option value="">كل الفريق (استقبال كل الإشارات)</option>
+            <option value="">كل الفريق (استقبال كل الإشعارات والإشارات)</option>
             {TEAM_MEMBERS.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.name} — تنبيهي عند @{m.name}
@@ -129,7 +209,7 @@ export function NotificationSheet({
           />
           <ToggleRow
             label="تنبيه المهام الجديدة والمنجزة"
-            description="إشعار لما حد من الفريق يضيف مهمة جديدة أو يخلص مهمة."
+            description="إشعار يوضح اسم المهمة والمسؤول المسندة إليه عند الإضافة أو التحديث أو الإنجاز."
             checked={prefs.tasksAlert}
             onChange={(checked) => onUpdatePrefs({ tasksAlert: checked })}
           />
@@ -142,25 +222,35 @@ export function NotificationSheet({
         </div>
 
         {/* Quick Verification Actions */}
-        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+          <button
+            type="button"
+            onClick={onTestTeamPush}
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Send className="w-4 h-4" />
+            <span>اختبار إشعار لكل الأجهزة</span>
+          </button>
+
           <button
             type="button"
             onClick={onTestNotification}
-            className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-[#0F6B63]/10 hover:bg-[#0F6B63]/16 dark:bg-[#3CC1B1]/15 dark:hover:bg-[#3CC1B1]/22 border border-[#0F6B63]/25 dark:border-[#3CC1B1]/30 text-sm font-semibold text-[#0F6B63] dark:text-[#6EE0D2] inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0F6B63]/10 hover:bg-[#0F6B63]/16 dark:bg-[#3CC1B1]/15 dark:hover:bg-[#3CC1B1]/22 border border-[#0F6B63]/25 dark:border-[#3CC1B1]/30 text-sm font-semibold text-[#0F6B63] dark:text-[#6EE0D2] inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
           >
             <Volume2 className="w-4 h-4" />
-            <span>اختبار الإشعار والصوت</span>
+            <span>اختبار محلي بالصوت</span>
           </button>
+
           <button
             type="button"
             onClick={() => {
               onCheckEveningNow();
               onClose();
             }}
-            className="flex-1 min-h-[44px] px-4 py-2 rounded-xl border border-[#E6E0D4] dark:border-[#28373A] hover:bg-[#F7F4EE] dark:hover:bg-[#1F2C2F] text-sm font-semibold text-[#1B2A2F] dark:text-[#E8EFEF] inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+            className="sm:col-span-2 min-h-[44px] px-4 py-2 rounded-xl border border-[#E6E0D4] dark:border-[#28373A] hover:bg-[#F7F4EE] dark:hover:bg-[#1F2C2F] text-sm font-semibold text-[#1B2A2F] dark:text-[#E8EFEF] inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
           >
             <Clock className="w-4 h-4 text-[#B7791F] dark:text-[#ECC06D]" />
-            <span>فحص المهام المفتوحة</span>
+            <span>فحص المهام المفتوحة الآن</span>
           </button>
         </div>
       </div>

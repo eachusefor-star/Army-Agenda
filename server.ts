@@ -2,9 +2,13 @@ import cookieParser from 'cookie-parser';
 import dotenv from 'dotenv';
 import express from 'express';
 import http from 'http';
+import { createRequire } from 'module';
 import path from 'path';
 import { WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
+
+const require = createRequire(import.meta.url);
+const webpush = require('web-push') as typeof import('web-push');
 import {
   claimTeamCredentials,
   clearSessionCookie,
@@ -23,8 +27,11 @@ import {
   archiveNote,
   createNote,
   createTask,
+  deletePushSubscriptionByEndpoint,
+  deletePushSubscriptionById,
   ensureDayLogs,
   getActiveNotes,
+  getAllPushSubscriptions,
   getAvailableHistoryDates,
   getDayLogs,
   getExportData,
@@ -37,11 +44,119 @@ import {
   updateNote,
   updateTask,
   updateTaskLog,
+  upsertPushSubscription,
 } from './server/db.ts';
 import { cairoToday, isValidIsoDate } from './src/shared/cairoTime.ts';
-import { extractMentions, type RealtimeEvent } from './src/shared/types.ts';
+import {
+  buildNotificationFromEvent,
+  createNotificationEventId,
+} from './src/shared/notificationCopy.ts';
+import { extractMentions, getMemberName, type RealtimeEvent } from './src/shared/types.ts';
 
 dotenv.config();
+
+// Web Push VAPID config (reads from env; ephemeral in-memory fallback in local dev)
+const localVapidKeys = (() => {
+  const envPublic = (process.env.VAPID_PUBLIC_KEY || '').trim();
+  const envPrivate = (process.env.VAPID_PRIVATE_KEY || '').trim();
+  const subject = (process.env.VAPID_SUBJECT || 'mailto:team@agenda.app').trim();
+  if (envPublic && envPrivate) {
+    return { publicKey: envPublic, privateKey: envPrivate, subject };
+  }
+  const generated = webpush.generateVAPIDKeys();
+  return { publicKey: generated.publicKey, privateKey: generated.privateKey, subject };
+})();
+
+webpush.setVapidDetails(
+  localVapidKeys.subject,
+  localVapidKeys.publicKey,
+  localVapidKeys.privateKey
+);
+
+function isValidPushEndpoint(endpoint: string): boolean {
+  if (!endpoint || endpoint.length > 2048) return false;
+  try {
+    const parsed = new URL(endpoint);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '0.0.0.0' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      /^\d+\.\d+\.\d+\.\d+$/.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function sendLocalWebPush(payload: {
+  eventId: string;
+  title: string;
+  body: string;
+  tab: 'dean' | 'daily' | 'notes';
+  tag: string;
+  urgent?: boolean;
+  senderClientId?: string;
+  includeSelf?: boolean;
+}): Promise<{ sent: number; totalDevices: number }> {
+  const allSubs = getAllPushSubscriptions();
+  const targets = allSubs.filter((sub) => {
+    if (payload.includeSelf) return true;
+    if (payload.senderClientId && sub.client_id && sub.client_id === payload.senderClientId) {
+      return false;
+    }
+    return true;
+  });
+
+  if (targets.length === 0) return { sent: 0, totalDevices: allSubs.length };
+
+  const bodyStr = JSON.stringify({
+    eventId: payload.eventId,
+    title: payload.title,
+    body: payload.body,
+    tab: payload.tab,
+    tag: payload.tag,
+    urgent: Boolean(payload.urgent),
+  });
+
+  let sent = 0;
+  await Promise.all(
+    targets.map(async (sub) => {
+      try {
+        await webpush.sendNotification(
+          {
+            endpoint: sub.endpoint,
+            keys: { p256dh: sub.p256dh, auth: sub.auth },
+          },
+          bodyStr,
+          { TTL: 60 * 60 * 12, urgency: payload.urgent ? 'high' : 'normal' }
+        );
+        sent += 1;
+      } catch (err) {
+        const statusCode =
+          typeof err === 'object' && err !== null && 'statusCode' in err
+            ? Number((err as { statusCode?: number }).statusCode)
+            : 0;
+        if (statusCode === 404 || statusCode === 410) {
+          deletePushSubscriptionById(sub.id);
+        }
+      }
+    })
+  );
+  return { sent, totalDevices: allSubs.length };
+}
 
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
@@ -54,11 +169,23 @@ const wss = new WebSocketServer({ noServer: true });
 const clients = new Set<WebSocket>();
 
 function broadcastEvent(event: RealtimeEvent): void {
-  const payload = JSON.stringify(event);
+  const enriched: RealtimeEvent = {
+    ...event,
+    eventId: event.eventId || createNotificationEventId(event.type),
+  };
+  const payload = JSON.stringify(enriched);
   for (const client of clients) {
     if (client.readyState === WebSocket.OPEN) {
       client.send(payload);
     }
+  }
+
+  const pushCopy = buildNotificationFromEvent(enriched);
+  if (pushCopy) {
+    void sendLocalWebPush({
+      ...pushCopy,
+      senderClientId: enriched.clientId,
+    });
   }
 }
 
@@ -282,6 +409,88 @@ app.post('/api/auth/logout', (_req, res) => {
 });
 
 // -----------------------------------------------------------------------------
+// Web Push Notification Routes (Background OS Notifications)
+// -----------------------------------------------------------------------------
+
+const pushSubscribeSchema = z.object({
+  endpoint: z.string().min(10).max(2048),
+  keys: z.object({
+    p256dh: z.string().min(10).max(512),
+    auth: z.string().min(8).max(512),
+  }),
+  memberId: z.number().int().min(1).max(4).nullable().optional(),
+  clientId: z.string().max(80).nullable().optional(),
+});
+
+const pushSendSchema = z.object({
+  eventId: z.string().max(100).optional(),
+  title: z.string().trim().min(1).max(140),
+  body: z.string().trim().max(260).optional().default(''),
+  tab: z.enum(['dean', 'daily', 'notes']).optional().default('dean'),
+  tag: z.string().max(100).optional(),
+  urgent: z.boolean().optional(),
+  senderClientId: z.string().max(80).optional(),
+  includeSelf: z.boolean().optional(),
+});
+
+app.get('/api/push/vapid-public-key', (_req, res) => {
+  res.json({
+    configured: true,
+    publicKey: localVapidKeys.publicKey,
+  });
+});
+
+app.post('/api/push/subscribe', requireAuth, (req: AuthedRequest, res) => {
+  const parsed = pushSubscribeSchema.safeParse(req.body);
+  if (!parsed.success || !isValidPushEndpoint(parsed.data.endpoint)) {
+    res.status(400).json({ ok: false, error: 'بيانات اشتراك الإشعارات غير صالحة.' });
+    return;
+  }
+
+  upsertPushSubscription({
+    endpoint: parsed.data.endpoint,
+    p256dh: parsed.data.keys.p256dh,
+    auth: parsed.data.keys.auth,
+    memberId: parsed.data.memberId ?? null,
+    clientId: parsed.data.clientId ?? null,
+    userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 240) : null,
+  });
+
+  res.json({ ok: true });
+});
+
+app.delete('/api/push/subscribe', requireAuth, (req: AuthedRequest, res) => {
+  const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+  if (!isValidPushEndpoint(endpoint)) {
+    res.status(400).json({ ok: false, error: 'رابط الإشعارات غير صالح.' });
+    return;
+  }
+  deletePushSubscriptionByEndpoint(endpoint);
+  res.json({ ok: true });
+});
+
+app.post('/api/push/send', requireAuth, async (req: AuthedRequest, res) => {
+  const parsed = pushSendSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ ok: false, error: 'بيانات الإشعار غير صالحة.' });
+    return;
+  }
+
+  const result = await sendLocalWebPush({
+    eventId: parsed.data.eventId || createNotificationEventId('push'),
+    title: parsed.data.title,
+    body: parsed.data.body,
+    tab: parsed.data.tab,
+    tag: parsed.data.tag || `agenda-${Date.now()}`,
+    urgent: parsed.data.urgent,
+    senderClientId: parsed.data.senderClientId,
+    includeSelf: parsed.data.includeSelf,
+  });
+
+  res.json({ ok: true, ...result });
+});
+
+// -----------------------------------------------------------------------------
 // Protected Data Routes
 // -----------------------------------------------------------------------------
 
@@ -331,6 +540,8 @@ app.post('/api/tasks', requireAuth, (req: AuthedRequest, res) => {
     list: created.list,
     date: created.log_date,
     taskTitle: created.title_snapshot,
+    ownerId: created.owner_id,
+    ownerName: getMemberName(created.owner_id),
     mentions,
     clientId: parsed.data.clientId,
   });
@@ -376,6 +587,8 @@ app.patch('/api/tasks/:id', requireAuth, (req: AuthedRequest, res) => {
     list: result.list,
     date: cairoToday(),
     taskTitle: result.title,
+    ownerId: result.ownerId,
+    ownerName: result.ownerId ? getMemberName(result.ownerId) : undefined,
     mentions,
     clientId: parsed.data.clientId,
   });
@@ -448,7 +661,9 @@ app.patch('/api/logs/:taskId', requireAuth, (req: AuthedRequest, res) => {
     date: targetDate,
     taskTitle: updated.title_snapshot,
     taskStatus: updated.status,
-    actorName: updated.done_by ? getMembers().find((m) => m.id === updated.done_by)?.name : undefined,
+    ownerId: updated.owner_id,
+    ownerName: getMemberName(updated.owner_id),
+    actorName: updated.done_by ? getMemberName(updated.done_by) : undefined,
     clientId: parsed.data.clientId,
   });
 

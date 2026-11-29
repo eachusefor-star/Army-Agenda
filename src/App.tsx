@@ -77,10 +77,19 @@ export default function App() {
   );
 }
 
+function getInitialTabFromUrl(): ActiveTab {
+  if (typeof window === 'undefined') return 'dean';
+  const param = new URLSearchParams(window.location.search).get('tab');
+  if (param === 'dean' || param === 'daily' || param === 'notes' || param === 'history') {
+    return param;
+  }
+  return 'dean';
+}
+
 function AgendaApp() {
   const qc = useQueryClient();
   const { theme, toggleTheme } = useTheme();
-  const [activeTab, setActiveTab] = useState<ActiveTab>('dean');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(getInitialTabFromUrl);
 
   // Sheets state
   const [taskSheetOpen, setTaskSheetOpen] = useState(false);
@@ -148,6 +157,7 @@ function AgendaApp() {
   }, []);
 
   const notifications = useNotifications({
+    isAuthenticated,
     todayDate,
     deanTasks,
     dailyTasks,
@@ -962,10 +972,14 @@ function AgendaApp() {
         open={notifSheetOpen}
         onClose={() => setNotifSheetOpen(false)}
         permission={notifications.permission}
+        pushStatus={notifications.pushStatus}
+        pushError={notifications.pushError}
         prefs={notifications.prefs}
         onUpdatePrefs={notifications.updatePrefs}
         onRequestPermission={notifications.requestPermission}
+        onRetryPushSync={notifications.syncPushSubscription}
         onTestNotification={notifications.triggerTestNotification}
+        onTestTeamPush={notifications.triggerTeamPushTest}
         onCheckEveningNow={() => notifications.checkEveningPending(true)}
       />
     </div>

@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'agenda-shell-v1';
+const CACHE_VERSION = 'agenda-shell-v2';
 const APP_SHELL_URLS = [
   '/',
   '/index.html',
@@ -108,13 +108,90 @@ self.addEventListener('fetch', (event) => {
   }
 });
 
-// Notification click handler: focus app window and jump to relevant tab
+// =============================================================================
+// Web Push Handler — delivers native OS notifications even when app is CLOSED
+// =============================================================================
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'أجندة اليوم',
+    body: 'فيه تحديث جديد في أجندة الفريق.',
+    tab: 'dean',
+    tag: `agenda-push-${Date.now()}`,
+    urgent: false,
+    eventId: '',
+  };
+
+  try {
+    if (event.data) {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === 'object') {
+        payload = {
+          title: typeof parsed.title === 'string' && parsed.title ? parsed.title : payload.title,
+          body: typeof parsed.body === 'string' ? parsed.body : payload.body,
+          tab: parsed.tab === 'daily' || parsed.tab === 'notes' ? parsed.tab : 'dean',
+          tag: typeof parsed.tag === 'string' && parsed.tag ? parsed.tag : payload.tag,
+          urgent: Boolean(parsed.urgent),
+          eventId: typeof parsed.eventId === 'string' ? parsed.eventId : '',
+        };
+      }
+    }
+  } catch {
+    try {
+      const text = event.data ? event.data.text() : '';
+      if (text) payload.body = text;
+    } catch {
+      // keep defaults
+    }
+  }
+
+  event.waitUntil(
+    (async () => {
+      // Show native OS notification (works when browser/app is closed or screen is locked)
+      await self.registration.showNotification(payload.title, {
+        body: payload.body,
+        icon: '/icons/icon-192.png',
+        badge: '/icons/icon-192.png',
+        tag: payload.tag,
+        dir: 'rtl',
+        lang: 'ar',
+        silent: false,
+        renotify: true,
+        requireInteraction: payload.urgent,
+        vibrate: payload.urgent ? [250, 100, 250, 100, 250] : [180, 90, 180],
+        data: {
+          tab: payload.tab,
+          eventId: payload.eventId,
+          url: `/?tab=${encodeURIComponent(payload.tab)}`,
+        },
+      });
+
+      // Inform any open tabs so they refresh data & avoid duplicate OS notifications
+      const openClients = await self.clients.matchAll({
+        type: 'window',
+        includeUncontrolled: true,
+      });
+      for (const client of openClients) {
+        client.postMessage({
+          type: 'PUSH_RECEIVED',
+          eventId: payload.eventId,
+          tag: payload.tag,
+          tab: payload.tab,
+          title: payload.title,
+          body: payload.body,
+          urgent: payload.urgent,
+        });
+      }
+    })()
+  );
+});
+
+// Notification click handler: focus app window or open it directly on the target tab
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const data = event.notification.data || {};
   const targetTab =
-    event.notification.data && event.notification.data.tab
-      ? event.notification.data.tab
-      : 'dean';
+    data.tab === 'daily' || data.tab === 'notes' ? data.tab : 'dean';
+  const targetUrl = `/?tab=${encodeURIComponent(targetTab)}`;
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
@@ -126,7 +203,7 @@ self.addEventListener('notificationclick', (event) => {
         }
       }
       if (self.clients.openWindow) {
-        return self.clients.openWindow('/');
+        return self.clients.openWindow(targetUrl);
       }
     })
   );

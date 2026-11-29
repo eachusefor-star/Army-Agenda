@@ -73,9 +73,22 @@ db.exec(`
     created_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id TEXT PRIMARY KEY,
+    endpoint TEXT NOT NULL UNIQUE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    member_id INTEGER NULL REFERENCES members(id),
+    client_id TEXT NULL,
+    user_agent TEXT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_task_logs_log_date ON task_logs(log_date);
   CREATE INDEX IF NOT EXISTS idx_notes_archived_type ON notes(archived_at, type);
   CREATE INDEX IF NOT EXISTS idx_tasks_list_active_pos ON tasks(list, is_active, position);
+  CREATE INDEX IF NOT EXISTS idx_push_subscriptions_member ON push_subscriptions(member_id);
 `);
 
 // Seed fixed 4 team members
@@ -401,7 +414,7 @@ export function createTask(input: {
 export function updateTask(
   taskId: string,
   input: { title?: string; owner_id?: number }
-): { updated: boolean; list?: TaskListType; title?: string } {
+): { updated: boolean; list?: TaskListType; title?: string; ownerId?: number } {
   const existing = db
     .prepare(`SELECT id, list, title, owner_id FROM tasks WHERE id = ?`)
     .get(taskId) as { id: string; list: TaskListType; title: string; owner_id: number } | undefined;
@@ -427,7 +440,7 @@ export function updateTask(
   });
 
   tx();
-  return { updated: true, list: existing.list, title: newTitle };
+  return { updated: true, list: existing.list, title: newTitle, ownerId: newOwner };
 }
 
 export function softDeleteTask(taskId: string): { deleted: boolean; list?: TaskListType } {
@@ -710,6 +723,52 @@ export function getExportData(from: string, to: string): {
   ).map(mapNoteRow);
 
   return { logs, notes };
+}
+
+export interface StoredPushSubscription {
+  id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  member_id: number | null;
+  client_id: string | null;
+}
+
+export function upsertPushSubscription(input: {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  memberId: number | null;
+  clientId: string | null;
+  userAgent: string | null;
+}): void {
+  const nowIso = new Date().toISOString();
+  const id = crypto.randomUUID();
+  db.prepare(`
+    INSERT INTO push_subscriptions (id, endpoint, p256dh, auth, member_id, client_id, user_agent, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(endpoint) DO UPDATE SET
+      p256dh = excluded.p256dh,
+      auth = excluded.auth,
+      member_id = excluded.member_id,
+      client_id = excluded.client_id,
+      user_agent = excluded.user_agent,
+      updated_at = excluded.updated_at
+  `).run(id, input.endpoint, input.p256dh, input.auth, input.memberId, input.clientId, input.userAgent, nowIso, nowIso);
+}
+
+export function deletePushSubscriptionByEndpoint(endpoint: string): void {
+  db.prepare(`DELETE FROM push_subscriptions WHERE endpoint = ?`).run(endpoint);
+}
+
+export function deletePushSubscriptionById(id: string): void {
+  db.prepare(`DELETE FROM push_subscriptions WHERE id = ?`).run(id);
+}
+
+export function getAllPushSubscriptions(): StoredPushSubscription[] {
+  return db
+    .prepare(`SELECT id, endpoint, p256dh, auth, member_id, client_id FROM push_subscriptions`)
+    .all() as StoredPushSubscription[];
 }
 
 export function pingDatabase(): boolean {
