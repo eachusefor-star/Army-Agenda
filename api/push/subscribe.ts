@@ -111,13 +111,18 @@ export default async function handler(
       ? req.headers['user-agent'].slice(0, 240)
       : null;
 
+  // Use service_role on the server (after verifying auth.userId via Supabase Auth) so
+  // re-subscribing a device after switching accounts cleanly re-binds the endpoint to auth.userId.
+  const writeApiKey = cfg.serviceRoleKey || cfg.anonKey;
+  const writeBearer = cfg.serviceRoleKey || auth.token;
+
   const upsertRes = await fetch(
     `${cfg.origin}/rest/v1/push_subscriptions?on_conflict=endpoint`,
     {
       method: 'POST',
       headers: {
-        apikey: cfg.anonKey,
-        Authorization: `Bearer ${auth.token}`,
+        apikey: writeApiKey,
+        Authorization: `Bearer ${writeBearer}`,
         'Content-Type': 'application/json',
         Prefer: 'resolution=merge-duplicates,return=minimal',
       },
@@ -134,14 +139,22 @@ export default async function handler(
 
   if (!upsertRes.ok) {
     const errText = await upsertRes.text().catch(() => '');
+    console.error('[push/subscribe] upsert failed:', upsertRes.status, errText);
+
     const missingSchema =
-      errText.includes('push_subscriptions') || errText.includes('user_id');
+      errText.includes('PGRST205') ||
+      errText.includes('PGRST204') ||
+      errText.includes('42P01') ||
+      errText.includes('42703') ||
+      errText.includes('Could not find the table') ||
+      errText.includes('does not exist');
+
     sendJson(res, missingSchema ? 503 : 500, {
       ok: false,
       code: missingSchema ? 'MISSING_SCHEMA' : 'DB_ERROR',
       error: missingSchema
         ? 'شغّل ملف التحديث 0003_server_notifications_architecture.sql في Supabase أولاً.'
-        : 'تعذر حفظ اشتراك الإشعارات.',
+        : `تعذر حفظ اشتراك الإشعارات (${upsertRes.status}).`,
     });
     return;
   }
