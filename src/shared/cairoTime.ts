@@ -160,6 +160,15 @@ export function formatArabicShortDate(isoDate: string): string {
   return arabicShortDateFormatter.format(new Date(Date.UTC(y, m - 1, d, 12)));
 }
 
+const cairoDateTimeArabicFormatter = new Intl.DateTimeFormat('ar-EG', {
+  timeZone: CAIRO_TIMEZONE,
+  day: 'numeric',
+  month: 'short',
+  hour: 'numeric',
+  minute: '2-digit',
+  hour12: true,
+});
+
 /**
  * Formats an ISO timestamp string to Cairo wall-clock time with Arabic-Indic numerals.
  */
@@ -168,6 +177,16 @@ export function formatCairoTime(isoTimestamp: string | null | undefined): string
   const date = new Date(isoTimestamp);
   if (Number.isNaN(date.getTime())) return '';
   return cairoTimeArabicFormatter.format(date);
+}
+
+/**
+ * Formats an ISO timestamp string to Arabic Cairo date and time (e.g., "٢٩ نوفمبر، ٣:١٥ م").
+ */
+export function formatCairoDateTime(isoTimestamp: string | null | undefined): string {
+  if (!isoTimestamp) return '';
+  const date = new Date(isoTimestamp);
+  if (Number.isNaN(date.getTime())) return '';
+  return cairoDateTimeArabicFormatter.format(date);
 }
 
 /**

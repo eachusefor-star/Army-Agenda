@@ -1,6 +1,7 @@
 import { cairoToday } from '../shared/cairoTime';
 import {
   TEAM_MEMBERS,
+  type AdminActionRecord,
   type DayDataResponse,
   type ExportDataResponse,
   type HistoryResponse,
@@ -12,6 +13,9 @@ import {
   type TaskListType,
   type TaskLogItem,
   type TaskStatus,
+  type TaskStatusLogRecord,
+  type UserProfile,
+  type UserRole,
 } from '../shared/types';
 import { setSelectedMemberId, type AuthStatusResponse } from './api';
 import { triggerServerNotificationEvent } from './pushClient';
@@ -26,13 +30,46 @@ function getClient() {
 
 function translateSupabaseError(error: { message?: string; code?: string } | null): Error {
   const msg = error?.message || '';
-  if (msg.toLowerCase().includes('invalid login credentials')) {
+  const lower = msg.toLowerCase();
+  if (msg.includes('COMPLETION_LOCKED')) {
+    return new Error('لا يمكن تعديل أو إعادة فتح أو حذف هذه المهمة لأنها أُنجزت بواسطة عضو آخر.');
+  }
+  if (msg.includes('FORBIDDEN_FIELD')) {
+    return new Error('بيانات إتمام المهمة يتم تسجيلها تلقائياً من الخادم ولا يمكن تعديلها يدوياً.');
+  }
+  if (msg.includes('FORBIDDEN_ROLE_CHANGE')) {
+    return new Error('لا يمكن تعديل صلاحيات الحساب من التطبيق.');
+  }
+  if (error?.code === '42501' || lower.includes('permission denied') || lower.includes('row-level security')) {
+    return new Error('ليس لديك صلاحية لتنفيذ هذا الإجراء على هذه المهمة.');
+  }
+  if (lower.includes('invalid login credentials')) {
     return new Error('البريد الإلكتروني أو كلمة المرور غير صحيحة.');
   }
-  if (msg.toLowerCase().includes('jwt') || error?.code === 'PGRST301') {
+  if (lower.includes('already registered') || lower.includes('already exists')) {
+    return new Error('هذا البريد الإلكتروني مسجّل بالفعل، يمكنك تسجيل الدخول مباشرة.');
+  }
+  if (lower.includes('email not confirmed')) {
+    return new Error('يرجى تأكيد البريد الإلكتروني أولاً من الرابط المرسل إليك.');
+  }
+  if (lower.includes('password should be at least')) {
+    return new Error('كلمة المرور يجب أن تتكون من ٦ أحرف على الأقل.');
+  }
+  if (lower.includes('jwt') || error?.code === 'PGRST301') {
     return new Error('انتهت الجلسة، يرجى تسجيل الدخول مرة أخرى.');
   }
   return new Error(msg || 'حدث خطأ أثناء الاتصال بقاعدة البيانات.');
+}
+
+interface JoinedTaskMeta {
+  position: number;
+  is_active: boolean;
+  remind_at?: string | null;
+  reminder_sent_at?: string | null;
+  completed_by?: string | null;
+  completed_at?: string | null;
+  reopened_by_admin_at?: string | null;
+  reopened_by_admin_user_id?: string | null;
 }
 
 interface JoinedTaskLogRow {
@@ -44,24 +81,14 @@ interface JoinedTaskLogRow {
   status: TaskStatus;
   done_by: number | null;
   done_at: string | null;
-  tasks:
-    | {
-        position: number;
-        is_active: boolean;
-        remind_at?: string | null;
-        reminder_sent_at?: string | null;
-      }
-    | Array<{
-        position: number;
-        is_active: boolean;
-        remind_at?: string | null;
-        reminder_sent_at?: string | null;
-      }>
-    | null;
+  completed_by?: string | null;
+  tasks: JoinedTaskMeta | JoinedTaskMeta[] | null;
 }
 
 function mapJoinedLog(row: JoinedTaskLogRow): TaskLogItem {
   const taskMeta = Array.isArray(row.tasks) ? row.tasks[0] : row.tasks;
+  const completedBy = row.completed_by ?? taskMeta?.completed_by ?? null;
+  const completedAt = row.done_at ?? taskMeta?.completed_at ?? null;
   return {
     task_id: row.task_id,
     log_date: row.log_date,
@@ -71,6 +98,10 @@ function mapJoinedLog(row: JoinedTaskLogRow): TaskLogItem {
     status: row.status,
     done_by: row.done_by,
     done_at: row.done_at,
+    completed_by: completedBy,
+    completed_at: completedAt,
+    reopened_by_admin_at: taskMeta?.reopened_by_admin_at ?? null,
+    reopened_by_admin_user_id: taskMeta?.reopened_by_admin_user_id ?? null,
     position: taskMeta?.position ?? 9999,
     is_active: taskMeta?.is_active ?? false,
     remind_at: taskMeta?.remind_at ?? null,
@@ -101,6 +132,30 @@ async function fetchMembers(): Promise<Member[]> {
   return fallback.data as Member[];
 }
 
+async function fetchProfiles(): Promise<UserProfile[]> {
+  const client = getClient();
+  const { data, error } = await client
+    .from('profiles')
+    .select('user_id, display_name, email, avatar_initial, member_id');
+  if (error || !data) {
+    return [];
+  }
+  return data as UserProfile[];
+}
+
+async function fetchMyRole(userId: string): Promise<UserRole> {
+  const client = getClient();
+  const { data, error } = await client
+    .from('user_roles')
+    .select('role')
+    .eq('user_id', userId)
+    .maybeSingle();
+  if (!error && data?.role === 'master') {
+    return 'master';
+  }
+  return 'member';
+}
+
 const DEFAULT_PREFS: NotificationPreferences = {
   reminders_enabled: true,
   mentions_enabled: true,
@@ -111,36 +166,116 @@ const DEFAULT_PREFS: NotificationPreferences = {
 
 export const supabaseApi = {
   // ---------------------------------------------------------------------------
-  // Auth (Supabase Auth — untouched)
+  // Auth (Individual Supabase Auth Accounts + Server-Checked Role)
   // ---------------------------------------------------------------------------
   async getAuthStatus(): Promise<AuthStatusResponse> {
     const client = getClient();
     const { data, error } = await client.auth.getSession();
-    if (error) {
+    if (error || !data.session) {
       return {
         authenticated: false,
         userId: null,
         email: null,
+        displayName: null,
+        role: 'member',
+        isMaster: false,
         mode: null,
         configured: true,
         previewAllowed: false,
         hintEmail: null,
+        supportsIndividualSignUp: true,
       };
     }
     const session = data.session;
+    const uid = session.user.id;
+    const email = session.user.email ?? null;
+    const [role, profileRes, memberRes] = await Promise.all([
+      fetchMyRole(uid),
+      client
+        .from('profiles')
+        .select('display_name')
+        .eq('user_id', uid)
+        .maybeSingle()
+        .then(
+          (r) => r.data as { display_name?: string } | null,
+          () => null
+        ),
+      client
+        .from('members')
+        .select('name')
+        .eq('auth_user_id', uid)
+        .maybeSingle()
+        .then(
+          (r) => r.data as { name?: string } | null,
+          () => null
+        ),
+    ]);
+
+    const emailPrefix = email && email.includes('@') ? email.split('@')[0] : null;
+    const displayName = memberRes?.name || profileRes?.display_name || emailPrefix;
+
     return {
-      authenticated: Boolean(session),
-      userId: session?.user?.id ?? null,
-      email: session?.user?.email ?? null,
-      mode: session ? 'team' : null,
+      authenticated: true,
+      userId: uid,
+      email,
+      displayName,
+      role,
+      isMaster: role === 'master',
+      mode: 'team',
       configured: true,
       previewAllowed: false,
       hintEmail: null,
+      supportsIndividualSignUp: true,
     };
   },
 
   async setupTeam(email: string, password: string) {
     return supabaseApi.login(email, password);
+  },
+
+  async signUp(payload: {
+    email: string;
+    password: string;
+    memberId?: number | null;
+    displayName?: string;
+  }) {
+    const client = getClient();
+    const cleanedEmail = payload.email.trim();
+    const fallbackName =
+      payload.displayName?.trim() ||
+      (payload.memberId ? TEAM_MEMBERS.find((m) => m.id === payload.memberId)?.name : null) ||
+      (cleanedEmail.includes('@') ? cleanedEmail.split('@')[0] : 'عضو');
+
+    const { data, error } = await client.auth.signUp({
+      email: cleanedEmail,
+      password: payload.password,
+      options: {
+        data: {
+          display_name: fallbackName,
+          member_id: payload.memberId ?? null,
+        },
+      },
+    });
+    if (error) {
+      throw translateSupabaseError(error);
+    }
+
+    if (data.session && payload.memberId) {
+      await client
+        .rpc('bind_member_to_current_user', { p_member_id: payload.memberId })
+        .then(
+          () => setSelectedMemberId(payload.memberId ?? null),
+          () => {}
+        );
+    }
+
+    return {
+      ok: true,
+      email: data.user?.email || cleanedEmail,
+      mode: 'team' as const,
+      token: data.session?.access_token ?? null,
+      needsEmailConfirmation: !data.session,
+    };
   },
 
   async login(email: string, password: string) {
@@ -161,7 +296,7 @@ export const supabaseApi = {
   },
 
   async previewLogin() {
-    throw new Error('يرجى تسجيل الدخول بحساب الفريق على Supabase.');
+    throw new Error('يرجى تسجيل الدخول بحسابك الفردي على Supabase.');
   },
 
   async logout() {
@@ -190,27 +325,38 @@ export const supabaseApi = {
       await supabaseApi.ensureDayLogs(today);
     }
 
-    const [members, logsRes] = await Promise.all([
+    const [members, profiles, logsRes] = await Promise.all([
       fetchMembers(),
+      fetchProfiles(),
       client
         .from('task_logs')
         .select(
-          'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, tasks(position, is_active, remind_at, reminder_sent_at)'
+          'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, completed_by, tasks(position, is_active, remind_at, reminder_sent_at, completed_by, completed_at, reopened_by_admin_at, reopened_by_admin_user_id)'
         )
         .eq('log_date', targetDate),
     ]);
 
     let finalLogs: unknown[] | null = logsRes.data;
     if (logsRes.error) {
-      // Graceful fallback if 0003 migration columns aren't applied yet
+      // Graceful fallback if 0006 or 0003 migration columns aren't applied yet
       const fallbackRes = await client
         .from('task_logs')
         .select(
-          'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, tasks(position, is_active)'
+          'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, tasks(position, is_active, remind_at, reminder_sent_at)'
         )
         .eq('log_date', targetDate);
-      if (fallbackRes.error) throw translateSupabaseError(fallbackRes.error);
-      finalLogs = fallbackRes.data;
+      if (fallbackRes.error) {
+        const legacyRes = await client
+          .from('task_logs')
+          .select(
+            'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, tasks(position, is_active)'
+          )
+          .eq('log_date', targetDate);
+        if (legacyRes.error) throw translateSupabaseError(legacyRes.error);
+        finalLogs = legacyRes.data;
+      } else {
+        finalLogs = fallbackRes.data;
+      }
     }
 
     let mapped = ((finalLogs ?? []) as JoinedTaskLogRow[]).map(mapJoinedLog);
@@ -223,6 +369,7 @@ export const supabaseApi = {
       date: targetDate,
       isToday,
       members,
+      profiles,
       dean: mapped.filter((l) => l.list === 'dean'),
       daily: mapped.filter((l) => l.list === 'daily'),
     };
@@ -418,54 +565,104 @@ export const supabaseApi = {
       throw new Error('الأيام السابقة للعرض فقط ولا يمكن تعديلها.');
     }
 
-    const { data: existing, error: fetchErr } = await client
+    const actorUserId = await getCurrentAuthUserId();
+
+    let existingRes = await client
       .from('task_logs')
       .select(
-        'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, tasks(position, is_active)'
+        'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, completed_by, tasks(position, is_active, remind_at, reminder_sent_at, completed_by, completed_at, reopened_by_admin_at, reopened_by_admin_user_id)'
       )
       .eq('task_id', taskId)
       .eq('log_date', payload.log_date)
       .single();
 
-    if (fetchErr || !existing) throw translateSupabaseError(fetchErr);
-    const current = mapJoinedLog(existing as unknown as JoinedTaskLogRow);
-
-    const nextStatus: TaskStatus = payload.status ?? current.status;
-    let nextDoneBy: number | null = current.done_by;
-    let nextDoneAt: string | null = current.done_at;
-
-    if (nextStatus === 'done') {
-      if (payload.done_by !== undefined && payload.done_by !== null) {
-        nextDoneBy = payload.done_by;
-      } else if (current.status !== 'done' || nextDoneBy === null) {
-        nextDoneBy = current.owner_id;
-      }
-      if (current.status !== 'done' || !nextDoneAt) {
-        nextDoneAt = new Date().toISOString();
-      }
-    } else {
-      nextDoneBy = null;
-      nextDoneAt = null;
+    if (existingRes.error) {
+      existingRes = (await client
+        .from('task_logs')
+        .select(
+          'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, tasks(position, is_active)'
+        )
+        .eq('task_id', taskId)
+        .eq('log_date', payload.log_date)
+        .single()) as typeof existingRes;
     }
 
-    const { error: updErr } = await client
+    if (existingRes.error || !existingRes.data) {
+      throw translateSupabaseError(existingRes.error);
+    }
+    const current = mapJoinedLog(existingRes.data as unknown as JoinedTaskLogRow);
+    const nextStatus: TaskStatus = payload.status ?? current.status;
+
+    // IMPORTANT: Never send completed_by or done_at from the client.
+    // The PostgreSQL trigger sets completed_by = auth.uid() & done_at = now()
+    // automatically and rejects any unauthorized or forged client mutation.
+    let updatedRes = await client
       .from('task_logs')
-      .update({
-        status: nextStatus,
-        done_by: nextDoneBy,
-        done_at: nextDoneAt,
-      })
+      .update({ status: nextStatus })
       .eq('task_id', taskId)
-      .eq('log_date', payload.log_date);
+      .eq('log_date', payload.log_date)
+      .select(
+        'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, completed_by, tasks(position, is_active, remind_at, reminder_sent_at, completed_by, completed_at, reopened_by_admin_at, reopened_by_admin_user_id)'
+      )
+      .single();
 
-    if (updErr) throw translateSupabaseError(updErr);
+    if (
+      updatedRes.error &&
+      (updatedRes.error.code === '42703' ||
+        (updatedRes.error.message || '').toLowerCase().includes('does not exist'))
+    ) {
+      updatedRes = (await client
+        .from('task_logs')
+        .update({ status: nextStatus })
+        .eq('task_id', taskId)
+        .eq('log_date', payload.log_date)
+        .select('task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, tasks(position, is_active)')
+        .single()) as typeof updatedRes;
+    }
 
-    return {
-      ...current,
-      status: nextStatus,
-      done_by: nextDoneBy,
-      done_at: nextDoneAt,
-    };
+    if (updatedRes.error) {
+      throw translateSupabaseError(updatedRes.error);
+    }
+
+    const mappedUpdated = updatedRes.data
+      ? mapJoinedLog(updatedRes.data as unknown as JoinedTaskLogRow)
+      : {
+          ...current,
+          status: nextStatus,
+        };
+
+    // Targeted notification #1: Someone other than the assignee completed the task -> notify assignee ONLY
+    if (current.status !== 'done' && nextStatus === 'done') {
+      void triggerServerNotificationEvent({
+        entityType: 'task',
+        entityId: taskId,
+        action: 'completed',
+        title: current.title_snapshot,
+        list: current.list,
+        ownerId: current.owner_id,
+      });
+    }
+
+    // Targeted notification #2: Master Admin reopened another user's done task -> notify original completer ONLY
+    if (
+      current.status === 'done' &&
+      nextStatus !== 'done' &&
+      current.completed_by &&
+      actorUserId &&
+      current.completed_by !== actorUserId
+    ) {
+      void triggerServerNotificationEvent({
+        entityType: 'task',
+        entityId: taskId,
+        action: 'admin_reopened',
+        title: current.title_snapshot,
+        list: current.list,
+        ownerId: current.owner_id,
+        previousCompletedBy: current.completed_by,
+      });
+    }
+
+    return mappedUpdated;
   },
 
   // ---------------------------------------------------------------------------
@@ -864,5 +1061,38 @@ export const supabaseApi = {
       .maybeSingle();
     if (error || !data) return null;
     return Number(data.id);
+  },
+
+  // ---------------------------------------------------------------------------
+  // Audit Logs (Read-Only for members, Master Admin Audit Drawer)
+  // ---------------------------------------------------------------------------
+  async getAdminAuditLogs(): Promise<{
+    actions: AdminActionRecord[];
+    statusLogs: TaskStatusLogRecord[];
+    profiles: UserProfile[];
+    members: Member[];
+  }> {
+    const client = getClient();
+    const [actionsRes, statusRes, profiles, members] = await Promise.all([
+      client
+        .from('admin_actions')
+        .select('id, master_user_id, task_id, task_ref_id, action, old_values, new_values, created_at')
+        .order('created_at', { ascending: false })
+        .limit(80),
+      client
+        .from('task_status_log')
+        .select('id, task_id, log_date, user_id, old_status, new_status, is_admin_override, created_at')
+        .order('created_at', { ascending: false })
+        .limit(80),
+      fetchProfiles(),
+      fetchMembers(),
+    ]);
+
+    return {
+      actions: actionsRes.error ? [] : ((actionsRes.data ?? []) as AdminActionRecord[]),
+      statusLogs: statusRes.error ? [] : ((statusRes.data ?? []) as TaskStatusLogRecord[]),
+      profiles,
+      members,
+    };
   },
 };

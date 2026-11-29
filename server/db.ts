@@ -5,6 +5,8 @@ import path from 'path';
 import { cairoDateOffset, cairoToday } from '../src/shared/cairoTime.ts';
 import {
   TEAM_MEMBERS,
+  type AdminActionRecord,
+  type AdminActionType,
   type Member,
   type NoteItem,
   type NoteType,
@@ -14,6 +16,8 @@ import {
   type TaskListType,
   type TaskLogItem,
   type TaskStatus,
+  type TaskStatusLogRecord,
+  type UserProfile,
 } from '../src/shared/types.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -128,8 +132,37 @@ function ensureColumn(table: string, column: string, definition: string): void {
 
 ensureColumn('tasks', 'remind_at', 'TEXT NULL');
 ensureColumn('tasks', 'reminder_sent_at', 'TEXT NULL');
+ensureColumn('tasks', 'completed_by', 'TEXT NULL');
+ensureColumn('tasks', 'completed_at', 'TEXT NULL');
+ensureColumn('tasks', 'reopened_by_admin_at', 'TEXT NULL');
+ensureColumn('tasks', 'reopened_by_admin_user_id', 'TEXT NULL');
+ensureColumn('task_logs', 'completed_by', 'TEXT NULL');
 ensureColumn('notes', 'remind_at', 'TEXT NULL');
 ensureColumn('notes', 'reminder_sent_at', 'TEXT NULL');
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS task_status_log (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    log_date TEXT NULL,
+    user_id TEXT NULL,
+    old_status TEXT NULL,
+    new_status TEXT NOT NULL,
+    is_admin_override INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS admin_actions (
+    id TEXT PRIMARY KEY,
+    master_user_id TEXT NOT NULL,
+    task_id TEXT NULL,
+    task_ref_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    old_values TEXT NOT NULL DEFAULT '{}',
+    new_values TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+  );
+`);
 
 // Rebuild local push_subscriptions table if it came from an older schema without user_id
 const pushCols = db.prepare(`PRAGMA table_info(push_subscriptions)`).all() as Array<{ name: string }>;
@@ -160,17 +193,50 @@ for (const member of TEAM_MEMBERS) {
   upsertMemberStmt.run(member.id, member.name);
 }
 
+export class OwnershipError extends Error {
+  status: number;
+  code: string;
+  constructor(code: string, message: string, status = 403) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export function isLocalMaster(userId: string): boolean {
+  return userId === 'member-1';
+}
+
+function localUserIdToMemberId(userId: string): number | null {
+  const m = userId.match(/^member-(\d+)$/);
+  return m ? Number(m[1]) : null;
+}
+
 /**
  * Idempotent RPC equivalent: inserts a task_logs row for every active task
- * on `logDate` with status 'todo' if it does not already exist.
+ * on `logDate`. Tasks with completed_by set remain permanently 'done' across days!
  */
 export function ensureDayLogs(logDate: string): number {
   const stmt = db.prepare(`
     INSERT OR IGNORE INTO task_logs (
-      task_id, log_date, list, title_snapshot, owner_id, status
+      task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, completed_by
     )
     SELECT
-      t.id, ?, t.list, t.title, t.owner_id, 'todo'
+      t.id,
+      ?,
+      t.list,
+      t.title,
+      t.owner_id,
+      CASE WHEN t.completed_by IS NOT NULL THEN 'done' ELSE 'todo' END,
+      CASE
+        WHEN t.completed_by = 'member-1' THEN 1
+        WHEN t.completed_by = 'member-2' THEN 2
+        WHEN t.completed_by = 'member-3' THEN 3
+        WHEN t.completed_by = 'member-4' THEN 4
+        ELSE NULL
+      END,
+      CASE WHEN t.completed_by IS NOT NULL THEN t.completed_at ELSE NULL END,
+      t.completed_by
     FROM tasks t
     WHERE t.is_active = 1
   `);
@@ -360,7 +426,18 @@ seedInitialDataIfEmpty();
 // -----------------------------------------------------------------------------
 
 export function getMembers(): Member[] {
-  return db.prepare(`SELECT id, name FROM members ORDER BY id ASC`).all() as Member[];
+  const rows = db.prepare(`SELECT id, name FROM members ORDER BY id ASC`).all() as Member[];
+  return rows.map((m) => ({ ...m, auth_user_id: `member-${m.id}` }));
+}
+
+export function getLocalProfiles(): UserProfile[] {
+  return getMembers().map((m) => ({
+    user_id: `member-${m.id}`,
+    display_name: m.name,
+    email: `member${m.id}@agenda.local`,
+    avatar_initial: m.name.slice(0, 1),
+    member_id: m.id,
+  }));
 }
 
 interface RawTaskLogRow {
@@ -372,6 +449,10 @@ interface RawTaskLogRow {
   status: TaskStatus;
   done_by: number | null;
   done_at: string | null;
+  completed_by?: string | null;
+  completed_at?: string | null;
+  reopened_by_admin_at?: string | null;
+  reopened_by_admin_user_id?: string | null;
   position: number;
   is_active: number;
   remind_at?: string | null;
@@ -388,6 +469,10 @@ function mapTaskLogRow(row: RawTaskLogRow): TaskLogItem {
     status: row.status,
     done_by: row.done_by,
     done_at: row.done_at,
+    completed_by: row.completed_by ?? null,
+    completed_at: row.completed_at ?? row.done_at ?? null,
+    reopened_by_admin_at: row.reopened_by_admin_at ?? null,
+    reopened_by_admin_user_id: row.reopened_by_admin_user_id ?? null,
     position: row.position,
     is_active: row.is_active === 1,
     remind_at: row.remind_at ?? null,
@@ -401,6 +486,10 @@ export function getDayLogs(date: string, activeOnly: boolean): TaskLogItem[] {
       SELECT
         l.task_id, l.log_date, l.list, l.title_snapshot, l.owner_id,
         l.status, l.done_by, l.done_at,
+        COALESCE(l.completed_by, t.completed_by) AS completed_by,
+        COALESCE(l.done_at, t.completed_at) AS completed_at,
+        t.reopened_by_admin_at AS reopened_by_admin_at,
+        t.reopened_by_admin_user_id AS reopened_by_admin_user_id,
         COALESCE(t.position, 0) AS position,
         COALESCE(t.is_active, 0) AS is_active,
         t.remind_at AS remind_at,
@@ -414,6 +503,10 @@ export function getDayLogs(date: string, activeOnly: boolean): TaskLogItem[] {
       SELECT
         l.task_id, l.log_date, l.list, l.title_snapshot, l.owner_id,
         l.status, l.done_by, l.done_at,
+        COALESCE(l.completed_by, t.completed_by) AS completed_by,
+        COALESCE(l.done_at, t.completed_at) AS completed_at,
+        t.reopened_by_admin_at AS reopened_by_admin_at,
+        t.reopened_by_admin_user_id AS reopened_by_admin_user_id,
         COALESCE(t.position, 0) AS position,
         COALESCE(t.is_active, 0) AS is_active,
         t.remind_at AS remind_at,
@@ -482,12 +575,60 @@ export function createTask(input: {
   };
 }
 
+function insertLocalStatusLog(entry: {
+  taskId: string;
+  logDate: string;
+  userId: string;
+  oldStatus: TaskStatus | null;
+  newStatus: TaskStatus;
+  isAdminOverride: boolean;
+}): void {
+  db.prepare(`
+    INSERT INTO task_status_log (id, task_id, log_date, user_id, old_status, new_status, is_admin_override, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    crypto.randomUUID(),
+    entry.taskId,
+    entry.logDate,
+    entry.userId,
+    entry.oldStatus,
+    entry.newStatus,
+    entry.isAdminOverride ? 1 : 0,
+    new Date().toISOString()
+  );
+}
+
+function insertLocalAdminAction(entry: {
+  masterUserId: string;
+  taskId: string;
+  action: AdminActionType;
+  oldValues: Record<string, unknown>;
+  newValues: Record<string, unknown>;
+}): void {
+  db.prepare(`
+    INSERT INTO admin_actions (id, master_user_id, task_id, task_ref_id, action, old_values, new_values, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    crypto.randomUUID(),
+    entry.masterUserId,
+    entry.taskId,
+    entry.taskId,
+    entry.action,
+    JSON.stringify(entry.oldValues),
+    JSON.stringify(entry.newValues),
+    new Date().toISOString()
+  );
+}
+
 export function updateTask(
   taskId: string,
-  input: { title?: string; owner_id?: number; remind_at?: string | null }
+  input: { title?: string; owner_id?: number; remind_at?: string | null },
+  actorUserId = 'member-1'
 ): { updated: boolean; list?: TaskListType; title?: string; ownerId?: number; previousOwnerId?: number } {
   const existing = db
-    .prepare(`SELECT id, list, title, owner_id, remind_at, reminder_sent_at FROM tasks WHERE id = ?`)
+    .prepare(
+      `SELECT id, list, title, owner_id, remind_at, reminder_sent_at, completed_by, completed_at FROM tasks WHERE id = ?`
+    )
     .get(taskId) as
     | {
         id: string;
@@ -496,10 +637,20 @@ export function updateTask(
         owner_id: number;
         remind_at: string | null;
         reminder_sent_at: string | null;
+        completed_by: string | null;
+        completed_at: string | null;
       }
     | undefined;
 
   if (!existing) return { updated: false };
+
+  const isMaster = isLocalMaster(actorUserId);
+  if (existing.completed_by && existing.completed_by !== actorUserId && !isMaster) {
+    throw new OwnershipError(
+      'COMPLETION_LOCKED',
+      'لا يمكن تعديل هذه المهمة لأنها أُنجزت بواسطة عضو آخر.'
+    );
+  }
 
   const newTitle = input.title !== undefined ? input.title.trim() : existing.title;
   const newOwner = input.owner_id !== undefined ? input.owner_id : existing.owner_id;
@@ -519,12 +670,33 @@ export function updateTask(
     db.prepare(
       `UPDATE tasks SET title = ?, owner_id = ?, remind_at = ?, reminder_sent_at = ? WHERE id = ?`
     ).run(newTitle, newOwner, newRemindAt, newReminderSentAt, taskId);
-    // Sync ONLY today's log snapshot; past days remain immutable snapshots
     db.prepare(`
       UPDATE task_logs
       SET title_snapshot = ?, owner_id = ?
       WHERE task_id = ? AND log_date = ?
     `).run(newTitle, newOwner, taskId, today);
+
+    if (existing.completed_by && existing.completed_by !== actorUserId && isMaster) {
+      const action: AdminActionType =
+        newOwner !== existing.owner_id && newTitle === existing.title
+          ? 'reassign_done_task'
+          : 'edit_done_task';
+      insertLocalAdminAction({
+        masterUserId: actorUserId,
+        taskId,
+        action,
+        oldValues: {
+          title: existing.title,
+          owner_id: existing.owner_id,
+          completed_by: existing.completed_by,
+        },
+        newValues: {
+          title: newTitle,
+          owner_id: newOwner,
+          completed_by: existing.completed_by,
+        },
+      });
+    }
   });
 
   tx();
@@ -537,20 +709,56 @@ export function updateTask(
   };
 }
 
-export function softDeleteTask(taskId: string): { deleted: boolean; list?: TaskListType } {
+export function softDeleteTask(
+  taskId: string,
+  actorUserId = 'member-1'
+): { deleted: boolean; list?: TaskListType } {
   const existing = db
-    .prepare(`SELECT id, list FROM tasks WHERE id = ?`)
-    .get(taskId) as { id: string; list: TaskListType } | undefined;
+    .prepare(`SELECT id, list, title, owner_id, completed_by FROM tasks WHERE id = ?`)
+    .get(taskId) as
+    | { id: string; list: TaskListType; title: string; owner_id: number; completed_by: string | null }
+    | undefined;
   if (!existing) return { deleted: false };
 
+  const isMaster = isLocalMaster(actorUserId);
+  if (existing.completed_by && existing.completed_by !== actorUserId && !isMaster) {
+    throw new OwnershipError(
+      'COMPLETION_LOCKED',
+      'لا يمكن حذف هذه المهمة لأنها أُنجزت بواسطة عضو آخر.'
+    );
+  }
+
   db.prepare(`UPDATE tasks SET is_active = 0 WHERE id = ?`).run(taskId);
+  if (existing.completed_by && existing.completed_by !== actorUserId && isMaster) {
+    insertLocalAdminAction({
+      masterUserId: actorUserId,
+      taskId,
+      action: 'delete_done_task',
+      oldValues: {
+        title: existing.title,
+        owner_id: existing.owner_id,
+        is_active: true,
+        completed_by: existing.completed_by,
+      },
+      newValues: { is_active: false },
+    });
+  }
   return { deleted: true, list: existing.list };
 }
 
 export function restoreTask(taskId: string): { restored: boolean; list?: TaskListType } {
   const existing = db
-    .prepare(`SELECT id, list, title, owner_id FROM tasks WHERE id = ?`)
-    .get(taskId) as { id: string; list: TaskListType; title: string; owner_id: number } | undefined;
+    .prepare(`SELECT id, list, title, owner_id, completed_by, completed_at FROM tasks WHERE id = ?`)
+    .get(taskId) as
+    | {
+        id: string;
+        list: TaskListType;
+        title: string;
+        owner_id: number;
+        completed_by: string | null;
+        completed_at: string | null;
+      }
+    | undefined;
   if (!existing) return { restored: false };
 
   const today = cairoToday();
@@ -558,9 +766,18 @@ export function restoreTask(taskId: string): { restored: boolean; list?: TaskLis
     db.prepare(`UPDATE tasks SET is_active = 1 WHERE id = ?`).run(taskId);
     db.prepare(`
       INSERT OR IGNORE INTO task_logs (
-        task_id, log_date, list, title_snapshot, owner_id, status
-      ) VALUES (?, ?, ?, ?, ?, 'todo')
-    `).run(existing.id, today, existing.list, existing.title, existing.owner_id);
+        task_id, log_date, list, title_snapshot, owner_id, status, completed_by, done_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      existing.id,
+      today,
+      existing.list,
+      existing.title,
+      existing.owner_id,
+      existing.completed_by ? 'done' : 'todo',
+      existing.completed_by,
+      existing.completed_at
+    );
   });
   tx();
 
@@ -580,9 +797,13 @@ export function reorderTasks(list: TaskListType, orderedIds: string[]): void {
 export function updateTaskLog(
   taskId: string,
   logDate: string,
-  input: { status?: TaskStatus; done_by?: number | null }
-): TaskLogItem | null {
-  // Ensure today's logs exist first if targeting today
+  input: { status?: TaskStatus },
+  actorUserId = 'member-1'
+): {
+  item: TaskLogItem;
+  transition: 'completed' | 'reopened' | 'admin_reopened' | 'status_changed' | 'unchanged';
+  previousCompletedBy: string | null;
+} | null {
   if (logDate === cairoToday()) {
     ensureDayLogs(logDate);
   }
@@ -592,6 +813,10 @@ export function updateTaskLog(
       SELECT
         l.task_id, l.log_date, l.list, l.title_snapshot, l.owner_id,
         l.status, l.done_by, l.done_at,
+        COALESCE(l.completed_by, t.completed_by) AS completed_by,
+        COALESCE(l.done_at, t.completed_at) AS completed_at,
+        t.reopened_by_admin_at AS reopened_by_admin_at,
+        t.reopened_by_admin_user_id AS reopened_by_admin_user_id,
         COALESCE(t.position, 0) AS position,
         COALESCE(t.is_active, 0) AS is_active
       FROM task_logs l
@@ -603,35 +828,191 @@ export function updateTaskLog(
   if (!existing) return null;
 
   const nextStatus: TaskStatus = input.status ?? existing.status;
-  let nextDoneBy: number | null = existing.done_by;
-  let nextDoneAt: string | null = existing.done_at;
+  const effectiveCompleter = existing.completed_by ?? null;
+  const isCompleter = Boolean(effectiveCompleter && effectiveCompleter === actorUserId);
+  const isMaster = isLocalMaster(actorUserId);
 
-  if (nextStatus === 'done') {
-    if (input.done_by !== undefined && input.done_by !== null) {
-      nextDoneBy = input.done_by;
-    } else if (existing.status !== 'done' || nextDoneBy === null) {
-      // Defaults to the responsible person
-      nextDoneBy = existing.owner_id;
-    }
-    if (existing.status !== 'done' || !nextDoneAt) {
-      nextDoneAt = new Date().toISOString();
-    }
-  } else {
-    nextDoneBy = null;
-    nextDoneAt = null;
+  if (existing.status === 'done' && effectiveCompleter && !isCompleter && !isMaster) {
+    throw new OwnershipError(
+      'COMPLETION_LOCKED',
+      'لا يمكن تعديل أو إعادة فتح هذه المهمة لأنها أُنجزت بواسطة عضو آخر.'
+    );
   }
 
-  db.prepare(`
-    UPDATE task_logs
-    SET status = ?, done_by = ?, done_at = ?
-    WHERE task_id = ? AND log_date = ?
-  `).run(nextStatus, nextDoneBy, nextDoneAt, taskId, logDate);
+  const nowIso = new Date().toISOString();
+  let nextDoneBy: number | null = existing.done_by;
+  let nextDoneAt: string | null = existing.done_at;
+  let nextCompletedBy: string | null = effectiveCompleter;
+  let nextReopenedByAdminAt: string | null = existing.reopened_by_admin_at ?? null;
+  let nextReopenedByAdminUserId: string | null = existing.reopened_by_admin_user_id ?? null;
+  let transition: 'completed' | 'reopened' | 'admin_reopened' | 'status_changed' | 'unchanged' = 'unchanged';
+
+  const tx = db.transaction(() => {
+    if (existing.status !== 'done' && nextStatus === 'done') {
+      nextCompletedBy = actorUserId;
+      nextDoneBy = localUserIdToMemberId(actorUserId);
+      nextDoneAt = nowIso;
+      nextReopenedByAdminAt = null;
+      nextReopenedByAdminUserId = null;
+      transition = 'completed';
+
+      db.prepare(`
+        UPDATE task_logs
+        SET status = 'done', done_by = ?, done_at = ?, completed_by = ?
+        WHERE task_id = ? AND log_date = ?
+      `).run(nextDoneBy, nextDoneAt, nextCompletedBy, taskId, logDate);
+
+      db.prepare(`
+        UPDATE tasks
+        SET completed_by = ?, completed_at = ?, reopened_by_admin_at = NULL, reopened_by_admin_user_id = NULL
+        WHERE id = ?
+      `).run(nextCompletedBy, nextDoneAt, taskId);
+
+      insertLocalStatusLog({
+        taskId,
+        logDate,
+        userId: actorUserId,
+        oldStatus: existing.status,
+        newStatus: 'done',
+        isAdminOverride: false,
+      });
+    } else if (existing.status === 'done' && nextStatus !== 'done') {
+      const isOverride = Boolean(isMaster && !isCompleter && effectiveCompleter);
+      nextCompletedBy = null;
+      nextDoneBy = null;
+      nextDoneAt = null;
+      if (isOverride) {
+        nextReopenedByAdminAt = nowIso;
+        nextReopenedByAdminUserId = actorUserId;
+      }
+      transition = isOverride ? 'admin_reopened' : 'reopened';
+
+      db.prepare(`
+        UPDATE task_logs
+        SET status = ?, done_by = NULL, done_at = NULL, completed_by = NULL
+        WHERE task_id = ? AND log_date = ?
+      `).run(nextStatus, taskId, logDate);
+
+      db.prepare(`
+        UPDATE tasks
+        SET completed_by = NULL, completed_at = NULL, reopened_by_admin_at = ?, reopened_by_admin_user_id = ?
+        WHERE id = ?
+      `).run(nextReopenedByAdminAt, nextReopenedByAdminUserId, taskId);
+
+      insertLocalStatusLog({
+        taskId,
+        logDate,
+        userId: actorUserId,
+        oldStatus: existing.status,
+        newStatus: nextStatus,
+        isAdminOverride: isOverride,
+      });
+
+      if (isOverride) {
+        insertLocalAdminAction({
+          masterUserId: actorUserId,
+          taskId,
+          action: 'reopen_done_task',
+          oldValues: {
+            title: existing.title_snapshot,
+            status: existing.status,
+            completed_by: effectiveCompleter,
+            completed_at: existing.done_at,
+          },
+          newValues: {
+            title: existing.title_snapshot,
+            status: nextStatus,
+            completed_by: null,
+          },
+        });
+      }
+    } else if (existing.status !== nextStatus) {
+      transition = 'status_changed';
+      db.prepare(`
+        UPDATE task_logs
+        SET status = ?, done_by = NULL, done_at = NULL, completed_by = NULL
+        WHERE task_id = ? AND log_date = ?
+      `).run(nextStatus, taskId, logDate);
+
+      insertLocalStatusLog({
+        taskId,
+        logDate,
+        userId: actorUserId,
+        oldStatus: existing.status,
+        newStatus: nextStatus,
+        isAdminOverride: false,
+      });
+    }
+  });
+
+  tx();
 
   return {
-    ...mapTaskLogRow(existing),
-    status: nextStatus,
-    done_by: nextDoneBy,
-    done_at: nextDoneAt,
+    item: {
+      ...mapTaskLogRow(existing),
+      status: nextStatus,
+      done_by: nextDoneBy,
+      done_at: nextDoneAt,
+      completed_by: nextCompletedBy,
+      completed_at: nextDoneAt,
+      reopened_by_admin_at: nextReopenedByAdminAt,
+      reopened_by_admin_user_id: nextReopenedByAdminUserId,
+    },
+    transition,
+    previousCompletedBy: effectiveCompleter,
+  };
+}
+
+export function getLocalAdminAuditLogs(): {
+  actions: AdminActionRecord[];
+  statusLogs: TaskStatusLogRecord[];
+  profiles: UserProfile[];
+  members: Member[];
+} {
+  const actionRows = db
+    .prepare(
+      `SELECT id, master_user_id, task_id, task_ref_id, action, old_values, new_values, created_at
+       FROM admin_actions ORDER BY created_at DESC LIMIT 80`
+    )
+    .all() as Array<{
+    id: string;
+    master_user_id: string;
+    task_id: string | null;
+    task_ref_id: string;
+    action: AdminActionType;
+    old_values: string;
+    new_values: string;
+    created_at: string;
+  }>;
+
+  const statusRows = db
+    .prepare(
+      `SELECT id, task_id, log_date, user_id, old_status, new_status, is_admin_override, created_at
+       FROM task_status_log ORDER BY created_at DESC LIMIT 80`
+    )
+    .all() as Array<{
+    id: string;
+    task_id: string;
+    log_date: string | null;
+    user_id: string | null;
+    old_status: TaskStatus | null;
+    new_status: TaskStatus;
+    is_admin_override: number;
+    created_at: string;
+  }>;
+
+  return {
+    actions: actionRows.map((r) => ({
+      ...r,
+      old_values: JSON.parse(r.old_values || '{}') as Record<string, unknown>,
+      new_values: JSON.parse(r.new_values || '{}') as Record<string, unknown>,
+    })),
+    statusLogs: statusRows.map((r) => ({
+      ...r,
+      is_admin_override: r.is_admin_override === 1,
+    })),
+    profiles: getLocalProfiles(),
+    members: getMembers(),
   };
 }
 

@@ -15,15 +15,22 @@ interface MemberRow {
   auth_user_id: string | null;
 }
 
+interface ProfileRow {
+  user_id: string;
+  display_name: string | null;
+  email: string | null;
+}
+
 interface NotificationEventBody {
   entityType?: 'task' | 'note';
   entityId?: string;
-  action?: 'created' | 'updated';
+  action?: 'created' | 'updated' | 'completed' | 'admin_reopened';
   title?: string;
   body?: string;
   list?: 'dean' | 'daily';
   ownerId?: number | null;
   previousOwnerId?: number | null;
+  previousCompletedBy?: string | null;
 }
 
 function extractMentionedUserIds(
@@ -48,9 +55,9 @@ function extractMentionedUserIds(
 }
 
 /**
- * Server-side targeted trigger for Mentions and Assignments.
- * Resolves recipients STRICTLY by user_id (auth.users.id via members.auth_user_id),
- * never broadcasts to all users, never notifies the author of their own mention,
+ * Server-side targeted trigger for Mentions, Assignments, Completion Ownership, and Master Reopens.
+ * Resolves recipients STRICTLY by user_id (auth.users.id via members.auth_user_id / completed_by),
+ * never broadcasts to all users, never notifies the actor of their own action,
  * persists rows into `notifications`, and invokes the server-only push sender.
  */
 export default async function handler(
@@ -95,18 +102,31 @@ export default async function handler(
     'Content-Type': 'application/json',
   };
 
-  // Load members with their linked Supabase auth_user_id UUIDs
-  const membersRes = await fetch(
-    `${cfg.origin}/rest/v1/members?select=id,name,auth_user_id&order=id.asc`,
-    { headers: srHeaders }
-  );
+  // Load members and actor profile in parallel
+  const [membersRes, profileRes] = await Promise.all([
+    fetch(`${cfg.origin}/rest/v1/members?select=id,name,auth_user_id&order=id.asc`, {
+      headers: srHeaders,
+    }),
+    fetch(
+      `${cfg.origin}/rest/v1/profiles?select=user_id,display_name,email&user_id=eq.${encodeURIComponent(auth.userId)}&limit=1`,
+      { headers: srHeaders }
+    ).catch(() => null),
+  ]);
+
   if (!membersRes.ok) {
     sendJson(res, 500, { ok: false, error: 'Failed to load team members.' });
     return;
   }
   const members = (await membersRes.json()) as MemberRow[];
   const actorMember = members.find((m) => m.auth_user_id === auth.userId);
-  const actorLabel = actorMember ? actorMember.name : 'أحد أعضاء الفريق';
+
+  let profileDisplayName: string | null = null;
+  if (profileRes && profileRes.ok) {
+    const profileRows = (await profileRes.json().catch(() => [])) as ProfileRow[];
+    profileDisplayName = profileRows[0]?.display_name?.trim() || null;
+  }
+  const emailPrefix = auth.email && auth.email.includes('@') ? auth.email.split('@')[0] : null;
+  const actorLabel = actorMember?.name || profileDisplayName || emailPrefix || 'أحد أعضاء الفريق';
 
   const notificationsToInsert: Array<{
     user_id: string;
@@ -127,48 +147,94 @@ export default async function handler(
     const sectionLabel = listTab === 'dean' ? 'استقبال العميد' : 'المهام اليومية';
     const deepUrl = `/?tab=${listTab}&task=${encodeURIComponent(payload.entityId)}`;
 
-    // 1. Targeted Assignment notification -> ONLY the assigned user (by user_id), never the actor
-    const ownerChanged =
-      payload.action === 'created' ||
-      (payload.ownerId && payload.ownerId !== payload.previousOwnerId);
+    if (payload.action === 'completed') {
+      // Targeted completion notification -> ONLY the originally assigned user (if different from completer)
+      if (typeof payload.ownerId === 'number') {
+        const assignee = members.find((m) => m.id === payload.ownerId);
+        if (assignee?.auth_user_id && assignee.auth_user_id !== auth.userId) {
+          notifiedRecipients.add(assignee.auth_user_id);
+          notificationsToInsert.push({
+            user_id: assignee.auth_user_id,
+            type: 'general',
+            title: `أنجز ${actorLabel} مهمتك`,
+            body: `${actorLabel} أنجز مهمتك: ${taskTitle}`,
+            url: deepUrl,
+            entity_type: 'task',
+            entity_id: payload.entityId,
+            created_by: auth.userId,
+          });
+        }
+      }
+    } else if (payload.action === 'admin_reopened') {
+      // Verify server-side that caller actually holds master role before sending admin-reopen notice
+      const prevCompleter =
+        typeof payload.previousCompletedBy === 'string'
+          ? payload.previousCompletedBy.trim()
+          : '';
+      if (prevCompleter && prevCompleter !== auth.userId) {
+        const roleRes = await fetch(
+          `${cfg.origin}/rest/v1/user_roles?select=role&user_id=eq.${encodeURIComponent(auth.userId)}&role=eq.master&limit=1`,
+          { headers: srHeaders }
+        ).catch(() => null);
+        const roleRows = roleRes && roleRes.ok ? ((await roleRes.json().catch(() => [])) as Array<{ role: string }>) : [];
+        if (roleRows.length > 0) {
+          notifiedRecipients.add(prevCompleter);
+          notificationsToInsert.push({
+            user_id: prevCompleter,
+            type: 'general',
+            title: 'أعاد المسؤول فتح مهمة أنجزتها',
+            body: `أعاد ${actorLabel} (المسؤول) فتح المهمة: ${taskTitle}`,
+            url: deepUrl,
+            entity_type: 'task',
+            entity_id: payload.entityId,
+            created_by: auth.userId,
+          });
+        }
+      }
+    } else {
+      // 1. Targeted Assignment notification -> ONLY the assigned user (by user_id), never the actor
+      const ownerChanged =
+        payload.action === 'created' ||
+        (payload.ownerId && payload.ownerId !== payload.previousOwnerId);
 
-    if (ownerChanged && typeof payload.ownerId === 'number') {
-      const assignee = members.find((m) => m.id === payload.ownerId);
-      if (assignee?.auth_user_id && assignee.auth_user_id !== auth.userId) {
-        notifiedRecipients.add(assignee.auth_user_id);
+      if (ownerChanged && typeof payload.ownerId === 'number') {
+        const assignee = members.find((m) => m.id === payload.ownerId);
+        if (assignee?.auth_user_id && assignee.auth_user_id !== auth.userId) {
+          notifiedRecipients.add(assignee.auth_user_id);
+          notificationsToInsert.push({
+            user_id: assignee.auth_user_id,
+            type: 'assignment',
+            title: `مهمة مسندة إليك في ${sectionLabel}`,
+            body: `${taskTitle} — أضافها ${actorLabel}`,
+            url: deepUrl,
+            entity_type: 'task',
+            entity_id: payload.entityId,
+            created_by: auth.userId,
+          });
+        }
+      }
+
+      // 2. Targeted Mention notifications -> ONLY mentioned user_id(s), never self, no duplicate with assignment
+      const mentioned = extractMentionedUserIds(taskTitle, members, auth.userId);
+      for (const m of mentioned) {
+        if (notifiedRecipients.has(m.userId)) continue;
+        notifiedRecipients.add(m.userId);
+        const assigneeName =
+          typeof payload.ownerId === 'number'
+            ? members.find((x) => x.id === payload.ownerId)?.name
+            : null;
+        const ownerSuffix = assigneeName ? ` (المسؤول: ${assigneeName})` : '';
         notificationsToInsert.push({
-          user_id: assignee.auth_user_id,
-          type: 'assignment',
-          title: `مهمة مسندة إليك في ${sectionLabel}`,
-          body: `${taskTitle} — أضافها ${actorLabel}`,
+          user_id: m.userId,
+          type: 'mention',
+          title: `ذكرك ${actorLabel} في مهمة (${sectionLabel})`,
+          body: `${taskTitle}${ownerSuffix}`,
           url: deepUrl,
           entity_type: 'task',
           entity_id: payload.entityId,
           created_by: auth.userId,
         });
       }
-    }
-
-    // 2. Targeted Mention notifications -> ONLY mentioned user_id(s), never self, no duplicate with assignment
-    const mentioned = extractMentionedUserIds(taskTitle, members, auth.userId);
-    for (const m of mentioned) {
-      if (notifiedRecipients.has(m.userId)) continue;
-      notifiedRecipients.add(m.userId);
-      const assigneeName =
-        typeof payload.ownerId === 'number'
-          ? members.find((x) => x.id === payload.ownerId)?.name
-          : null;
-      const ownerSuffix = assigneeName ? ` (المسؤول: ${assigneeName})` : '';
-      notificationsToInsert.push({
-        user_id: m.userId,
-        type: 'mention',
-        title: `ذكرك ${actorLabel} في مهمة (${sectionLabel})`,
-        body: `${taskTitle}${ownerSuffix}`,
-        url: deepUrl,
-        entity_type: 'task',
-        entity_id: payload.entityId,
-        created_by: auth.userId,
-      });
     }
   } else if (payload.entityType === 'note') {
     const noteBody = (payload.body || '').trim().slice(0, 220);

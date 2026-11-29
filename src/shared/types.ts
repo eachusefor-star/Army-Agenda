@@ -3,10 +3,20 @@ export type TaskStatus = 'todo' | 'doing' | 'done';
 export type NoteType = 'general' | 'important';
 export type NotificationType = 'reminder' | 'mention' | 'assignment' | 'general';
 
+export type UserRole = 'master' | 'member';
+
 export interface Member {
   id: number;
   name: string;
   auth_user_id?: string | null;
+}
+
+export interface UserProfile {
+  user_id: string;
+  display_name: string;
+  email?: string | null;
+  avatar_initial?: string | null;
+  member_id?: number | null;
 }
 
 export interface TaskLogItem {
@@ -18,10 +28,42 @@ export interface TaskLogItem {
   status: TaskStatus;
   done_by: number | null;
   done_at: string | null;
+  completed_by?: string | null;
+  completed_at?: string | null;
+  reopened_by_admin_at?: string | null;
+  reopened_by_admin_user_id?: string | null;
   position: number;
   is_active: boolean;
   remind_at?: string | null;
   reminder_sent_at?: string | null;
+}
+
+export type AdminActionType =
+  | 'reopen_done_task'
+  | 'edit_done_task'
+  | 'reassign_done_task'
+  | 'delete_done_task';
+
+export interface AdminActionRecord {
+  id: string;
+  master_user_id: string;
+  task_id: string | null;
+  task_ref_id: string;
+  action: AdminActionType;
+  old_values: Record<string, unknown>;
+  new_values: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface TaskStatusLogRecord {
+  id: string;
+  task_id: string;
+  log_date: string | null;
+  user_id: string | null;
+  old_status: TaskStatus | null;
+  new_status: TaskStatus;
+  is_admin_override: boolean;
+  created_at: string;
 }
 
 export interface NoteItem {
@@ -74,6 +116,7 @@ export interface DayDataResponse {
   date: string;
   isToday: boolean;
   members: Member[];
+  profiles?: UserProfile[];
   dean: TaskLogItem[];
   daily: TaskLogItem[];
 }
@@ -201,6 +244,44 @@ export function getMemberName(
 ): string {
   if (!id) return '—';
   return members.find((m) => m.id === id)?.name ?? '—';
+}
+
+/**
+ * Resolves a human-friendly display name for a Supabase auth.users(id) UUID:
+ * 1. Linked team member name (via members.auth_user_id or profiles.member_id)
+ * 2. Profile display_name
+ * 3. Email prefix fallback (before '@')
+ * 4. Optional fallback member ID (for legacy rows predating completion ownership)
+ */
+export function resolveUserDisplayName(
+  userId: string | null | undefined,
+  profiles: readonly UserProfile[] = [],
+  members: readonly Member[] = TEAM_MEMBERS,
+  fallbackMemberId?: number | null
+): string {
+  if (userId) {
+    const linkedMember = members.find((m) => m.auth_user_id === userId);
+    if (linkedMember?.name) return linkedMember.name;
+
+    const profile = profiles.find((p) => p.user_id === userId);
+    if (profile) {
+      if (profile.member_id) {
+        const m = members.find((x) => x.id === profile.member_id);
+        if (m?.name) return m.name;
+      }
+      if (profile.display_name && profile.display_name.trim()) {
+        return profile.display_name.trim();
+      }
+      if (profile.email && profile.email.includes('@')) {
+        return profile.email.split('@')[0];
+      }
+    }
+  }
+  if (fallbackMemberId) {
+    const m = members.find((x) => x.id === fallbackMemberId);
+    if (m?.name) return m.name;
+  }
+  return 'عضو بالفريق';
 }
 
 /**

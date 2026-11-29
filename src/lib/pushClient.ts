@@ -321,12 +321,13 @@ export async function sendTestPushToMyDevices(): Promise<TestPushResponse> {
 export async function triggerServerNotificationEvent(payload: {
   entityType: 'task' | 'note';
   entityId: string;
-  action: 'created' | 'updated';
+  action: 'created' | 'updated' | 'completed' | 'admin_reopened';
   title?: string;
   body?: string;
   list?: 'dean' | 'daily';
   ownerId?: number | null;
   previousOwnerId?: number | null;
+  previousCompletedBy?: string | null;
 }): Promise<void> {
   try {
     const headers = await getActiveAuthHeaders();

@@ -14,13 +14,18 @@ import {
   LogOut,
   Moon,
   Plus,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
   StickyNote,
   Sun,
 } from 'lucide-react';
 import { MotionConfig } from 'motion/react';
 import { useCallback, useEffect, useState } from 'react';
 import { Toaster, toast } from 'sonner';
+import { AdminAuditSheet } from './components/AdminAuditSheet';
 import { AuthGate } from './components/AuthGate';
+import { BottomSheet } from './components/BottomSheet';
 import { ChecklistView } from './components/ChecklistView';
 import { HistoryExportView } from './components/HistoryExportView';
 import { NoteFormSheet } from './components/NoteFormSheet';
@@ -36,13 +41,14 @@ import { useTheme } from './hooks/useTheme';
 import { api, setAuthToken } from './lib/api';
 import { isSupabaseEnabled, supabase } from './lib/supabase';
 import { formatArabicDate, toArabicNumber } from './shared/cairoTime';
-import type {
-  DayDataResponse,
-  NoteItem,
-  NoteType,
-  TaskListType,
-  TaskLogItem,
-  TaskStatus,
+import {
+  resolveUserDisplayName,
+  type DayDataResponse,
+  type NoteItem,
+  type NoteType,
+  type TaskListType,
+  type TaskLogItem,
+  type TaskStatus,
 } from './shared/types';
 
 type ActiveTab = 'dean' | 'daily' | 'notes' | 'history';
@@ -93,9 +99,16 @@ function AgendaApp() {
   // Sheets state
   const [taskSheetOpen, setTaskSheetOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<TaskLogItem | null>(null);
+  const [editingTaskIsOverride, setEditingTaskIsOverride] = useState(false);
+  const [reopenTarget, setReopenTarget] = useState<{
+    item: TaskLogItem;
+    isAdminOverride: boolean;
+  } | null>(null);
+  const [deleteOverrideTarget, setDeleteOverrideTarget] = useState<TaskLogItem | null>(null);
   const [noteSheetOpen, setNoteSheetOpen] = useState(false);
   const [editingNote, setEditingNote] = useState<NoteItem | null>(null);
   const [notifSheetOpen, setNotifSheetOpen] = useState(false);
+  const [auditSheetOpen, setAuditSheetOpen] = useState(false);
 
   // Auth status query
   const authQuery = useQuery({
@@ -144,6 +157,8 @@ function AgendaApp() {
 
   const deanTasks = dayQuery.data?.dean ?? [];
   const dailyTasks = dayQuery.data?.daily ?? [];
+  const dayMembers = dayQuery.data?.members ?? [];
+  const dayProfiles = dayQuery.data?.profiles ?? [];
   const notes = notesQuery.data?.notes ?? [];
 
   const allTodayTasks = [...deanTasks, ...dailyTasks];
@@ -164,6 +179,7 @@ function AgendaApp() {
   }, []);
 
   const currentUserId = authQuery.data?.userId ?? null;
+  const isMaster = Boolean(authQuery.data?.isMaster);
 
   // Server-side Web Push subscription manager & in-app Notification Center
   const notifications = useNotifications({
@@ -183,30 +199,37 @@ function AgendaApp() {
   // ---------------------------------------------------------------------------
 
   const statusMutation = useMutation({
-    mutationFn: (vars: { taskId: string; status: TaskStatus; done_by?: number | null }) =>
+    mutationFn: (vars: { taskId: string; status: TaskStatus }) =>
       api.updateLog(vars.taskId, {
         log_date: todayDate,
         status: vars.status,
-        done_by: vars.done_by,
       }),
     onMutate: async (vars) => {
       await qc.cancelQueries({ queryKey: ['day', todayDate] });
       const previous = qc.getQueryData<DayDataResponse>(['day', todayDate]);
       if (previous) {
+        const nowIso = new Date().toISOString();
         const updateList = (arr: TaskLogItem[]) =>
           arr.map((item) => {
             if (item.task_id !== vars.taskId) return item;
-            const nextDoneBy =
-              vars.status === 'done'
-                ? (vars.done_by ?? item.done_by ?? item.owner_id)
-                : null;
-            const nextDoneAt =
-              vars.status === 'done' ? (item.done_at ?? new Date().toISOString()) : null;
+            const becomingDone = vars.status === 'done';
+            const reopeningByAdmin =
+              item.status === 'done' &&
+              !becomingDone &&
+              isMaster &&
+              Boolean(item.completed_by) &&
+              item.completed_by !== currentUserId;
             return {
               ...item,
               status: vars.status,
-              done_by: nextDoneBy,
-              done_at: nextDoneAt,
+              completed_by: becomingDone ? currentUserId : null,
+              completed_at: becomingDone ? nowIso : null,
+              done_at: becomingDone ? nowIso : null,
+              reopened_by_admin_at: becomingDone
+                ? null
+                : reopeningByAdmin
+                  ? nowIso
+                  : item.reopened_by_admin_at,
             };
           });
 
@@ -218,9 +241,24 @@ function AgendaApp() {
       }
       return { previous };
     },
-    onError: (_err, _vars, ctx) => {
+    onSuccess: (_data, vars) => {
+      if (vars.status !== 'done' && reopenTarget?.item.task_id === vars.taskId) {
+        toast.success(
+          reopenTarget.isAdminOverride
+            ? 'تمت إعادة فتح المهمة (تجاوز الإدارة) وتسجيل الإجراء في السجل.'
+            : 'تمت إعادة فتح المهمة.'
+        );
+        setReopenTarget(null);
+      }
+      void qc.invalidateQueries({ queryKey: ['admin-audit-logs'] });
+    },
+    onError: (err, _vars, ctx) => {
       if (ctx?.previous) qc.setQueryData(['day', todayDate], ctx.previous);
-      toast.error('تعذر تحديث حالة المهمة، تم التراجع عن التغيير.');
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'تعذر تحديث حالة المهمة، تم التراجع عن التغيير.'
+      );
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['day', todayDate] });
@@ -237,6 +275,7 @@ function AgendaApp() {
     onSuccess: () => {
       setTaskSheetOpen(false);
       setEditingTask(null);
+      setEditingTaskIsOverride(false);
       toast.success('تمت إضافة المهمة بنجاح.');
       void qc.invalidateQueries({ queryKey: ['day', todayDate] });
     },
@@ -283,11 +322,13 @@ function AgendaApp() {
     onSuccess: () => {
       setTaskSheetOpen(false);
       setEditingTask(null);
+      setEditingTaskIsOverride(false);
       toast.success('تم حفظ التعديل.');
+      void qc.invalidateQueries({ queryKey: ['admin-audit-logs'] });
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (err, _vars, ctx) => {
       if (ctx?.previous) qc.setQueryData(['day', todayDate], ctx.previous);
-      toast.error('تعذر تعديل المهمة.');
+      toast.error(err instanceof Error ? err.message : 'تعذر تعديل المهمة.');
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['day', todayDate] });
@@ -309,6 +350,8 @@ function AgendaApp() {
       return { previous };
     },
     onSuccess: (_res, task) => {
+      setDeleteOverrideTarget(null);
+      void qc.invalidateQueries({ queryKey: ['admin-audit-logs'] });
       toast('تم حذف المهمة من الجدول اليومي', {
         description: task.title_snapshot,
         action: {
@@ -323,9 +366,9 @@ function AgendaApp() {
         duration: 6000,
       });
     },
-    onError: (_err, _task, ctx) => {
+    onError: (err, _task, ctx) => {
       if (ctx?.previous) qc.setQueryData(['day', todayDate], ctx.previous);
-      toast.error('تعذر حذف المهمة.');
+      toast.error(err instanceof Error ? err.message : 'تعذر حذف المهمة.');
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['day', todayDate] });
@@ -684,13 +727,33 @@ function AgendaApp() {
             )}
           </button>
 
-          {authQuery.data?.email && (
-            <div
-              className="w-full px-3.5 pt-1 text-[11px] text-[#6B7776] dark:text-[#8E9F9E] truncate"
-              dir="ltr"
-              title={authQuery.data.email}
+          {isMaster && (
+            <button
+              type="button"
+              onClick={() => setAuditSheetOpen(true)}
+              className="w-full min-h-[44px] px-3.5 rounded-xl text-sm font-medium text-[#966114] dark:text-[#ECC06D] bg-[#B7791F]/10 hover:bg-[#B7791F]/16 dark:bg-[#D69E2E]/15 dark:hover:bg-[#D69E2E]/22 flex items-center justify-between gap-2 transition-colors cursor-pointer"
             >
-              {authQuery.data.email}
+              <span className="flex items-center gap-2.5 min-w-0">
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span className="truncate">سجل تدقيق الإدارة</span>
+              </span>
+              <span className="text-[10px] font-display font-bold shrink-0">ماستر</span>
+            </button>
+          )}
+
+          {(authQuery.data?.displayName || authQuery.data?.email) && (
+            <div className="w-full px-3.5 pt-1 flex items-center justify-between gap-2">
+              <span
+                className="text-[11px] text-[#6B7776] dark:text-[#8E9F9E] truncate"
+                title={authQuery.data.email || undefined}
+              >
+                {authQuery.data.displayName || authQuery.data.email}
+              </span>
+              {isMaster && (
+                <span className="px-1.5 py-0.5 rounded-md bg-[#B7791F]/15 text-[#966114] dark:text-[#ECC06D] text-[10px] font-display font-bold shrink-0">
+                  Master
+                </span>
+              )}
             </div>
           )}
 
@@ -742,6 +805,18 @@ function AgendaApp() {
 
           <div className="flex items-center gap-0.5 shrink-0">
             <PWAInstallButton variant="compact" />
+
+            {isMaster && (
+              <button
+                type="button"
+                onClick={() => setAuditSheetOpen(true)}
+                aria-label="سجل تدقيق الإدارة"
+                title="سجل تدقيق الإدارة (ماستر)"
+                className="min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#966114] dark:text-[#ECC06D] hover:bg-[#B7791F]/12 transition-colors cursor-pointer"
+              >
+                <ShieldCheck className="w-5 h-5" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -810,31 +885,38 @@ function AgendaApp() {
             <ChecklistView
               list="dean"
               title="استقبال العميد"
-              subtitle="تجهيزات ومهام الاستقبال اليومية — تتجدد تلقائياً منتصف الليل بتوقيت القاهرة."
+              subtitle="تجهيزات ومهام الاستقبال — المهام المنجزة تبقى مقفولة حتى إعادة فتحها يدوياً."
               items={deanTasks}
+              members={dayMembers}
+              profiles={dayProfiles}
+              currentUserId={currentUserId}
+              isMaster={isMaster}
               isLoading={dayQuery.isLoading}
               onAddClick={() => {
                 setEditingTask(null);
+                setEditingTaskIsOverride(false);
                 setTaskSheetOpen(true);
               }}
-              onEditClick={(item) => {
+              onEditClick={(item, isOverride) => {
                 setEditingTask(item);
+                setEditingTaskIsOverride(isOverride);
                 setTaskSheetOpen(true);
               }}
-              onDelete={(item) => deleteTaskMutation.mutate(item)}
+              onDelete={(item, isOverride) => {
+                if (isOverride) {
+                  setDeleteOverrideTarget(item);
+                } else {
+                  deleteTaskMutation.mutate(item);
+                }
+              }}
               onStatusChange={(item, nextStatus) =>
                 statusMutation.mutate({
                   taskId: item.task_id,
                   status: nextStatus,
-                  done_by: nextStatus === 'done' ? item.owner_id : null,
                 })
               }
-              onDoneByChange={(item, doneBy) =>
-                statusMutation.mutate({
-                  taskId: item.task_id,
-                  status: 'done',
-                  done_by: doneBy,
-                })
+              onRequestReopen={(item, isOverride) =>
+                setReopenTarget({ item, isAdminOverride: isOverride })
               }
               onReorder={(orderedIds) => reorderMutation.mutate({ list: 'dean', orderedIds })}
             />
@@ -844,31 +926,38 @@ function AgendaApp() {
             <ChecklistView
               list="daily"
               title="المهام اليومية"
-              subtitle="الروتين اليومي المتكرر للفريق — جاهز كل صباح بدون إعادة كتابة."
+              subtitle="الروتين اليومي للفريق — المهام المفتوحة تتجدد يومياً والمنجزة تبقى مقفولة."
               items={dailyTasks}
+              members={dayMembers}
+              profiles={dayProfiles}
+              currentUserId={currentUserId}
+              isMaster={isMaster}
               isLoading={dayQuery.isLoading}
               onAddClick={() => {
                 setEditingTask(null);
+                setEditingTaskIsOverride(false);
                 setTaskSheetOpen(true);
               }}
-              onEditClick={(item) => {
+              onEditClick={(item, isOverride) => {
                 setEditingTask(item);
+                setEditingTaskIsOverride(isOverride);
                 setTaskSheetOpen(true);
               }}
-              onDelete={(item) => deleteTaskMutation.mutate(item)}
+              onDelete={(item, isOverride) => {
+                if (isOverride) {
+                  setDeleteOverrideTarget(item);
+                } else {
+                  deleteTaskMutation.mutate(item);
+                }
+              }}
               onStatusChange={(item, nextStatus) =>
                 statusMutation.mutate({
                   taskId: item.task_id,
                   status: nextStatus,
-                  done_by: nextStatus === 'done' ? item.owner_id : null,
                 })
               }
-              onDoneByChange={(item, doneBy) =>
-                statusMutation.mutate({
-                  taskId: item.task_id,
-                  status: 'done',
-                  done_by: doneBy,
-                })
+              onRequestReopen={(item, isOverride) =>
+                setReopenTarget({ item, isAdminOverride: isOverride })
               }
               onReorder={(orderedIds) => reorderMutation.mutate({ list: 'daily', orderedIds })}
             />
@@ -954,10 +1043,12 @@ function AgendaApp() {
         open={taskSheetOpen}
         list={editingTask ? editingTask.list : currentTaskList}
         editingTask={editingTask}
+        isAdminOverride={editingTaskIsOverride}
         submitting={createTaskMutation.isPending || updateTaskMutation.isPending}
         onClose={() => {
           setTaskSheetOpen(false);
           setEditingTask(null);
+          setEditingTaskIsOverride(false);
         }}
         onSubmit={(values) => {
           if (editingTask) {
@@ -976,6 +1067,131 @@ function AgendaApp() {
             });
           }
         }}
+      />
+
+      {/* Reopen Confirmation Sheet (Normal Completer & Master Admin Override) */}
+      <BottomSheet
+        open={Boolean(reopenTarget)}
+        onClose={() => setReopenTarget(null)}
+        title={
+          reopenTarget?.isAdminOverride
+            ? 'تأكيد إعادة الفتح (تجاوز الإدارة)'
+            : 'تأكيد إعادة فتح المهمة'
+        }
+        subtitle={reopenTarget?.item.title_snapshot}
+      >
+        {reopenTarget && (
+          <div className="space-y-4">
+            {reopenTarget.isAdminOverride ? (
+              <div className="rounded-2xl border border-[#B7791F]/35 bg-[#B7791F]/10 dark:bg-[#D69E2E]/15 p-3.5 flex items-start gap-2.5 text-xs text-[#966114] dark:text-[#ECC06D] leading-relaxed">
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  أنت تستخدم صلاحية <strong>تجاوز الإدارة (Master)</strong> لإعادة فتح مهمة أنجزها{' '}
+                  <strong>
+                    {resolveUserDisplayName(
+                      reopenTarget.item.completed_by,
+                      dayProfiles,
+                      dayMembers,
+                      reopenTarget.item.done_by
+                    )}
+                  </strong>
+                  . سيتم تسجيل هذا الإجراء تلقائياً في سجل تدقيق الإدارة وإشعار العضو المنجز.
+                </span>
+              </div>
+            ) : (
+              <p className="text-sm text-[#6B7776] dark:text-[#96A8A7] leading-relaxed">
+                ستعود المهمة إلى حالة <strong>«لسه»</strong> وسيُفتح قفل التعديل عليها لجميع أعضاء الفريق حتى يتم إنجازها مجدداً.
+              </p>
+            )}
+
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={statusMutation.isPending}
+                onClick={() => {
+                  statusMutation.mutate({
+                    taskId: reopenTarget.item.task_id,
+                    status: 'todo',
+                  });
+                }}
+                className={`flex-1 min-h-[46px] px-4 py-2.5 rounded-xl font-display font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 ${
+                  reopenTarget.isAdminOverride
+                    ? 'bg-[#B7791F] hover:bg-[#966114] text-white'
+                    : 'bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818]'
+                }`}
+              >
+                <RotateCcw className="w-4 h-4 shrink-0" />
+                <span>
+                  {statusMutation.isPending
+                    ? 'جاري إعادة الفتح...'
+                    : reopenTarget.isAdminOverride
+                      ? 'تأكيد إعادة الفتح (تجاوز الإدارة)'
+                      : 'نعم، أعد فتح المهمة'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setReopenTarget(null)}
+                className="min-h-[46px] px-4 py-2.5 rounded-xl border border-[#E6E0D4] dark:border-[#28373A] text-sm font-medium text-[#6B7776] dark:text-[#96A8A7] hover:bg-[#F7F4EE] dark:hover:bg-[#1F2C2F] transition-colors cursor-pointer"
+              >
+                إلغاء
+              </button>
+            </div>
+          </div>
+        )}
+      </BottomSheet>
+
+      {/* Master Admin Override Delete Confirmation Sheet */}
+      <BottomSheet
+        open={Boolean(deleteOverrideTarget)}
+        onClose={() => setDeleteOverrideTarget(null)}
+        title="تأكيد حذف مهمة منجزة (تجاوز الإدارة)"
+        subtitle={deleteOverrideTarget?.title_snapshot}
+      >
+        {deleteOverrideTarget && (
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-[#C2410C]/35 bg-[#C2410C]/10 dark:bg-[#EA580C]/15 p-3.5 flex items-start gap-2.5 text-xs text-[#A53508] dark:text-[#FDBA8C] leading-relaxed">
+              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                هذه المهمة أنجزها{' '}
+                <strong>
+                  {resolveUserDisplayName(
+                    deleteOverrideTarget.completed_by,
+                    dayProfiles,
+                    dayMembers,
+                    deleteOverrideTarget.done_by
+                  )}
+                </strong>
+                . حذفها بصلاحية <strong>تجاوز الإدارة</strong> سيتم تسجيله في سجل التدقيق.
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={deleteTaskMutation.isPending}
+                onClick={() => deleteTaskMutation.mutate(deleteOverrideTarget)}
+                className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-[#C2410C] hover:bg-[#A53508] text-white font-display font-bold text-sm transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {deleteTaskMutation.isPending ? 'جاري الحذف...' : 'تأكيد الحذف (تجاوز الإدارة)'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeleteOverrideTarget(null)}
+                className="min-h-[46px] px-4 py-2.5 rounded-xl border border-[#E6E0D4] dark:border-[#28373A] text-sm font-medium text-[#6B7776] dark:text-[#96A8A7] hover:bg-[#F7F4EE] dark:hover:bg-[#1F2C2F] transition-colors cursor-pointer"
+              >
+                إلغاء
+              </button>
+            </div>
+          </div>
+        )}
+      </BottomSheet>
+
+      {/* Master-Only Audit Log Sheet */}
+      <AdminAuditSheet
+        open={auditSheetOpen}
+        onClose={() => setAuditSheetOpen(false)}
+        isMaster={isMaster}
       />
 
       <NoteFormSheet

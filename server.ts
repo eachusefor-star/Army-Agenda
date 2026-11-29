@@ -34,6 +34,8 @@ import {
   getAvailableHistoryDates,
   getDayLogs,
   getExportData,
+  getLocalAdminAuditLogs,
+  getLocalProfiles,
   getMembers,
   getNotificationById,
   getNotificationPreferences,
@@ -42,6 +44,7 @@ import {
   markAllNotificationsRead,
   markNotificationPushSent,
   markNotificationRead,
+  OwnershipError,
   pingDatabase,
   reorderTasks,
   restoreNote,
@@ -844,9 +847,14 @@ app.get('/api/days/:date', requireAuth, (req: AuthedRequest, res) => {
     date: dateParam,
     isToday,
     members: getMembers(),
+    profiles: getLocalProfiles(),
     dean: logs.filter((l) => l.list === 'dean'),
     daily: logs.filter((l) => l.list === 'daily'),
   });
+});
+
+app.get('/api/audit-logs', requireAuth, (_req: AuthedRequest, res) => {
+  res.json(getLocalAdminAuditLogs());
 });
 
 app.post('/api/tasks', requireAuth, (req: AuthedRequest, res) => {
@@ -907,11 +915,25 @@ app.patch('/api/tasks/:id', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
 
-  const result = updateTask(req.params.id, {
-    title: parsed.data.title,
-    owner_id: parsed.data.owner_id,
-    remind_at: parsed.data.remind_at === '' ? null : parsed.data.remind_at,
-  });
+  const actorUserId = resolveLocalUserId(req);
+  let result;
+  try {
+    result = updateTask(
+      req.params.id,
+      {
+        title: parsed.data.title,
+        owner_id: parsed.data.owner_id,
+        remind_at: parsed.data.remind_at === '' ? null : parsed.data.remind_at,
+      },
+      actorUserId
+    );
+  } catch (err) {
+    if (err instanceof OwnershipError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    throw err;
+  }
   if (!result.updated) {
     res.status(404).json({ error: 'المهمة غير موجودة.' });
     return;
@@ -933,7 +955,7 @@ app.patch('/api/tasks/:id', requireAuth, (req: AuthedRequest, res) => {
       ownerId: result.ownerId,
       previousOwnerId: result.previousOwnerId,
       action: 'updated',
-      actorUserId: resolveLocalUserId(req),
+      actorUserId,
     });
   }
 
@@ -942,7 +964,17 @@ app.patch('/api/tasks/:id', requireAuth, (req: AuthedRequest, res) => {
 
 app.delete('/api/tasks/:id', requireAuth, (req: AuthedRequest, res) => {
   const clientId = typeof req.headers['x-client-id'] === 'string' ? req.headers['x-client-id'] : undefined;
-  const result = softDeleteTask(req.params.id);
+  const actorUserId = resolveLocalUserId(req);
+  let result;
+  try {
+    result = softDeleteTask(req.params.id, actorUserId);
+  } catch (err) {
+    if (err instanceof OwnershipError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    throw err;
+  }
   if (!result.deleted) {
     res.status(404).json({ error: 'المهمة غير موجودة.' });
     return;
@@ -985,14 +1017,63 @@ app.patch('/api/logs/:taskId', requireAuth, (req: AuthedRequest, res) => {
     res.status(400).json({ error: 'الأيام السابقة للعرض فقط ولا يمكن تعديلها.' });
     return;
   }
-  const updated = updateTaskLog(req.params.taskId, targetDate, {
-    status: parsed.data.status,
-    done_by: parsed.data.done_by,
-  });
-  if (!updated) {
+  const actorUserId = resolveLocalUserId(req);
+  let outcome;
+  try {
+    outcome = updateTaskLog(
+      req.params.taskId,
+      targetDate,
+      { status: parsed.data.status },
+      actorUserId
+    );
+  } catch (err) {
+    if (err instanceof OwnershipError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    throw err;
+  }
+  if (!outcome) {
     res.status(404).json({ error: 'سجل المهمة غير موجود.' });
     return;
   }
+
+  const updated = outcome.item;
+  const actorMemberId = Number(actorUserId.replace('member-', '')) || 1;
+  const actorName = getMemberName(actorMemberId);
+  const deepUrl = `/?tab=${updated.list}&task=${encodeURIComponent(updated.task_id)}`;
+
+  if (outcome.transition === 'completed') {
+    const assigneeUserId = memberIdToLocalUserId(updated.owner_id);
+    if (assigneeUserId !== actorUserId) {
+      void createAndDeliverTargetedNotification({
+        userId: assigneeUserId,
+        type: 'general',
+        title: `أنجز ${actorName} مهمتك`,
+        body: `${actorName} أنجز مهمتك: ${updated.title_snapshot}`,
+        url: deepUrl,
+        entityType: 'task',
+        entityId: updated.task_id,
+        createdBy: actorUserId,
+      });
+    }
+  } else if (
+    outcome.transition === 'admin_reopened' &&
+    outcome.previousCompletedBy &&
+    outcome.previousCompletedBy !== actorUserId
+  ) {
+    void createAndDeliverTargetedNotification({
+      userId: outcome.previousCompletedBy,
+      type: 'general',
+      title: 'أعاد المسؤول فتح مهمة أنجزتها',
+      body: `أعاد ${actorName} (المسؤول) فتح المهمة: ${updated.title_snapshot}`,
+      url: deepUrl,
+      entityType: 'task',
+      entityId: updated.task_id,
+      createdBy: actorUserId,
+    });
+  }
+
   broadcastSyncEvent({
     type: 'logs:changed',
     action: 'updated',

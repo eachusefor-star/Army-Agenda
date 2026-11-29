@@ -1,7 +1,9 @@
 import type {
+  AdminActionRecord,
   DayDataResponse,
   ExportDataResponse,
   HistoryResponse,
+  Member,
   NoteItem,
   NoteType,
   NotificationPreferences,
@@ -9,6 +11,9 @@ import type {
   TaskListType,
   TaskLogItem,
   TaskStatus,
+  TaskStatusLogRecord,
+  UserProfile,
+  UserRole,
 } from '../shared/types';
 import { isSupabaseEnabled } from './supabase';
 import { supabaseApi } from './supabaseApi';
@@ -60,11 +65,15 @@ export interface AuthStatusResponse {
   authenticated: boolean;
   userId?: string | null;
   email: string | null;
+  displayName?: string | null;
+  role?: UserRole;
+  isMaster?: boolean;
   mode: 'team' | 'preview' | null;
   configured: boolean;
   previewAllowed: boolean;
   hintEmail: string | null;
   missingSupabaseConfig?: boolean;
+  supportsIndividualSignUp?: boolean;
 }
 
 async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
@@ -127,17 +136,28 @@ const expressApi = {
       }
       const data = (await response.json()) as AuthStatusResponse;
       const memberId = getSelectedMemberId() ?? 1;
-      return { ...data, userId: data.authenticated ? `member-${memberId}` : null };
+      const fallbackRole: UserRole = data.role ?? (memberId === 1 ? 'master' : 'member');
+      return {
+        ...data,
+        userId: data.authenticated ? `member-${memberId}` : null,
+        role: fallbackRole,
+        isMaster: fallbackRole === 'master',
+        supportsIndividualSignUp: false,
+      };
     } catch {
       return {
         authenticated: false,
         userId: null,
         email: null,
+        displayName: null,
+        role: 'member',
+        isMaster: false,
         mode: null,
         configured: false,
         previewAllowed: false,
         hintEmail: null,
         missingSupabaseConfig: true,
+        supportsIndividualSignUp: false,
       };
     }
   },
@@ -146,6 +166,21 @@ const expressApi = {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     }),
+  signUp: async (payload: {
+    email: string;
+    password: string;
+    memberId?: number | null;
+    displayName?: string;
+  }) => {
+    const res = await apiFetch<{ ok: boolean; email: string; mode: 'team'; token: string }>(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        body: JSON.stringify({ email: payload.email, password: payload.password }),
+      }
+    );
+    return { ...res, needsEmailConfirmation: false };
+  },
   login: (email: string, password: string) =>
     apiFetch<{ ok: boolean; email: string; mode: 'team'; token: string }>('/api/auth/login', {
       method: 'POST',
@@ -275,6 +310,13 @@ const expressApi = {
     return { ok: true };
   },
   getMyBoundMemberId: async (): Promise<number | null> => getSelectedMemberId(),
+  getAdminAuditLogs: () =>
+    apiFetch<{
+      actions: AdminActionRecord[];
+      statusLogs: TaskStatusLogRecord[];
+      profiles: UserProfile[];
+      members: Member[];
+    }>('/api/audit-logs'),
 };
 
 // Automatically uses Supabase when VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY are configured,

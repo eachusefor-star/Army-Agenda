@@ -1,4 +1,4 @@
-import { Clock, X } from 'lucide-react';
+import { Clock, ShieldAlert, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { TEAM_MEMBERS, type TaskListType, type TaskLogItem } from '../shared/types';
 import { BottomSheet } from './BottomSheet';
@@ -8,6 +8,7 @@ interface TaskFormSheetProps {
   open: boolean;
   list: TaskListType;
   editingTask: TaskLogItem | null;
+  isAdminOverride?: boolean;
   submitting: boolean;
   onClose: () => void;
   onSubmit: (values: { title: string; owner_id: number; remind_at: string | null }) => void;
@@ -32,6 +33,7 @@ export function TaskFormSheet({
   open,
   list,
   editingTask,
+  isAdminOverride = false,
   submitting,
   onClose,
   onSubmit,
@@ -82,10 +84,18 @@ export function TaskFormSheet({
       subtitle={
         editingTask
           ? 'التعديل يتحدث في جدول اليوم والأيام القادمة مع الحفاظ على سجل الأيام السابقة.'
-          : 'المهمة تضاف بشكل دائم وتبدأ تلقائياً بحالة «لسه» كل يوم منتصف الليل.'
+          : 'المهمة المفتوحة تتجدد يومياً، والمهام المنجزة تبقى مقفولة حتى إعادة فتحها يدوياً.'
       }
     >
       <form onSubmit={handleSubmit} className="space-y-4">
+        {isAdminOverride && (
+          <div className="rounded-xl border border-[#B7791F]/35 bg-[#B7791F]/10 dark:bg-[#D69E2E]/15 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-[#966114] dark:text-[#ECC06D]">
+            <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              <strong>تجاوز الإدارة:</strong> أنت تعدّل مهمة منجزة بواسطة عضو آخر. سيتم تسجيل هذا التعديل تلقائياً في سجل تدقيق الإدارة.
+            </span>
+          </div>
+        )}
         <div>
           <label
             htmlFor="task-title-input"

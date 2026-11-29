@@ -52,6 +52,22 @@ export function useRealtimeSync({ enabled, userId }: UseRealtimeSyncOptions) {
         )
         .on(
           'postgres_changes',
+          { event: '*', schema: 'public', table: 'profiles' },
+          () => {
+            void queryClient.invalidateQueries({ queryKey: ['day'] });
+            void queryClient.invalidateQueries({ queryKey: ['auth-status'] });
+            void queryClient.invalidateQueries({ queryKey: ['admin-audit-logs'] });
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'admin_actions' },
+          () => {
+            void queryClient.invalidateQueries({ queryKey: ['admin-audit-logs'] });
+          }
+        )
+        .on(
+          'postgres_changes',
           {
             event: '*',
             schema: 'public',
