@@ -6,7 +6,7 @@ import {
   verifyInternalServerAuth,
   type ServerNotificationType,
   type VercelResponse,
-} from '../_pushUtils';
+} from '../_pushUtils.js';
 
 interface InternalSendBody {
   notificationId?: string;
@@ -27,10 +27,11 @@ export default async function handler(
   req: IncomingMessage & { body?: unknown },
   res: VercelResponse
 ): Promise<void> {
-  if (req.method !== 'POST') {
-    sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
-    return;
-  }
+  try {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
+      return;
+    }
 
   if (!verifyInternalServerAuth(req, { allowCronSecret: true })) {
     sendJson(res, 403, {
@@ -83,4 +84,9 @@ export default async function handler(
   });
 
   sendJson(res, 200, result);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unexpected server error';
+    console.error('[push/send] unhandled error:', err);
+    sendJson(res, 500, { ok: false, error: message });
+  }
 }

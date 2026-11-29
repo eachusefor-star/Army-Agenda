@@ -1,9 +1,6 @@
 import crypto from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
-import { createRequire } from 'module';
-
-const require = createRequire(import.meta.url);
-const webpush = require('web-push') as typeof import('web-push');
+import * as webpush from 'web-push';
 
 export type ServerNotificationType = 'reminder' | 'mention' | 'assignment' | 'general';
 
@@ -120,8 +117,13 @@ export function getVapidConfig(): {
 export function configureWebPush(): boolean {
   const vapid = getVapidConfig();
   if (!vapid) return false;
-  webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
-  return true;
+  try {
+    webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+    return true;
+  } catch (err) {
+    console.error('[push] Invalid VAPID configuration:', err instanceof Error ? err.message : err);
+    return false;
+  }
 }
 
 function timingSafeMatch(a: string, b: string): boolean {

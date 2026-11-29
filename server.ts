@@ -3,8 +3,8 @@ import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express from 'express';
 import http from 'http';
-import { createRequire } from 'module';
 import path from 'path';
+import * as webpush from 'web-push';
 import { WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
 import {
@@ -62,9 +62,6 @@ import {
   type PushDeliveryResult,
   type RealtimeEvent,
 } from './src/shared/types.ts';
-
-const require = createRequire(import.meta.url);
-const webpush = require('web-push') as typeof import('web-push');
 
 dotenv.config();
 

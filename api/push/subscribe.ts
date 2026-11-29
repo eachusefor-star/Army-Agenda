@@ -6,7 +6,7 @@ import {
   sendJson,
   verifySupabaseBearer,
   type VercelResponse,
-} from '../_pushUtils';
+} from '../_pushUtils.js';
 
 interface SubscribeBody {
   endpoint?: string;
@@ -26,10 +26,11 @@ export default async function handler(
   req: IncomingMessage & { body?: unknown },
   res: VercelResponse
 ): Promise<void> {
-  if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'DELETE') {
-    sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
-    return;
-  }
+  try {
+    if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'DELETE') {
+      sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
+      return;
+    }
 
   const cfg = getSupabaseConfig();
   if (!cfg) {
@@ -146,4 +147,9 @@ export default async function handler(
   }
 
   sendJson(res, 200, { ok: true, userId: auth.userId });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unexpected server error';
+    console.error('[push/subscribe] unhandled error:', err);
+    sendJson(res, 500, { ok: false, error: message });
+  }
 }

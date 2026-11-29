@@ -1,5 +1,5 @@
 import type { IncomingMessage } from 'http';
-import { getVapidConfig, sendJson, type VercelResponse } from '../_pushUtils';
+import { getVapidConfig, sendJson, type VercelResponse } from '../_pushUtils.js';
 
 export default function handler(req: IncomingMessage, res: VercelResponse): void {
   if (req.method && req.method !== 'GET') {

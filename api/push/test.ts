@@ -5,7 +5,7 @@ import {
   sendJson,
   verifySupabaseBearer,
   type VercelResponse,
-} from '../_pushUtils';
+} from '../_pushUtils.js';
 
 /**
  * Authenticated self-test endpoint.
@@ -16,10 +16,11 @@ export default async function handler(
   req: IncomingMessage,
   res: VercelResponse
 ): Promise<void> {
-  if (req.method !== 'POST') {
-    sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
-    return;
-  }
+  try {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
+      return;
+    }
 
   const cfg = getSupabaseConfig();
   if (!cfg) {
@@ -88,4 +89,9 @@ export default async function handler(
     skippedReason: delivery.skippedReason,
     results: delivery.results,
   });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unexpected server error';
+    console.error('[push/test] unhandled error:', err);
+    sendJson(res, 500, { ok: false, sent: 0, results: [], error: message });
+  }
 }

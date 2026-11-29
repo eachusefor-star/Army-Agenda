@@ -7,7 +7,7 @@ import {
   verifySupabaseBearer,
   type ServerNotificationType,
   type VercelResponse,
-} from '../_pushUtils';
+} from '../_pushUtils.js';
 
 interface MemberRow {
   id: number;
@@ -57,10 +57,11 @@ export default async function handler(
   req: IncomingMessage & { body?: unknown },
   res: VercelResponse
 ): Promise<void> {
-  if (req.method !== 'POST') {
-    sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
-    return;
-  }
+  try {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
+      return;
+    }
 
   const cfg = getSupabaseConfig();
   if (!cfg) {
@@ -228,4 +229,9 @@ export default async function handler(
     created: createdRows.length,
     pushed: pushedCount,
   });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unexpected server error';
+    console.error('[notifications/events] unhandled error:', err);
+    sendJson(res, 500, { ok: false, error: message });
+  }
 }

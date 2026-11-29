@@ -5,7 +5,7 @@ import {
   sendJson,
   verifyInternalServerAuth,
   type VercelResponse,
-} from '../_pushUtils';
+} from '../_pushUtils.js';
 
 interface ClaimedReminderRow {
   entity_type: 'task' | 'note';
@@ -34,10 +34,11 @@ export default async function handler(
   req: IncomingMessage,
   res: VercelResponse
 ): Promise<void> {
-  if (req.method !== 'GET' && req.method !== 'POST') {
-    sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
-    return;
-  }
+  try {
+    if (req.method !== 'GET' && req.method !== 'POST') {
+      sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
+      return;
+    }
 
   if (!verifyInternalServerAuth(req, { allowCronSecret: true })) {
     sendJson(res, 401, { ok: false, error: 'Unauthorized cron caller.' });
@@ -191,4 +192,9 @@ export default async function handler(
     notificationsCreated: created.length,
     pushed,
   });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unexpected server error';
+    console.error('[cron/reminders] unhandled error:', err);
+    sendJson(res, 500, { ok: false, error: message });
+  }
 }
