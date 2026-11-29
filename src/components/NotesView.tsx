@@ -259,7 +259,7 @@ export function NotesView({
 
                     <div className="flex-1 min-w-0">
                       <p
-                        className={`text-base leading-relaxed whitespace-pre-line text-[#1B2A2F] dark:text-[#E8EFEF] ${
+                        className={`text-base leading-relaxed whitespace-pre-line break-words text-[#1B2A2F] dark:text-[#E8EFEF] ${
                           note.is_done ? 'line-through decoration-[#1E8E5A]/60 text-[#6B7776] dark:text-[#8E9F9E]' : ''
                         }`}
                       >

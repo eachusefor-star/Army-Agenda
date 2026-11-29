@@ -559,14 +559,14 @@ function AgendaApp() {
   ];
 
   return (
-    <div className="min-h-dvh bg-[#F7F4EE] dark:bg-[#101617] text-[#1B2A2F] dark:text-[#E8EFEF] flex flex-col lg:flex-row">
+    <div className="min-h-dvh w-full overflow-x-clip bg-[#F7F4EE] dark:bg-[#101617] text-[#1B2A2F] dark:text-[#E8EFEF] flex flex-col lg:flex-row">
       {/* =====================================================================
           DESKTOP RIGHT-SIDE SIDEBAR (RTL)
          ===================================================================== */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-72 lg:shrink-0 border-e border-[#E6E0D4] dark:border-[#222F32] bg-[#FBF9F5] dark:bg-[#131B1D] sticky top-0 h-dvh no-print">
-        <div className="p-6 pb-5 border-b border-[#EFEAE0] dark:border-[#1E2A2D]">
+      <aside className="hidden lg:flex lg:flex-col lg:w-72 lg:shrink-0 border-e border-[#E6E0D4] dark:border-[#222F32] bg-[#FBF9F5] dark:bg-[#131B1D] sticky top-0 h-dvh overflow-hidden no-print">
+        <div className="shrink-0 p-6 pb-5 border-b border-[#EFEAE0] dark:border-[#1E2A2D]">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-9 h-9 rounded-xl bg-[#0F6B63] dark:bg-[#3CC1B1] text-white dark:text-[#0E1818] flex items-center justify-center shrink-0">
                 <svg width="20" height="20" viewBox="0 0 28 28" fill="none" aria-hidden="true">
                   <rect x="4" y="5" width="20" height="19" rx="4" stroke="currentColor" strokeWidth="2.2" />
@@ -595,19 +595,19 @@ function AgendaApp() {
               strokeWidth={4.5}
               label="إنجاز اليوم الكلي"
             />
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="font-display text-sm font-bold text-[#1B2A2F] dark:text-[#E8EFEF] truncate">
                 {arabicTodayLabel}
               </div>
-              <div className="text-xs text-[#6B7776] dark:text-[#96A8A7] tabular-nums mt-0.5">
+              <div className="text-xs text-[#6B7776] dark:text-[#96A8A7] tabular-nums mt-0.5 truncate">
                 خلص {toArabicNumber(totalTodayDone)} من {toArabicNumber(totalTodayCount)} مهمة
               </div>
             </div>
           </div>
         </div>
 
-        {/* Navigation Links */}
-        <nav className="flex-1 p-4 space-y-1.5" aria-label="التنقل الرئيسي">
+        {/* Navigation Links (scrolls gracefully on short laptop viewports so footer/logout stays pinned) */}
+        <nav className="flex-1 min-h-0 overflow-y-auto p-4 space-y-1.5" aria-label="التنقل الرئيسي">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -657,51 +657,61 @@ function AgendaApp() {
           </div>
         </nav>
 
-        {/* Footer Controls */}
-        <div className="p-4 border-t border-[#EFEAE0] dark:border-[#1E2A2D] space-y-1.5">
+        {/* Footer Controls (always pinned at bottom of sidebar) */}
+        <div className="shrink-0 w-full p-4 border-t border-[#EFEAE0] dark:border-[#1E2A2D] space-y-1.5">
           <PWAInstallButton variant="sidebar" />
           <button
             type="button"
             onClick={() => setNotifSheetOpen(true)}
             className="w-full min-h-[44px] px-3.5 rounded-xl text-sm font-medium text-[#1B2A2F] dark:text-[#D5E1E1] hover:bg-[#F2EEE6] dark:hover:bg-[#1B2629] flex items-center justify-between gap-2 transition-colors cursor-pointer"
           >
-            <span className="flex items-center gap-2.5">
+            <span className="flex items-center gap-2.5 min-w-0">
               {notifications.deviceSubscribed ? (
-                <BellRing className="w-4 h-4 text-[#0F6B63] dark:text-[#3CC1B1]" />
+                <BellRing className="w-4 h-4 shrink-0 text-[#0F6B63] dark:text-[#3CC1B1]" />
               ) : (
-                <Bell className="w-4 h-4 text-[#6B7776] dark:text-[#8E9F9E]" />
+                <Bell className="w-4 h-4 shrink-0 text-[#6B7776] dark:text-[#8E9F9E]" />
               )}
-              <span>الإشعارات</span>
+              <span className="truncate">الإشعارات</span>
             </span>
             {notifications.unreadCount > 0 ? (
-              <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#C2410C] text-white text-[11px] font-bold tabular-nums inline-flex items-center justify-center">
+              <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#C2410C] text-white text-[11px] font-bold tabular-nums inline-flex items-center justify-center shrink-0">
                 {toArabicNumber(notifications.unreadCount)}
               </span>
             ) : (
-              <span className="text-[11px] text-[#6B7776] dark:text-[#8E9F9E]">
+              <span className="text-[11px] text-[#6B7776] dark:text-[#8E9F9E] shrink-0">
                 {notifications.deviceSubscribed ? 'مفعّلة' : 'إعداد'}
               </span>
             )}
           </button>
 
-          <div className="flex items-center gap-1.5">
+          {authQuery.data?.email && (
+            <div
+              className="w-full px-3.5 pt-1 text-[11px] text-[#6B7776] dark:text-[#8E9F9E] truncate"
+              dir="ltr"
+              title={authQuery.data.email}
+            >
+              {authQuery.data.email}
+            </div>
+          )}
+
+          <div className="flex items-center gap-1.5 w-full">
             <button
               type="button"
               onClick={toggleTheme}
               aria-label={theme === 'dark' ? 'التبديل إلى الوضع الفاتح' : 'التبديل إلى الوضع الداكن'}
-              className="flex-1 min-h-[44px] px-3 rounded-xl text-xs font-medium text-[#6B7776] dark:text-[#96A8A7] hover:text-[#1B2A2F] dark:hover:text-[#E8EFEF] hover:bg-[#F2EEE6] dark:hover:bg-[#1B2629] inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="flex-1 min-w-0 min-h-[44px] px-3 rounded-xl text-xs font-medium text-[#6B7776] dark:text-[#96A8A7] hover:text-[#1B2A2F] dark:hover:text-[#E8EFEF] hover:bg-[#F2EEE6] dark:hover:bg-[#1B2629] inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors cursor-pointer"
             >
-              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-              <span>{theme === 'dark' ? 'وضع فاتح' : 'وضع داكن'}</span>
+              {theme === 'dark' ? <Sun className="w-4 h-4 shrink-0" /> : <Moon className="w-4 h-4 shrink-0" />}
+              <span className="truncate">{theme === 'dark' ? 'وضع فاتح' : 'وضع داكن'}</span>
             </button>
 
             <button
               type="button"
               onClick={handleLogout}
               aria-label="تسجيل الخروج"
-              className="min-h-[44px] min-w-[44px] px-3 rounded-xl text-xs font-medium text-[#6B7776] dark:text-[#96A8A7] hover:text-[#C2410C] dark:hover:text-[#F87171] hover:bg-[#C2410C]/8 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              className="shrink-0 min-h-[44px] min-w-[44px] px-3 rounded-xl text-xs font-medium text-[#6B7776] dark:text-[#96A8A7] hover:text-[#C2410C] dark:hover:text-[#F87171] hover:bg-[#C2410C]/8 inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-4 h-4 shrink-0" />
               <span>خروج</span>
             </button>
           </div>
@@ -709,19 +719,19 @@ function AgendaApp() {
       </aside>
 
       {/* =====================================================================
-          MOBILE STICKY HEADER (<= 56px to respect 15% mobile sticky cap)
+          MOBILE & TABLET STICKY HEADER (<= 56px to respect 15% mobile sticky cap)
          ===================================================================== */}
-      <header className="lg:hidden sticky top-0 z-30 pt-safe px-4 bg-[#F7F4EE]/92 dark:bg-[#101617]/92 backdrop-blur-md border-b border-[#E6E0D4] dark:border-[#222F32] no-print">
-        <div className="h-14 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
+      <header className="lg:hidden sticky top-0 z-30 w-full max-w-full pt-safe px-3 sm:px-5 bg-[#F7F4EE]/92 dark:bg-[#101617]/92 backdrop-blur-md border-b border-[#E6E0D4] dark:border-[#222F32] no-print">
+        <div className="h-14 w-full flex items-center justify-between gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
             <ProgressRing
               completed={totalTodayDone}
               total={totalTodayCount}
-              size={36}
+              size={34}
               strokeWidth={3.5}
             />
             <div className="min-w-0">
-              <div className="font-display text-sm font-extrabold text-[#1B2A2F] dark:text-[#E8EFEF] leading-tight truncate">
+              <div className="font-display text-xs sm:text-sm font-extrabold text-[#1B2A2F] dark:text-[#E8EFEF] leading-tight truncate">
                 {arabicTodayLabel}
               </div>
               <div className="text-[11px] text-[#6B7776] dark:text-[#96A8A7] leading-tight truncate">
@@ -737,10 +747,11 @@ function AgendaApp() {
               type="button"
               onClick={() => setActiveTab(activeTab === 'history' ? 'dean' : 'history')}
               aria-label="السجل والتصدير"
-              className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+              title="السجل والتصدير"
+              className={`min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                 activeTab === 'history'
                   ? 'text-[#0F6B63] dark:text-[#3CC1B1] bg-[#0F6B63]/10 dark:bg-[#3CC1B1]/15'
-                  : 'text-[#6B7776] dark:text-[#96A8A7]'
+                  : 'text-[#6B7776] dark:text-[#96A8A7] hover:bg-[#EFEAE0]/60 dark:hover:bg-[#1B2629]'
               }`}
             >
               <CalendarClock className="w-5 h-5" />
@@ -750,7 +761,8 @@ function AgendaApp() {
               type="button"
               onClick={() => setNotifSheetOpen(true)}
               aria-label="مركز الإشعارات والإعدادات"
-              className="relative min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] dark:text-[#96A8A7] cursor-pointer"
+              title="مركز الإشعارات والإعدادات"
+              className="relative min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] dark:text-[#96A8A7] hover:bg-[#EFEAE0]/60 dark:hover:bg-[#1B2629] transition-colors cursor-pointer"
             >
               {notifications.deviceSubscribed ? (
                 <BellRing className="w-5 h-5 text-[#0F6B63] dark:text-[#3CC1B1]" />
@@ -758,7 +770,7 @@ function AgendaApp() {
                 <Bell className="w-5 h-5" />
               )}
               {notifications.unreadCount > 0 && (
-                <span className="absolute top-1.5 end-1.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#C2410C] text-white text-[10px] font-bold tabular-nums inline-flex items-center justify-center">
+                <span className="absolute top-1.5 end-1 min-w-[17px] h-[17px] px-1 rounded-full bg-[#C2410C] text-white text-[10px] font-bold tabular-nums inline-flex items-center justify-center">
                   {notifications.unreadCount > 9 ? '+٩' : toArabicNumber(notifications.unreadCount)}
                 </span>
               )}
@@ -768,19 +780,30 @@ function AgendaApp() {
               type="button"
               onClick={toggleTheme}
               aria-label={theme === 'dark' ? 'الوضع الفاتح' : 'الوضع الداكن'}
-              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] dark:text-[#96A8A7] cursor-pointer"
+              title={theme === 'dark' ? 'الوضع الفاتح' : 'الوضع الداكن'}
+              className="min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] dark:text-[#96A8A7] hover:bg-[#EFEAE0]/60 dark:hover:bg-[#1B2629] transition-colors cursor-pointer"
             >
               {theme === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              aria-label="تسجيل الخروج"
+              title="تسجيل الخروج"
+              className="min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] dark:text-[#96A8A7] hover:text-[#C2410C] dark:hover:text-[#F87171] hover:bg-[#C2410C]/8 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-5 h-5" />
             </button>
           </div>
         </div>
       </header>
 
       {/* =====================================================================
-          MAIN EDITORIAL CONTENT STREAM (max-w-3xl centered)
+          MAIN EDITORIAL CONTENT STREAM (max-w-4xl centered on desktop)
          ===================================================================== */}
-      <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-10 pt-5 sm:pt-8 pb-[calc(7rem+env(safe-area-inset-bottom))] lg:pb-12">
-        <div className="max-w-3xl mx-auto">
+      <main className="flex-1 w-full min-w-0 px-3.5 sm:px-6 lg:px-10 pt-4 sm:pt-8 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-12">
+        <div className="w-full max-w-4xl mx-auto">
           <OfflineBanner />
 
           {activeTab === 'dean' && (
@@ -897,9 +920,9 @@ function AgendaApp() {
          ===================================================================== */}
       <nav
         aria-label="أقسام التطبيق"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#141D1F]/95 backdrop-blur-md border-t border-[#E6E0D4] dark:border-[#222F32] pb-safe no-print"
+        className="lg:hidden fixed bottom-0 inset-x-0 w-full z-30 bg-white/95 dark:bg-[#141D1F]/95 backdrop-blur-md border-t border-[#E6E0D4] dark:border-[#222F32] pb-safe no-print"
       >
-        <div className="grid grid-cols-3 h-16 items-center">
+        <div className="w-full grid grid-cols-3 h-16 items-center">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -908,14 +931,14 @@ function AgendaApp() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`h-full flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+                className={`w-full h-full min-w-0 px-1 flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
                   active
                     ? 'text-[#0F6B63] dark:text-[#3CC1B1]'
                     : 'text-[#6B7776] dark:text-[#8E9F9E]'
                 }`}
               >
-                <Icon className="w-5 h-5" strokeWidth={active ? 2.4 : 1.9} />
-                <span className="text-[11px] font-display font-bold leading-none whitespace-nowrap">
+                <Icon className="w-5 h-5 shrink-0" strokeWidth={active ? 2.4 : 1.9} />
+                <span className="max-w-full truncate text-[11px] font-display font-bold leading-none whitespace-nowrap">
                   {item.mobileLabel}
                 </span>
               </button>
@@ -1005,6 +1028,11 @@ function AgendaApp() {
         onUpdatePreferences={notifications.updatePreferences}
         onBindMember={notifications.bindMember}
         onOpenUrl={handleNavigateUrl}
+        userEmail={authQuery.data?.email ?? null}
+        onLogout={() => {
+          setNotifSheetOpen(false);
+          void handleLogout();
+        }}
       />
     </div>
   );

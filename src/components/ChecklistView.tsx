@@ -280,7 +280,7 @@ export function ChecklistView({
                     <div className="flex-1 min-w-0">
                       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                         <h2
-                          className={`text-base sm:text-[17px] font-semibold leading-relaxed text-[#1B2A2F] dark:text-[#E8EFEF] transition-all ${
+                          className={`text-base sm:text-[17px] font-semibold leading-relaxed break-words text-[#1B2A2F] dark:text-[#E8EFEF] transition-all ${
                             isDone ? 'line-through decoration-[#1E8E5A]/60 text-[#6B7776] dark:text-[#8E9F9E]' : ''
                           }`}
                         >

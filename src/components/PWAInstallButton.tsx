@@ -29,7 +29,7 @@ export function PWAInstallButton({ variant = 'sidebar' }: PWAInstallButtonProps)
           type="button"
           onClick={handleClick}
           aria-label="تثبيت التطبيق على الهاتف"
-          className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#0F6B63] dark:text-[#3CC1B1] hover:bg-[#0F6B63]/10 dark:hover:bg-[#3CC1B1]/15 transition-colors cursor-pointer"
+          className="min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#0F6B63] dark:text-[#3CC1B1] hover:bg-[#0F6B63]/10 dark:hover:bg-[#3CC1B1]/15 transition-colors cursor-pointer"
         >
           <Download className="w-5 h-5" />
         </button>

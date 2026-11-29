@@ -189,7 +189,7 @@ export function HistoryExportView({ todayDate }: HistoryExportViewProps) {
               type="button"
               onClick={handleExcelExport}
               disabled={exporting}
-              className="ms-auto min-h-[44px] px-5 py-2 rounded-xl bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818] font-display font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              className="w-full sm:w-auto sm:ms-auto min-h-[44px] px-5 py-2 rounded-xl bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818] font-display font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
             >
               <FileSpreadsheet className="w-4 h-4" />
               <span>{exporting ? 'جاري التجهيز...' : 'تحميل ملف Excel'}</span>
@@ -210,20 +210,20 @@ export function HistoryExportView({ todayDate }: HistoryExportViewProps) {
               </p>
             </div>
 
-            <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="flex items-center gap-2.5 flex-wrap w-full sm:w-auto">
               <input
                 type="date"
                 aria-label="اختيار يوم من السجل"
                 value={selectedDate}
                 max={cairoToday()}
                 onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
-                className="min-h-[44px] rounded-xl border border-[#E6E0D4] dark:border-[#273538] bg-white dark:bg-[#172123] px-3 text-sm text-[#1B2A2F] dark:text-[#E8EFEF] focus:outline-none focus:ring-2 focus:ring-[#0F6B63]/40"
+                className="flex-1 sm:flex-initial min-h-[44px] rounded-xl border border-[#E6E0D4] dark:border-[#273538] bg-white dark:bg-[#172123] px-3 text-sm text-[#1B2A2F] dark:text-[#E8EFEF] focus:outline-none focus:ring-2 focus:ring-[#0F6B63]/40"
               />
 
               <button
                 type="button"
                 onClick={handlePrintPdf}
-                className="min-h-[44px] px-4 py-2 rounded-xl border border-[#1B2A2F]/20 dark:border-[#E8EFEF]/25 bg-white dark:bg-[#172123] hover:bg-[#F7F4EE] dark:hover:bg-[#1F2C2F] text-sm font-display font-bold text-[#1B2A2F] dark:text-[#E8EFEF] inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                className="min-h-[44px] px-4 py-2 rounded-xl border border-[#1B2A2F]/20 dark:border-[#E8EFEF]/25 bg-white dark:bg-[#172123] hover:bg-[#F7F4EE] dark:hover:bg-[#1F2C2F] text-sm font-display font-bold text-[#1B2A2F] dark:text-[#E8EFEF] inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Printer className="w-4 h-4 text-[#0F6B63] dark:text-[#3CC1B1]" />
                 <span>طباعة / PDF</span>

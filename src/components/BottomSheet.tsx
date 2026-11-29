@@ -82,7 +82,9 @@ export function BottomSheet({
               </button>
             </div>
 
-            <div className="p-5 overflow-y-auto">{children}</div>
+            <div className="p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:pb-5 overflow-y-auto">
+              {children}
+            </div>
           </motion.div>
         </div>
       )}

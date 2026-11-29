@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  LogOut,
   Moon,
   Send,
   Settings2,
@@ -55,6 +56,8 @@ interface NotificationSheetProps {
   onUpdatePreferences: (patch: Partial<NotificationPreferences>) => void;
   onBindMember: (memberId: number | null) => void;
   onOpenUrl: (url: string) => void;
+  userEmail?: string | null;
+  onLogout?: () => void;
 }
 
 type SheetTab = 'inbox' | 'settings';
@@ -148,6 +151,8 @@ export function NotificationSheet({
   onUpdatePreferences,
   onBindMember,
   onOpenUrl,
+  userEmail,
+  onLogout,
 }: NotificationSheetProps) {
   const [tab, setTab] = useState<SheetTab>('inbox');
 
@@ -657,6 +662,33 @@ export function NotificationSheet({
                 </div>
               )}
             </div>
+
+            {/* 6. Account & Logout Card (always reachable on mobile & desktop) */}
+            {onLogout && (
+              <div className="rounded-2xl bg-[#FAF8F4] dark:bg-[#121B1D] border border-[#E6E0D4] dark:border-[#243235] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[#1B2A2F] dark:text-[#E8EFEF]">
+                    الحساب المسجّل حالياً
+                  </div>
+                  {userEmail && (
+                    <div
+                      className="text-xs text-[#6B7776] dark:text-[#96A8A7] truncate mt-0.5"
+                      dir="ltr"
+                    >
+                      {userEmail}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl border border-[#C2410C]/35 text-[#A53508] dark:text-[#FDBA8C] hover:bg-[#C2410C]/10 text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>تسجيل الخروج</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
