@@ -29,7 +29,7 @@ export function PWAInstallButton({ variant = 'sidebar' }: PWAInstallButtonProps)
           type="button"
           onClick={handleClick}
           aria-label="تثبيت التطبيق على الهاتف"
-          className="min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#0F6B63] dark:text-[#3CC1B1] hover:bg-[#0F6B63]/10 dark:hover:bg-[#3CC1B1]/15 transition-colors cursor-pointer"
+          className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/15 active:scale-95 transition-all cursor-pointer"
         >
           <Download className="w-5 h-5" />
         </button>
@@ -37,13 +37,15 @@ export function PWAInstallButton({ variant = 'sidebar' }: PWAInstallButtonProps)
         <button
           type="button"
           onClick={handleClick}
-          className="w-full min-h-[44px] px-3.5 rounded-xl text-sm font-semibold text-[#0F6B63] dark:text-[#52D9C9] bg-[#0F6B63]/8 dark:bg-[#3CC1B1]/12 hover:bg-[#0F6B63]/14 dark:hover:bg-[#3CC1B1]/18 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+          className="w-full min-h-[44px] px-3.5 rounded-xl text-sm font-semibold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-500/15 hover:bg-blue-100/80 dark:hover:bg-blue-500/22 flex items-center justify-between gap-2 active:scale-[0.98] transition-all cursor-pointer"
         >
           <span className="flex items-center gap-2.5 whitespace-nowrap">
             <Download className="w-4 h-4 shrink-0" />
             <span>تثبيت التطبيق</span>
           </span>
-          <span className="text-[11px] opacity-80 whitespace-nowrap">PWA</span>
+          <bdi dir="ltr" className="text-[11px] font-semibold opacity-80 whitespace-nowrap">
+            PWA
+          </bdi>
         </button>
       )}
 
@@ -54,27 +56,28 @@ export function PWAInstallButton({ variant = 'sidebar' }: PWAInstallButtonProps)
         subtitle="أضف التطبيق للشاشة الرئيسية ليفتح بملء الشاشة مثل أي تطبيق عادي."
       >
         <div className="space-y-4">
-          <ol className="space-y-3 text-sm text-[#1B2A2F] dark:text-[#DCE6E6] leading-relaxed">
+          <ol className="space-y-3 text-sm text-[var(--text-secondary)] leading-relaxed">
             <li className="flex items-start gap-3">
-              <span className="w-6 h-6 rounded-full bg-[#0F6B63]/12 dark:bg-[#3CC1B1]/18 text-[#0F6B63] dark:text-[#52D9C9] font-display font-bold text-xs inline-flex items-center justify-center shrink-0 mt-0.5">
+              <span className="w-6 h-6 rounded-full bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-bold text-xs inline-flex items-center justify-center shrink-0 mt-0.5">
                 ١
               </span>
               <span>
                 اضغط على زر <strong>المشاركة (Share)</strong>{' '}
-                <Share className="inline w-4 h-4 mx-0.5 text-[#0F6B63] dark:text-[#3CC1B1]" />{' '}
+                <Share className="inline w-4 h-4 mx-0.5 text-blue-600 dark:text-blue-400" />{' '}
                 في شريط متصفح Safari بالأسفل.
               </span>
             </li>
             <li className="flex items-start gap-3">
-              <span className="w-6 h-6 rounded-full bg-[#0F6B63]/12 dark:bg-[#3CC1B1]/18 text-[#0F6B63] dark:text-[#52D9C9] font-display font-bold text-xs inline-flex items-center justify-center shrink-0 mt-0.5">
+              <span className="w-6 h-6 rounded-full bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-bold text-xs inline-flex items-center justify-center shrink-0 mt-0.5">
                 ٢
               </span>
               <span>
-                اسحب لأعلى واضغط على <strong>إضافة إلى الشاشة الرئيسية (Add to Home Screen)</strong>.
+                اسحب لأعلى واضغط على{' '}
+                <strong>إضافة إلى الشاشة الرئيسية (Add to Home Screen)</strong>.
               </span>
             </li>
             <li className="flex items-start gap-3">
-              <span className="w-6 h-6 rounded-full bg-[#0F6B63]/12 dark:bg-[#3CC1B1]/18 text-[#0F6B63] dark:text-[#52D9C9] font-display font-bold text-xs inline-flex items-center justify-center shrink-0 mt-0.5">
+              <span className="w-6 h-6 rounded-full bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-bold text-xs inline-flex items-center justify-center shrink-0 mt-0.5">
                 ٣
               </span>
               <span>
@@ -86,7 +89,7 @@ export function PWAInstallButton({ variant = 'sidebar' }: PWAInstallButtonProps)
           <button
             type="button"
             onClick={() => setShowIOSGuide(false)}
-            className="w-full min-h-[46px] rounded-xl bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818] font-display font-bold text-sm transition-colors cursor-pointer"
+            className="w-full min-h-[46px] rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm active:scale-[0.98] transition-all cursor-pointer"
           >
             فهمت
           </button>
@@ -103,10 +106,12 @@ export function OfflineBanner() {
   return (
     <div
       role="status"
-      className="mb-4 rounded-2xl bg-[#FFF8EB] dark:bg-[#2A2215] border border-[#B7791F]/35 dark:border-[#D69E2E]/40 px-4 py-3 flex items-center gap-2.5 text-xs font-medium text-[#8A5A11] dark:text-[#F4CB7C] no-print"
+      className="mb-4 rounded-2xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/35 px-4 py-3 flex items-center gap-2.5 text-xs font-medium text-amber-800 dark:text-amber-300 no-print"
     >
       <WifiOff className="w-4 h-4 shrink-0" aria-hidden="true" />
-      <span>أنت غير متصل بالإنترنت حالياً — يتم عرض الواجهة المحفوظة وستتزامن البيانات تلقائياً عند عودة الاتصال.</span>
+      <span>
+        أنت غير متصل بالإنترنت حالياً — يتم عرض الواجهة المحفوظة وستتزامن البيانات تلقائياً عند عودة الاتصال.
+      </span>
     </div>
   );
 }

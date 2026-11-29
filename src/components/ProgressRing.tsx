@@ -41,7 +41,7 @@ export function ProgressRing({
           fill="none"
           stroke="currentColor"
           strokeWidth={strokeWidth}
-          className="text-[#E6E0D4] dark:text-[#243235]"
+          className="text-slate-200 dark:text-slate-800"
         />
         <motion.circle
           cx={size / 2}
@@ -54,18 +54,18 @@ export function ProgressRing({
           strokeDasharray={circumference}
           initial={false}
           animate={{ strokeDashoffset: offset }}
-          transition={{ type: 'spring', stiffness: 120, damping: 20 }}
+          transition={{ type: 'spring', stiffness: 130, damping: 22 }}
           className={
             pct === 100 && total > 0
-              ? 'text-[#1E8E5A] dark:text-[#34D399]'
-              : 'text-[#0F6B63] dark:text-[#3CC1B1]'
+              ? 'text-emerald-500 dark:text-emerald-400'
+              : 'text-blue-600 dark:text-blue-400'
           }
         />
       </svg>
       {showLabel && (
         <span
-          className={`absolute font-display font-bold tabular-nums leading-none text-[#1B2A2F] dark:text-[#E8EFEF] ${
-            size <= 44 ? 'text-[11px]' : 'text-xs'
+          className={`absolute font-bold tabular-nums leading-none text-[var(--text-primary)] ${
+            size <= 40 ? 'text-[10px]' : size <= 48 ? 'text-[11px]' : 'text-xs'
           }`}
         >
           {toArabicNumber(pct)}٪

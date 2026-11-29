@@ -3,7 +3,8 @@ import {
   formatCairoTime,
   toArabicNumber,
 } from '../shared/cairoTime';
-import { getMemberName, STATUS_META, type TaskLogItem } from '../shared/types';
+import { useStatusLabels } from '../shared/statusLabels';
+import { getMemberName, type TaskLogItem } from '../shared/types';
 
 interface PrintableDayReportProps {
   date: string;
@@ -23,7 +24,7 @@ export function PrintableDayReport({ date, dean, daily }: PrintableDayReportProp
       {/* Header */}
       <div
         style={{
-          borderBottom: '2px solid #0F6B63',
+          borderBottom: '2px solid #2563EB',
           paddingBottom: '12px',
           marginBottom: '18px',
           display: 'flex',
@@ -34,24 +35,24 @@ export function PrintableDayReport({ date, dean, daily }: PrintableDayReportProp
         <div>
           <h1
             style={{
-              fontFamily: 'Cairo, sans-serif',
+              fontFamily: 'IBM Plex Sans Arabic, sans-serif',
               fontSize: '20pt',
-              fontWeight: 800,
-              color: '#0F6B63',
+              fontWeight: 700,
+              color: '#1D4ED8',
               margin: 0,
             }}
           >
             أجندة اليوم — التقرير اليومي
           </h1>
-          <p style={{ margin: '4px 0 0', fontSize: '12pt', color: '#4B5756' }}>
+          <p style={{ margin: '4px 0 0', fontSize: '12pt', color: '#475569' }}>
             {formatArabicFullDate(date)} ({date})
           </p>
         </div>
-        <div style={{ textAlign: 'end', fontSize: '10.5pt', color: '#1B2A2F' }}>
+        <div style={{ textAlign: 'end', fontSize: '10.5pt', color: '#0F172A' }}>
           <div style={{ fontWeight: 700 }}>
             نسبة الإنجاز الكلية: {toArabicNumber(overallPct)}٪
           </div>
-          <div style={{ color: '#6B7776', marginTop: '2px' }}>
+          <div style={{ color: '#64748B', marginTop: '2px' }}>
             {toArabicNumber(totalDone)} من {toArabicNumber(totalAll)} مهمة مكتملة
           </div>
         </div>
@@ -73,9 +74,9 @@ export function PrintableDayReport({ date, dean, daily }: PrintableDayReportProp
         style={{
           marginTop: '20px',
           paddingTop: '10px',
-          borderTop: '1px solid #D5CEC0',
+          borderTop: '1px solid #CBD5E1',
           fontSize: '9.5pt',
-          color: '#6B7776',
+          color: '#64748B',
           display: 'flex',
           justifyContent: 'space-between',
         }}
@@ -88,14 +89,16 @@ export function PrintableDayReport({ date, dean, daily }: PrintableDayReportProp
 }
 
 function ReportSectionTable({ title, items }: { title: string; items: TaskLogItem[] }) {
+  const { locale, getLabel } = useStatusLabels();
+
   return (
     <div style={{ marginBottom: '20px' }}>
       <h2
         style={{
-          fontFamily: 'Cairo, sans-serif',
+          fontFamily: 'IBM Plex Sans Arabic, sans-serif',
           fontSize: '13pt',
           fontWeight: 700,
-          color: '#1B2A2F',
+          color: '#0F172A',
           margin: '0 0 8px 0',
         }}
       >
@@ -103,7 +106,7 @@ function ReportSectionTable({ title, items }: { title: string; items: TaskLogIte
       </h2>
 
       {items.length === 0 ? (
-        <p style={{ fontSize: '10.5pt', color: '#6B7776', margin: '6px 0' }}>
+        <p style={{ fontSize: '10.5pt', color: '#64748B', margin: '6px 0' }}>
           لا توجد مهام مسجلة في هذا القسم لهذا اليوم.
         </p>
       ) : (
@@ -122,7 +125,9 @@ function ReportSectionTable({ title, items }: { title: string; items: TaskLogIte
               <tr key={item.task_id}>
                 <td>{item.title_snapshot}</td>
                 <td>{getMemberName(item.owner_id)}</td>
-                <td style={{ fontWeight: 700 }}>{STATUS_META[item.status].label}</td>
+                <td style={{ fontWeight: 700 }}>
+                  <bdi dir={locale === 'en' ? 'ltr' : 'rtl'}>{getLabel(item.status)}</bdi>
+                </td>
                 <td>{item.done_by ? getMemberName(item.done_by) : '—'}</td>
                 <td>{item.done_at ? formatCairoTime(item.done_at) : '—'}</td>
               </tr>

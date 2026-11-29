@@ -100,9 +100,9 @@ export function NoteFormSheet({
         <div>
           <label
             htmlFor="note-body-input"
-            className="block text-xs font-semibold text-[#1B2A2F] dark:text-[#DCE6E6] mb-1.5"
+            className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
           >
-            نص الملاحظة <span className="text-[#C2410C]">*</span>
+            نص الملاحظة <span className="text-orange-600 dark:text-orange-400">*</span>
           </label>
           <textarea
             id="note-body-input"
@@ -112,18 +112,18 @@ export function NoteFormSheet({
             value={body}
             onChange={(e) => setBody(e.target.value)}
             placeholder="مثال: محتاجين نشتري ورق طباعة A4 وحبر قبل يوم الأحد..."
-            className="w-full rounded-xl border border-[#E6E0D4] dark:border-[#28373A] bg-[#FAF8F4] dark:bg-[#121B1D] px-3.5 py-3 text-sm text-[#1B2A2F] dark:text-[#E8EFEF] placeholder:text-[#9AA5A4] focus:outline-none focus:ring-2 focus:ring-[#0F6B63]/40 dark:focus:ring-[#3CC1B1]/40 resize-none"
+            className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 px-3.5 py-3 text-sm text-[var(--text-primary)] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 resize-none transition-colors"
           />
 
           {/* Quick @mention chips */}
           <div className="mt-2 flex items-center gap-1.5 flex-wrap">
-            <span className="text-[11px] text-[#6B7776] dark:text-[#8E9F9E] me-1">إشارة لعضو:</span>
+            <span className="text-[11px] text-[var(--text-muted)] me-1">إشارة لعضو:</span>
             {TEAM_MEMBERS.map((member) => (
               <button
                 key={member.id}
                 type="button"
                 onClick={() => insertMention(member.name)}
-                className="min-h-[32px] px-2.5 rounded-lg text-xs font-medium bg-[#F2EEE6] dark:bg-[#1E2A2D] text-[#1B2A2F] dark:text-[#DCE6E6] hover:bg-[#0F6B63]/12 hover:text-[#0F6B63] dark:hover:bg-[#3CC1B1]/15 dark:hover:text-[#3CC1B1] transition-colors cursor-pointer"
+                className="min-h-[34px] px-2.5 rounded-lg text-xs font-medium bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-500/15 dark:hover:text-blue-300 active:scale-95 transition-all cursor-pointer"
               >
                 @{member.name}
               </button>
@@ -133,7 +133,7 @@ export function NoteFormSheet({
 
         {/* Optional Note Type */}
         <div>
-          <span className="block text-xs font-semibold text-[#1B2A2F] dark:text-[#DCE6E6] mb-1.5">
+          <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
             النوع (اختياري)
           </span>
           <div className="grid grid-cols-3 gap-2">
@@ -144,12 +144,12 @@ export function NoteFormSheet({
                   key={opt.label}
                   type="button"
                   onClick={() => setType(opt.value)}
-                  className={`min-h-[44px] rounded-xl text-sm font-semibold border transition-colors cursor-pointer ${
+                  className={`min-h-[44px] rounded-xl text-sm font-semibold border active:scale-[0.98] transition-all cursor-pointer ${
                     active
                       ? opt.value === 'important'
-                        ? 'bg-[#C2410C] text-white border-transparent'
-                        : 'bg-[#0F6B63] dark:bg-[#3CC1B1] text-white dark:text-[#0E1818] border-transparent'
-                      : 'bg-[#FAF8F4] dark:bg-[#121B1D] text-[#1B2A2F] dark:text-[#DCE6E6] border-[#E6E0D4] dark:border-[#273538]'
+                        ? 'bg-orange-600 text-white border-transparent shadow-xs'
+                        : 'bg-blue-600 dark:bg-blue-500 text-white border-transparent shadow-xs'
+                      : 'bg-[var(--bg-subtle)]/70 dark:bg-slate-900 text-[var(--text-secondary)] border-[var(--border-default)] hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
                   {opt.label}
@@ -164,7 +164,7 @@ export function NoteFormSheet({
           <div>
             <label
               htmlFor="note-date-input"
-              className="block text-xs font-semibold text-[#1B2A2F] dark:text-[#DCE6E6] mb-1.5"
+              className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
             >
               التاريخ (اختياري)
             </label>
@@ -174,14 +174,14 @@ export function NoteFormSheet({
                 type="date"
                 value={noteDate}
                 onChange={(e) => setNoteDate(e.target.value)}
-                className="w-full min-h-[44px] rounded-xl border border-[#E6E0D4] dark:border-[#273538] bg-[#FAF8F4] dark:bg-[#121B1D] px-3 text-sm text-[#1B2A2F] dark:text-[#E8EFEF] focus:outline-none focus:ring-2 focus:ring-[#0F6B63]/40 dark:focus:ring-[#3CC1B1]/40"
+                className="w-full min-h-[44px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 px-3 text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 transition-colors"
               />
               {noteDate && (
                 <button
                   type="button"
                   onClick={() => setNoteDate('')}
                   aria-label="مسح التاريخ"
-                  className="ms-1.5 min-h-[44px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-[#6B7776] hover:text-[#1B2A2F] dark:hover:text-[#E8EFEF] hover:bg-[#F2EEE6] dark:hover:bg-[#1F2C2F] cursor-pointer"
+                  className="ms-1.5 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -193,7 +193,7 @@ export function NoteFormSheet({
             <div>
               <label
                 htmlFor="note-author-select"
-                className="block text-xs font-semibold text-[#1B2A2F] dark:text-[#DCE6E6] mb-1.5"
+                className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
               >
                 أضافها (اختياري)
               </label>
@@ -201,7 +201,7 @@ export function NoteFormSheet({
                 id="note-author-select"
                 value={createdBy ?? ''}
                 onChange={(e) => setCreatedBy(e.target.value ? Number(e.target.value) : null)}
-                className="w-full min-h-[44px] rounded-xl border border-[#E6E0D4] dark:border-[#273538] bg-[#FAF8F4] dark:bg-[#121B1D] px-3 text-sm font-medium text-[#1B2A2F] dark:text-[#E8EFEF] focus:outline-none focus:ring-2 focus:ring-[#0F6B63]/40 dark:focus:ring-[#3CC1B1]/40"
+                className="w-full min-h-[44px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 px-3 text-sm font-medium text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 transition-colors"
               >
                 <option value="">غير محدد</option>
                 {TEAM_MEMBERS.map((m) => (
@@ -218,9 +218,9 @@ export function NoteFormSheet({
         <div>
           <label
             htmlFor="note-remind-at"
-            className="flex items-center gap-1.5 text-xs font-semibold text-[#1B2A2F] dark:text-[#DCE6E6] mb-1.5"
+            className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
           >
-            <Clock className="w-3.5 h-3.5 text-[#0F6B63] dark:text-[#3CC1B1]" />
+            <Clock className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
             <span>وقت التذكير (اختياري)</span>
           </label>
           <div className="flex items-center">
@@ -229,20 +229,20 @@ export function NoteFormSheet({
               type="datetime-local"
               value={remindAt}
               onChange={(e) => setRemindAt(e.target.value)}
-              className="w-full min-h-[44px] rounded-xl border border-[#E6E0D4] dark:border-[#273538] bg-[#FAF8F4] dark:bg-[#121B1D] px-3 text-sm text-[#1B2A2F] dark:text-[#E8EFEF] focus:outline-none focus:ring-2 focus:ring-[#0F6B63]/40 dark:focus:ring-[#3CC1B1]/40"
+              className="w-full min-h-[44px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 px-3 text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 transition-colors"
             />
             {remindAt && (
               <button
                 type="button"
                 onClick={() => setRemindAt('')}
                 aria-label="مسح وقت التذكير"
-                className="ms-1.5 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] hover:text-[#1B2A2F] dark:hover:text-[#E8EFEF] hover:bg-[#F2EEE6] dark:hover:bg-[#1F2C2F] cursor-pointer"
+                className="ms-1.5 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             )}
           </div>
-          <p className="text-[11px] text-[#6B7776] dark:text-[#96A8A7] mt-1">
+          <p className="text-[11px] text-[var(--text-muted)] mt-1">
             يرسل الخادم إشعاراً لصاحب الملاحظة في هذا الموعد حتى لو التطبيق مغلق.
           </p>
         </div>
@@ -251,14 +251,14 @@ export function NoteFormSheet({
           <button
             type="submit"
             disabled={submitting || !body.trim()}
-            className="flex-1 min-h-[46px] px-5 py-2.5 rounded-xl bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818] font-display font-bold text-sm transition-colors cursor-pointer disabled:opacity-50"
+            className="flex-1 min-h-[46px] px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm shadow-sm shadow-blue-600/20 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50"
           >
             {submitting ? 'جاري الحفظ...' : editingNote ? 'حفظ التعديل' : 'حفظ الملاحظة'}
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[46px] px-4 py-2.5 rounded-xl border border-[#E6E0D4] dark:border-[#28373A] text-sm font-medium text-[#6B7776] dark:text-[#96A8A7] hover:bg-[#F7F4EE] dark:hover:bg-[#1F2C2F] transition-colors cursor-pointer"
+            className="min-h-[46px] px-4 py-2.5 rounded-xl border border-[var(--border-default)] text-sm font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-[0.98] transition-all cursor-pointer"
           >
             إلغاء
           </button>

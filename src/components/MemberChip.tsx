@@ -14,13 +14,13 @@ export function MemberChip({ memberId, prefix, compact = false }: MemberChipProp
   return (
     <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
       {prefix && (
-        <span className="text-xs text-[#6B7776] dark:text-[#8E9F9E]">{prefix}</span>
+        <span className="text-xs text-[var(--text-muted)]">{prefix}</span>
       )}
       <span
         className={`inline-flex items-center gap-1.5 rounded-full ps-1 pe-2.5 py-0.5 ring-1 ring-inset ${style.bg} ${style.text} ${style.ring}`}
       >
         <span
-          className={`inline-flex items-center justify-center rounded-full bg-white/75 dark:bg-black/25 font-display font-bold ${
+          className={`inline-flex items-center justify-center rounded-full bg-white/85 dark:bg-slate-900/60 font-bold ${
             compact ? 'w-4 h-4 text-[10px]' : 'w-5 h-5 text-[11px]'
           }`}
           aria-hidden="true"
@@ -60,7 +60,7 @@ export function MemberSelect({
       value={value || ''}
       onChange={(e) => onChange(Number(e.target.value))}
       aria-label={ariaLabel}
-      className={`min-h-[44px] rounded-xl border border-[#E6E0D4] dark:border-[#273538] bg-[#FAF8F4] dark:bg-[#121B1D] px-3 text-sm font-medium text-[#1B2A2F] dark:text-[#E8EFEF] focus:outline-none focus:ring-2 focus:ring-[#0F6B63]/40 dark:focus:ring-[#3CC1B1]/40 transition-colors ${className}`}
+      className={`min-h-[44px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 px-3.5 text-sm font-medium text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 transition-colors ${className}`}
     >
       {allowEmpty && <option value="">{emptyLabel}</option>}
       {TEAM_MEMBERS.map((member) => (

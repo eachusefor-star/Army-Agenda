@@ -159,27 +159,27 @@ export const MEMBER_STYLES: Record<
 > = {
   1: {
     initial: 'م',
-    bg: 'bg-[#E5F2EF] dark:bg-[#173A36]',
-    text: 'text-[#0F6B63] dark:text-[#6EE0D2]',
-    ring: 'ring-[#0F6B63]/20 dark:ring-[#3CC1B1]/25',
+    bg: 'bg-blue-50 dark:bg-blue-500/15',
+    text: 'text-blue-700 dark:text-blue-300',
+    ring: 'ring-blue-600/20 dark:ring-blue-400/25',
   },
   2: {
     initial: 'ع',
-    bg: 'bg-[#E8F0FA] dark:bg-[#1A2F4A]',
-    text: 'text-[#2563A8] dark:text-[#86B8F2]',
-    ring: 'ring-[#2563A8]/20 dark:ring-[#86B8F2]/25',
+    bg: 'bg-indigo-50 dark:bg-indigo-500/15',
+    text: 'text-indigo-700 dark:text-indigo-300',
+    ring: 'ring-indigo-600/20 dark:ring-indigo-400/25',
   },
   3: {
     initial: 'عـ',
-    bg: 'bg-[#F8EFE2] dark:bg-[#3B2D17]',
-    text: 'text-[#9A6315] dark:text-[#EBB96B]',
-    ring: 'ring-[#B7791F]/25 dark:ring-[#EBB96B]/25',
+    bg: 'bg-amber-50 dark:bg-amber-500/15',
+    text: 'text-amber-700 dark:text-amber-300',
+    ring: 'ring-amber-600/20 dark:ring-amber-400/25',
   },
   4: {
     initial: 'ل',
-    bg: 'bg-[#F5E9E6] dark:bg-[#3E221A]',
-    text: 'text-[#A83C12] dark:text-[#F29C79]',
-    ring: 'ring-[#C2410C]/20 dark:ring-[#F29C79]/25',
+    bg: 'bg-teal-50 dark:bg-teal-500/15',
+    text: 'text-teal-700 dark:text-teal-300',
+    ring: 'ring-teal-600/20 dark:ring-teal-400/25',
   },
 };
 
@@ -197,26 +197,26 @@ export const STATUS_META: Record<
   todo: {
     label: 'لسه',
     short: 'لسه',
-    bg: 'bg-[#B7791F]/12 dark:bg-[#D69E2E]/18',
-    text: 'text-[#966114] dark:text-[#ECC06D]',
-    border: 'border-[#B7791F]/30 dark:border-[#D69E2E]/35',
-    dot: '#B7791F',
+    bg: 'bg-slate-100 dark:bg-slate-800/90',
+    text: 'text-slate-700 dark:text-slate-200',
+    border: 'border-slate-200 dark:border-slate-700',
+    dot: '#64748B',
   },
   doing: {
     label: 'شغال',
     short: 'شغال',
-    bg: 'bg-[#2563A8]/12 dark:bg-[#3B82F6]/18',
-    text: 'text-[#1E508A] dark:text-[#82B8FA]',
-    border: 'border-[#2563A8]/30 dark:border-[#3B82F6]/35',
-    dot: '#2563A8',
+    bg: 'bg-blue-50 dark:bg-blue-500/15',
+    text: 'text-blue-700 dark:text-blue-300',
+    border: 'border-blue-200 dark:border-blue-500/35',
+    dot: '#2563EB',
   },
   done: {
     label: 'خلص',
     short: 'خلص',
-    bg: 'bg-[#1E8E5A]/12 dark:bg-[#22C55E]/18',
-    text: 'text-[#177046] dark:text-[#6EE7A8]',
-    border: 'border-[#1E8E5A]/30 dark:border-[#22C55E]/35',
-    dot: '#1E8E5A',
+    bg: 'bg-emerald-50 dark:bg-emerald-500/15',
+    text: 'text-emerald-700 dark:text-emerald-300',
+    border: 'border-emerald-200 dark:border-emerald-500/35',
+    dot: '#10B981',
   },
 };
 
@@ -226,15 +226,15 @@ export const NOTE_TYPE_META: Record<
 > = {
   important: {
     label: 'هام',
-    bg: 'bg-[#C2410C]/12 dark:bg-[#EA580C]/20',
-    text: 'text-[#A53508] dark:text-[#FDBA8C]',
-    border: 'border-[#C2410C]/30 dark:border-[#EA580C]/35',
+    bg: 'bg-orange-50 dark:bg-orange-500/15',
+    text: 'text-orange-700 dark:text-orange-300',
+    border: 'border-orange-200 dark:border-orange-500/35',
   },
   general: {
     label: 'عامة',
-    bg: 'bg-[#0F6B63]/10 dark:bg-[#3CC1B1]/15',
-    text: 'text-[#0F6B63] dark:text-[#6EE0D2]',
-    border: 'border-[#0F6B63]/25 dark:border-[#3CC1B1]/30',
+    bg: 'bg-blue-50 dark:bg-blue-500/15',
+    text: 'text-blue-700 dark:text-blue-300',
+    border: 'border-blue-200 dark:border-blue-500/35',
   },
 };
 

@@ -1,3 +1,5 @@
+import { Plus } from 'lucide-react';
+
 interface EmptyStateProps {
   variant: 'tasks' | 'notes' | 'filter' | 'history';
   title: string;
@@ -14,31 +16,34 @@ export function EmptyState({
   onAction,
 }: EmptyStateProps) {
   return (
-    <div className="flex flex-col items-center justify-center text-center py-12 px-6 rounded-2xl border border-dashed border-[#DFD8CA] dark:border-[#263437] bg-white/50 dark:bg-[#172123]/50">
-      <div className="mb-4 text-[#0F6B63] dark:text-[#3CC1B1]" aria-hidden="true">
+    <div className="flex flex-col items-center justify-center text-center py-12 px-6 rounded-2xl border border-dashed border-slate-300/90 dark:border-slate-700/80 bg-[var(--bg-surface)]/75 surface-card">
+      <div
+        className="mb-4 w-16 h-16 rounded-2xl bg-blue-50 dark:bg-blue-500/12 border border-blue-100 dark:border-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center"
+        aria-hidden="true"
+      >
         {variant === 'tasks' && (
-          <svg width="56" height="56" viewBox="0 0 56 56" fill="none">
+          <svg width="36" height="36" viewBox="0 0 40 40" fill="none">
             <rect
-              x="10"
-              y="8"
-              width="36"
-              height="40"
-              rx="8"
+              x="7"
+              y="6"
+              width="26"
+              height="28"
+              rx="6"
               stroke="currentColor"
-              strokeWidth="1.75"
-              strokeOpacity="0.4"
+              strokeWidth="1.8"
+              strokeOpacity="0.45"
             />
             <path
-              d="M19 20H37M19 28H33M19 36H27"
+              d="M13 15H27M13 21H23M13 27H19"
               stroke="currentColor"
               strokeWidth="2"
               strokeLinecap="round"
-              strokeOpacity="0.65"
+              strokeOpacity="0.7"
             />
-            <circle cx="38" cy="37" r="9" className="fill-[#F7F4EE] dark:fill-[#101617]" />
-            <circle cx="38" cy="37" r="8" stroke="currentColor" strokeWidth="1.75" />
+            <circle cx="28" cy="27" r="7" className="fill-blue-50 dark:fill-slate-900" />
+            <circle cx="28" cy="27" r="6" stroke="currentColor" strokeWidth="1.8" />
             <path
-              d="M34.5 37L37 39.5L41.5 34.5"
+              d="M25.5 27L27.2 28.8L30.8 25.2"
               stroke="currentColor"
               strokeWidth="1.8"
               strokeLinecap="round"
@@ -48,21 +53,21 @@ export function EmptyState({
         )}
 
         {variant === 'notes' && (
-          <svg width="56" height="56" viewBox="0 0 56 56" fill="none">
+          <svg width="36" height="36" viewBox="0 0 40 40" fill="none">
             <path
-              d="M14 12C14 9.79086 15.7909 8 18 8H38C40.2091 8 42 9.79086 42 12V35L33 44H18C15.7909 44 14 42.2091 14 40V12Z"
+              d="M10 9C10 7.34315 11.3431 6 13 6H27C28.6569 6 30 7.34315 30 9V25L23.5 32H13C11.3431 32 10 30.6569 10 29V9Z"
               stroke="currentColor"
-              strokeWidth="1.75"
-              strokeOpacity="0.5"
+              strokeWidth="1.8"
+              strokeOpacity="0.55"
             />
             <path
-              d="M33 44V37C33 35.8954 33.8954 35 35 35H42"
+              d="M23.5 32V27C23.5 25.8954 24.3954 25 25.5 25H30"
               stroke="currentColor"
-              strokeWidth="1.75"
-              strokeOpacity="0.5"
+              strokeWidth="1.8"
+              strokeOpacity="0.55"
             />
             <path
-              d="M21 19H35M21 26H31"
+              d="M15 14.5H25M15 20H22"
               stroke="currentColor"
               strokeWidth="2"
               strokeLinecap="round"
@@ -71,52 +76,51 @@ export function EmptyState({
         )}
 
         {variant === 'filter' && (
-          <svg width="56" height="56" viewBox="0 0 56 56" fill="none">
+          <svg width="36" height="36" viewBox="0 0 40 40" fill="none">
             <circle
-              cx="26"
-              cy="26"
-              r="14"
+              cx="18.5"
+              cy="18.5"
+              r="9.5"
               stroke="currentColor"
-              strokeWidth="1.75"
-              strokeOpacity="0.5"
+              strokeWidth="1.8"
+              strokeOpacity="0.55"
             />
             <path
-              d="M36.5 36.5L45 45"
+              d="M25.5 25.5L32 32"
               stroke="currentColor"
               strokeWidth="2.2"
               strokeLinecap="round"
             />
             <path
-              d="M21 26H31"
+              d="M15 18.5H22"
               stroke="currentColor"
               strokeWidth="2"
               strokeLinecap="round"
-              strokeOpacity="0.7"
             />
           </svg>
         )}
 
         {variant === 'history' && (
-          <svg width="56" height="56" viewBox="0 0 56 56" fill="none">
+          <svg width="36" height="36" viewBox="0 0 40 40" fill="none">
             <rect
-              x="9"
-              y="13"
-              width="38"
-              height="33"
-              rx="7"
+              x="7"
+              y="10"
+              width="26"
+              height="23"
+              rx="5"
               stroke="currentColor"
-              strokeWidth="1.75"
-              strokeOpacity="0.5"
+              strokeWidth="1.8"
+              strokeOpacity="0.55"
             />
             <path
-              d="M9 22H47M19 9V16M37 9V16"
+              d="M7 16.5H33M14 7V12M26 7V12"
               stroke="currentColor"
               strokeWidth="1.8"
               strokeLinecap="round"
             />
-            <circle cx="28" cy="34" r="5" stroke="currentColor" strokeWidth="1.75" />
+            <circle cx="20" cy="24.5" r="4.5" stroke="currentColor" strokeWidth="1.8" />
             <path
-              d="M28 31.5V34L30 35.5"
+              d="M20 22.3V24.5L21.6 25.7"
               stroke="currentColor"
               strokeWidth="1.6"
               strokeLinecap="round"
@@ -125,10 +129,10 @@ export function EmptyState({
         )}
       </div>
 
-      <h3 className="font-display text-base font-bold text-[#1B2A2F] dark:text-[#E8EFEF] mb-1">
+      <h3 className="text-base font-bold text-[var(--text-primary)] mb-1">
         {title}
       </h3>
-      <p className="text-sm text-[#6B7776] dark:text-[#96A8A7] max-w-xs leading-relaxed">
+      <p className="text-sm text-[var(--text-muted)] max-w-xs leading-relaxed">
         {description}
       </p>
 
@@ -136,9 +140,10 @@ export function EmptyState({
         <button
           type="button"
           onClick={onAction}
-          className="mt-5 min-h-[44px] px-5 py-2 rounded-xl bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#2FAF9F] text-white dark:text-[#0F1B1A] text-sm font-semibold transition-colors cursor-pointer"
+          className="mt-5 min-h-[44px] px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white text-sm font-semibold shadow-sm shadow-blue-600/20 inline-flex items-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
         >
-          {actionLabel}
+          {variant !== 'filter' && <Plus className="w-4 h-4 shrink-0" />}
+          <span>{actionLabel}</span>
         </button>
       )}
     </div>

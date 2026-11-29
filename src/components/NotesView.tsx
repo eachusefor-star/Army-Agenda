@@ -1,17 +1,37 @@
-import { Calendar, Check, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import {
+  BellRing,
+  Calendar,
+  Check,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useMemo, useState } from 'react';
-import { formatArabicShortDate, formatCairoTime, toArabicNumber } from '../shared/cairoTime';
+import {
+  cairoToday,
+  formatArabicShortDate,
+  formatCairoDateTime,
+  formatCairoTime,
+  toArabicNumber,
+} from '../shared/cairoTime';
+import { isNoteOverdue } from '../shared/statusLabels';
 import {
   getMemberName,
   NOTE_TYPE_META,
   type NoteItem,
   type NoteType,
 } from '../shared/types';
+import { AnimatedCheckbox } from './AnimatedCheckbox';
 import { EmptyState } from './EmptyState';
 import { MemberChip } from './MemberChip';
 import { RichArabicText } from './RichArabicText';
 import { SkeletonCards } from './SkeletonCards';
+import { StatusBadge } from './StatusBadge';
+import { SwipeableCard } from './SwipeableCard';
 
 type NoteFilter = 'all' | NoteType | 'none';
 
@@ -24,10 +44,6 @@ interface NotesViewProps {
   onArchive: (note: NoteItem) => void;
 }
 
-/**
- * Normalizes Arabic letters & removes tashkeel so instant search matches naturally
- * (e.g. "أحمد" matches "احمد", "مهمة" matches "مهمه", "على" matches "علي").
- */
 function normalizeArabic(text: string): string {
   return text
     .toLowerCase()
@@ -48,6 +64,8 @@ export function NotesView({
 }: NotesViewProps) {
   const [filter, setFilter] = useState<NoteFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const todayCairo = cairoToday();
+  const nowMs = Date.now();
 
   const counts = useMemo(() => {
     return {
@@ -63,11 +81,9 @@ export function NotesView({
     const normalizedQuery = normalizeArabic(searchQuery);
 
     const filtered = notes.filter((n) => {
-      // 1. Type chip filter
       if (filter === 'none' && n.type !== null) return false;
       if (filter !== 'all' && filter !== 'none' && n.type !== filter) return false;
 
-      // 2. Instant search by content, type (Arabic/English), or author name
       if (normalizedQuery) {
         const typeArabic = n.type ? NOTE_TYPE_META[n.type].label : 'بدون نوع';
         const typeEnglish = n.type ?? 'none';
@@ -81,7 +97,6 @@ export function NotesView({
       return true;
     });
 
-    // Sort: active before done, then هام first, then by date (earliest first), then newest
     return [...filtered].sort((a, b) => {
       if (a.is_done !== b.is_done) return a.is_done ? 1 : -1;
       const aImp = a.type === 'important' ? 0 : 1;
@@ -101,103 +116,147 @@ export function NotesView({
 
   const filterChips: Array<{ id: NoteFilter; label: string; count: number; accent?: string }> = [
     { id: 'all', label: 'الكل', count: counts.all },
-    { id: 'important', label: 'هام', count: counts.important, accent: '#C2410C' },
-    { id: 'general', label: 'عامة', count: counts.general, accent: '#0F6B63' },
+    { id: 'important', label: 'هام', count: counts.important, accent: '#EA580C' },
+    { id: 'general', label: 'عامة', count: counts.general, accent: '#2563EB' },
     { id: 'none', label: 'بدون نوع', count: counts.none },
   ];
 
   const hasActiveFilterOrSearch = filter !== 'all' || searchQuery.trim().length > 0;
+  const activeFilterLabel = filterChips.find((c) => c.id === filter)?.label;
 
   return (
     <section aria-label="الملاحظات" className="space-y-5">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E6E0D4] dark:border-[#233134]">
-        <div>
-          <h1 className="font-display text-2xl font-extrabold text-[#1B2A2F] dark:text-[#E8EFEF] tracking-tight">
-            ملاحظات الفريق
-          </h1>
-          <p className="text-sm text-[#6B7776] dark:text-[#96A8A7] mt-0.5">
-            طلبات الشراء، النواقص، وأي تذكير مستمر — تفضل موجودة لحد ما تخلصها ({toArabicNumber(counts.open)} مفتوحة).
-          </p>
-        </div>
+      {/* Header Card */}
+      <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] surface-card p-4 sm:p-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-bold text-[var(--text-primary)] tracking-tight">
+              ملاحظات الفريق
+            </h1>
+            <p className="text-xs sm:text-sm text-[var(--text-muted)] mt-0.5 leading-relaxed">
+              طلبات الشراء، النواقص، وأي تذكير مستمر — تفضل موجودة لحد ما تخلصها ({toArabicNumber(counts.open)} مفتوحة).
+            </p>
+          </div>
 
-        <button
-          type="button"
-          onClick={onAddClick}
-          className="hidden sm:inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818] font-display font-bold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>ملاحظة جديدة</span>
-        </button>
-      </div>
-
-      {/* Instant Search Bar (filters by content, type, or author) */}
-      <div className="relative">
-        <Search
-          className="w-4 h-4 text-[#6B7776] dark:text-[#8E9F9E] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-          aria-hidden="true"
-        />
-        <input
-          type="search"
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="ابحث في الملاحظات بالمحتوى أو النوع (هام، عامة، بدون نوع)..."
-          aria-label="البحث في الملاحظات حسب المحتوى أو النوع"
-          className="w-full min-h-[46px] ps-10 pe-11 rounded-2xl border border-[#E6E0D4] dark:border-[#243235] bg-white dark:bg-[#172123] text-sm text-[#1B2A2F] dark:text-[#E8EFEF] placeholder:text-[#8B9695] dark:placeholder:text-[#6F8281] focus:outline-none focus:ring-2 focus:ring-[#0F6B63]/35 dark:focus:ring-[#3CC1B1]/35 transition-shadow"
-        />
-        {searchQuery && (
           <button
             type="button"
-            onClick={() => setSearchQuery('')}
-            aria-label="مسح البحث"
-            className="absolute end-1.5 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl text-[#6B7776] hover:text-[#1B2A2F] dark:text-[#8E9F9E] dark:hover:text-[#E8EFEF] hover:bg-[#F2EEE6] dark:hover:bg-[#1F2C2F] transition-colors cursor-pointer"
+            onClick={onAddClick}
+            className="hidden sm:inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm shadow-sm shadow-blue-600/20 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
           >
-            <X className="w-4 h-4" />
+            <Plus className="w-4 h-4" />
+            <span>ملاحظة جديدة</span>
           </button>
-        )}
+        </div>
       </div>
 
-      {/* Type Filter Chips (incl. بدون نوع) */}
-      <div
-        className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1"
-        role="tablist"
-        aria-label="تصفية الملاحظات حسب النوع"
-      >
-        {filterChips.map((chip) => {
-          const active = filter === chip.id;
-          return (
+      {/* Search & Filter Controls */}
+      <div className="space-y-3">
+        <div className="relative">
+          <Search
+            className="w-4 h-4 text-[var(--text-muted)] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="ابحث في الملاحظات بالمحتوى أو النوع (هام، عامة، بدون نوع)..."
+            aria-label="البحث في الملاحظات حسب المحتوى أو النوع"
+            className="w-full min-h-[46px] ps-10 pe-11 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/35 focus:border-blue-500 transition-all surface-card"
+          />
+          {searchQuery && (
             <button
-              key={chip.id}
               type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setFilter(chip.id)}
-              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-sm font-medium inline-flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 border ${
-                active
-                  ? 'bg-[#1B2A2F] dark:bg-[#E8EFEF] text-white dark:text-[#101617] border-transparent shadow-sm'
-                  : 'bg-white dark:bg-[#172123] text-[#1B2A2F] dark:text-[#D5E1E1] border-[#E6E0D4] dark:border-[#243235] hover:border-[#CFC6B5] dark:hover:border-[#34474B]'
-              }`}
+              onClick={() => setSearchQuery('')}
+              aria-label="مسح البحث"
+              className="absolute end-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer"
             >
-              {chip.accent && (
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: chip.accent }}
-                  aria-hidden="true"
-                />
-              )}
-              <span>{chip.label}</span>
-              <span
-                className={`text-xs font-display font-bold tabular-nums ${
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Type Filter Chips */}
+        <div
+          className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5 -mx-1 px-1"
+          role="tablist"
+          aria-label="تصفية الملاحظات حسب النوع"
+        >
+          {filterChips.map((chip) => {
+            const active = filter === chip.id;
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFilter(chip.id)}
+                className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center gap-2 active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap shrink-0 border ${
                   active
-                    ? 'text-white/80 dark:text-[#101617]/75'
-                    : 'text-[#6B7776] dark:text-[#8E9F9E]'
+                    ? 'bg-blue-600 dark:bg-blue-500 text-white border-transparent shadow-sm shadow-blue-600/20'
+                    : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-default)] hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
-                {toArabicNumber(chip.count)}
-              </span>
+                {chip.accent && (
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: active ? '#FFFFFF' : chip.accent }}
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{chip.label}</span>
+                <span
+                  className={`text-xs font-bold tabular-nums px-1.5 py-0.5 rounded-md ${
+                    active
+                      ? 'bg-white/20 text-white'
+                      : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  {toArabicNumber(chip.count)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Active Filter Chips */}
+        {hasActiveFilterOrSearch && (
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+              التصفية النشطة:
+            </span>
+            {filter !== 'all' && activeFilterLabel && (
+              <button
+                type="button"
+                onClick={() => setFilter('all')}
+                className="min-h-[32px] px-2.5 rounded-full text-xs font-semibold bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/35 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <span>النوع: {activeFilterLabel}</span>
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+            {searchQuery.trim() && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="min-h-[32px] px-2.5 rounded-full text-xs font-semibold bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/35 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <span>بحث: «{searchQuery.trim()}»</span>
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setFilter('all');
+                setSearchQuery('');
+              }}
+              className="min-h-[32px] px-2.5 rounded-full text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer"
+            >
+              مسح الكل
             </button>
-          );
-        })}
+          </div>
+        )}
       </div>
 
       {/* Notes Stream */}
@@ -228,103 +287,139 @@ export function NotesView({
             {sortedAndFiltered.map((note) => {
               const isImportant = note.type === 'important';
               const typeMeta = note.type ? NOTE_TYPE_META[note.type] : null;
+              const overdue = isNoteOverdue(note, todayCairo, nowMs);
+              const reminderStr = note.remind_at ? formatCairoDateTime(note.remind_at) : '';
 
               return (
-                <motion.article
+                <motion.div
                   key={note.id}
                   layout
                   initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: note.is_done ? 0.72 : 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.97 }}
-                  transition={{ type: 'spring', stiffness: 360, damping: 30 }}
-                  className={`rounded-2xl bg-white dark:bg-[#172123] border paper-card p-4 sm:p-5 transition-colors ${
-                    isImportant && !note.is_done
-                      ? 'border-[#C2410C]/35 dark:border-[#EA580C]/40'
-                      : 'border-[#E6E0D4]/90 dark:border-[#243235]'
-                  }`}
+                  animate={{ opacity: note.is_done ? 0.78 : 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.98 }}
+                  transition={{ duration: 0.18, ease: 'easeOut' }}
                 >
-                  <div className="flex items-start gap-3">
-                    <button
-                      type="button"
-                      onClick={() => onToggleDone(note)}
-                      aria-label={note.is_done ? 'إلغاء إتمام الملاحظة' : 'تحديد الملاحظة كمنجزة'}
-                      className={`mt-0.5 w-7 h-7 rounded-full border-2 inline-flex items-center justify-center transition-all cursor-pointer shrink-0 ${
-                        note.is_done
-                          ? 'bg-[#1E8E5A] border-[#1E8E5A] text-white'
-                          : 'border-[#CFC6B5] dark:border-[#3A4D51] hover:border-[#0F6B63] dark:hover:border-[#3CC1B1]'
+                  <SwipeableCard
+                    swipeRightAction={{
+                      label: note.is_done ? 'تراجع' : 'تم',
+                      icon: note.is_done ? (
+                        <RotateCcw className="w-4 h-4" />
+                      ) : (
+                        <Check className="w-4 h-4" />
+                      ),
+                      toneClass: note.is_done
+                        ? 'bg-slate-600 text-white'
+                        : 'bg-emerald-600 text-white',
+                      onTrigger: () => onToggleDone(note),
+                    }}
+                    swipeLeftAction={{
+                      label: 'تعديل',
+                      icon: <Pencil className="w-4 h-4" />,
+                      toneClass: 'bg-blue-600 text-white',
+                      onTrigger: () => onEditClick(note),
+                    }}
+                  >
+                    <article
+                      className={`rounded-2xl bg-[var(--bg-surface)] border surface-card-interactive p-4 sm:p-5 ${
+                        overdue
+                          ? 'border-orange-300/90 dark:border-orange-500/45'
+                          : isImportant && !note.is_done
+                            ? 'border-orange-300/70 dark:border-orange-500/35'
+                            : 'border-[var(--border-default)]'
                       }`}
                     >
-                      {note.is_done && <Check className="w-4 h-4 stroke-[2.6]" />}
-                    </button>
+                      <div className="flex items-start gap-3">
+                        <div className="pt-0.5 shrink-0">
+                          <AnimatedCheckbox
+                            checked={note.is_done}
+                            ariaLabel={
+                              note.is_done ? 'إلغاء إتمام الملاحظة' : 'تحديد الملاحظة كمنجزة'
+                            }
+                            onToggle={() => onToggleDone(note)}
+                          />
+                        </div>
 
-                    <div className="flex-1 min-w-0">
-                      <p
-                        className={`text-base leading-relaxed whitespace-pre-line break-words text-[#1B2A2F] dark:text-[#E8EFEF] ${
-                          note.is_done ? 'line-through decoration-[#1E8E5A]/60 text-[#6B7776] dark:text-[#8E9F9E]' : ''
-                        }`}
-                      >
-                        <RichArabicText text={note.body} />
-                      </p>
-
-                      {/* Clean metadata line */}
-                      <div className="mt-3 pt-2.5 border-t border-[#F2EEE6] dark:border-[#202D30] flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-[#6B7776] dark:text-[#8E9F9E]">
-                          {typeMeta && (
-                            <span
-                              className={`font-display font-bold ${
-                                isImportant
-                                  ? 'text-[#C2410C] dark:text-[#FDBA8C]'
-                                  : 'text-[#0F6B63] dark:text-[#6EE0D2]'
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-start justify-between gap-2.5">
+                            <p
+                              className={`text-[15px] sm:text-base leading-relaxed whitespace-pre-line break-words text-[var(--text-primary)] ${
+                                note.is_done
+                                  ? 'line-through decoration-emerald-500/60 text-[var(--text-muted)]'
+                                  : ''
                               }`}
                             >
-                              {typeMeta.label}
-                            </span>
-                          )}
+                              <RichArabicText text={note.body} />
+                            </p>
 
-                          {typeMeta && (note.note_date || note.created_by || note.done_at) && (
-                            <span aria-hidden="true">·</span>
-                          )}
+                            {overdue && <StatusBadge status="overdue" size="xs" />}
+                          </div>
 
-                          {note.note_date && (
-                            <span className="inline-flex items-center gap-1 tabular-nums">
-                              <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>{formatArabicShortDate(note.note_date)}</span>
-                            </span>
-                          )}
+                          {/* Metadata & Actions */}
+                          <div className="mt-3 pt-2.5 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-[var(--text-muted)]">
+                              {typeMeta && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${typeMeta.bg} ${typeMeta.text} ${typeMeta.border}`}
+                                >
+                                  {typeMeta.label}
+                                </span>
+                              )}
 
-                          {note.created_by && (
-                            <MemberChip memberId={note.created_by} compact />
-                          )}
+                              {note.note_date && (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border tabular-nums ${
+                                    overdue
+                                      ? 'bg-orange-50 dark:bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-200 dark:border-orange-500/40'
+                                      : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-default)]'
+                                  }`}
+                                >
+                                  <Calendar className="w-3 h-3" aria-hidden="true" />
+                                  <span>{formatArabicShortDate(note.note_date)}</span>
+                                </span>
+                              )}
 
-                          {note.is_done && note.done_at && (
-                            <span className="tabular-nums text-[#1E8E5A] dark:text-[#6EE7A8]">
-                              تمت {formatCairoTime(note.done_at)}
-                            </span>
-                          )}
-                        </div>
+                              {reminderStr && !note.is_done && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border-default)] tabular-nums">
+                                  <BellRing className="w-3 h-3" aria-hidden="true" />
+                                  <span>{reminderStr}</span>
+                                </span>
+                              )}
 
-                        <div className="flex items-center gap-0.5 ms-auto">
-                          <button
-                            type="button"
-                            onClick={() => onEditClick(note)}
-                            aria-label="تعديل الملاحظة"
-                            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] hover:text-[#0F6B63] dark:text-[#8E9F9E] dark:hover:text-[#3CC1B1] hover:bg-[#F7F4EE] dark:hover:bg-[#1F2C2F] transition-colors cursor-pointer"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onArchive(note)}
-                            aria-label="أرشفة الملاحظة"
-                            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] hover:text-[#C2410C] dark:text-[#8E9F9E] dark:hover:text-[#F87171] hover:bg-[#C2410C]/8 dark:hover:bg-[#C2410C]/15 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                              {note.created_by && (
+                                <MemberChip memberId={note.created_by} compact />
+                              )}
+
+                              {note.is_done && note.done_at && (
+                                <span className="tabular-nums font-medium text-emerald-700 dark:text-emerald-400">
+                                  تمت {formatCairoTime(note.done_at)}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-0.5 ms-auto">
+                              <button
+                                type="button"
+                                onClick={() => onEditClick(note)}
+                                aria-label="تعديل الملاحظة"
+                                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/15 active:scale-95 transition-all cursor-pointer"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onArchive(note)}
+                                aria-label="أرشفة الملاحظة"
+                                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/15 active:scale-95 transition-all cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  </div>
-                </motion.article>
+                    </article>
+                  </SwipeableCard>
+                </motion.div>
               );
             })}
           </AnimatePresence>

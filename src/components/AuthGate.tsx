@@ -1,4 +1,5 @@
 import { ArrowLeft, KeyRound, Lock, Mail, Sparkles, UserPlus } from 'lucide-react';
+import { motion } from 'motion/react';
 import { useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import { api, setAuthToken, type AuthStatusResponse } from '../lib/api';
@@ -84,11 +85,22 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
   };
 
   return (
-    <div className="min-h-dvh bg-[#F7F4EE] dark:bg-[#101617] flex flex-col items-center justify-center p-5">
-      <div className="w-full max-w-md">
-        {/* Editorial Brand Header */}
+    <div className="min-h-dvh bg-[var(--bg-canvas)] flex flex-col items-center justify-center p-5 relative overflow-hidden">
+      {/* Subtle atmospheric accent glow */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-24 inset-x-0 mx-auto w-[420px] h-[220px] rounded-full bg-blue-500/10 dark:bg-blue-500/15 blur-3xl"
+      />
+
+      <motion.div
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.22, ease: 'easeOut' }}
+        className="w-full max-w-md relative z-10"
+      >
+        {/* Brand Header */}
         <div className="text-center mb-7">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-[#0F6B63] dark:bg-[#3CC1B1] text-white dark:text-[#0E1818] mb-4 shadow-sm">
+          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-blue-600 dark:bg-blue-500 text-white mb-4 shadow-md shadow-blue-600/25">
             <svg width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true">
               <rect x="4" y="5" width="20" height="19" rx="4" stroke="currentColor" strokeWidth="2" />
               <path d="M9 3V7M19 3V7M4 11H24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
@@ -101,22 +113,22 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
               />
             </svg>
           </div>
-          <h1 className="font-display text-3xl font-extrabold text-[#1B2A2F] dark:text-[#E8EFEF] tracking-tight">
+          <h1 className="text-3xl font-bold text-[var(--text-primary)] tracking-tight">
             أجندة اليوم
           </h1>
-          <p className="text-sm text-[#6B7776] dark:text-[#96A8A7] mt-1.5">{todayFormatted}</p>
+          <p className="text-sm text-[var(--text-muted)] mt-1.5">{todayFormatted}</p>
 
-          {/* Subtle team roster line */}
-          <div className="mt-4 flex items-center justify-center gap-2 flex-wrap">
+          {/* Team roster strip */}
+          <div className="mt-4 flex items-center justify-center gap-2.5 flex-wrap">
             {TEAM_MEMBERS.map((member) => {
               const st = MEMBER_STYLES[member.id];
               return (
                 <span
                   key={member.id}
-                  className="inline-flex items-center gap-1.5 text-xs text-[#6B7776] dark:text-[#96A8A7]"
+                  className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)]"
                 >
                   <span
-                    className={`w-5 h-5 rounded-full inline-flex items-center justify-center font-display font-bold text-[10px] ${st.bg} ${st.text}`}
+                    className={`w-5 h-5 rounded-full inline-flex items-center justify-center font-bold text-[10px] ${st.bg} ${st.text}`}
                   >
                     {st.initial}
                   </span>
@@ -127,17 +139,17 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
           </div>
         </div>
 
-        {/* Main Paper Card */}
-        <div className="rounded-3xl bg-white dark:bg-[#172123] border border-[#E6E0D4] dark:border-[#243235] paper-card p-6 sm:p-7">
+        {/* Main Slate Surface Card */}
+        <div className="rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-default)] surface-card p-6 sm:p-7">
           {status.missingSupabaseConfig ? (
             <div className="space-y-3 text-start">
-              <h2 className="font-display text-lg font-bold text-[#1B2A2F] dark:text-[#E8EFEF]">
+              <h2 className="text-lg font-bold text-[var(--text-primary)]">
                 إعداد ربط Supabase مطلوب
               </h2>
-              <p className="text-sm text-[#6B7776] dark:text-[#96A8A7] leading-relaxed">
+              <p className="text-sm text-[var(--text-muted)] leading-relaxed">
                 التطبيق يعمل حالياً على استضافة ثابتة ولم يتم العثور على متغيرات اتصال Supabase بعد.
               </p>
-              <ol className="text-xs text-[#1B2A2F] dark:text-[#DCE6E6] space-y-2 list-decimal list-inside leading-relaxed bg-[#FAF8F4] dark:bg-[#121B1D] rounded-2xl p-4 border border-[#E6E0D4] dark:border-[#243235]">
+              <ol className="text-xs text-[var(--text-secondary)] space-y-2 list-decimal list-inside leading-relaxed bg-[var(--bg-subtle)] rounded-2xl p-4 border border-[var(--border-default)]">
                 <li>افتح مشروعك في Vercel ثم انتقل إلى Settings → Environment Variables.</li>
                 <li>أضف المتغيرين VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY.</li>
                 <li>أعد النشر (Redeploy) ثم سجّل الدخول بحسابك الفردي.</li>
@@ -145,16 +157,16 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
             </div>
           ) : (
             <>
-              {/* Mode Switcher for Individual Accounts (Supabase Mode) */}
+              {/* Mode Switcher for Individual Accounts */}
               {supportsSignUp && (
-                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#F2EEE6] dark:bg-[#121B1D] mb-5">
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[var(--bg-subtle)] mb-5">
                   <button
                     type="button"
                     onClick={() => setMode('login')}
-                    className={`min-h-[40px] rounded-xl text-xs font-display font-bold transition-colors cursor-pointer ${
+                    className={`min-h-[44px] rounded-xl text-xs font-bold transition-all cursor-pointer ${
                       mode === 'login'
-                        ? 'bg-white dark:bg-[#1E2B2E] text-[#1B2A2F] dark:text-[#E8EFEF] shadow-sm'
-                        : 'text-[#6B7776] dark:text-[#96A8A7]'
+                        ? 'bg-[var(--bg-surface)] text-blue-700 dark:text-blue-300 shadow-xs'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                     }`}
                   >
                     تسجيل الدخول
@@ -162,10 +174,10 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                   <button
                     type="button"
                     onClick={() => setMode('signup')}
-                    className={`min-h-[40px] rounded-xl text-xs font-display font-bold transition-colors cursor-pointer ${
+                    className={`min-h-[44px] rounded-xl text-xs font-bold transition-all cursor-pointer ${
                       mode === 'signup'
-                        ? 'bg-white dark:bg-[#1E2B2E] text-[#1B2A2F] dark:text-[#E8EFEF] shadow-sm'
-                        : 'text-[#6B7776] dark:text-[#96A8A7]'
+                        ? 'bg-[var(--bg-surface)] text-blue-700 dark:text-blue-300 shadow-xs'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                     }`}
                   >
                     حساب فردي جديد
@@ -174,14 +186,14 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
               )}
 
               <div className="mb-5">
-                <h2 className="font-display text-lg font-bold text-[#1B2A2F] dark:text-[#E8EFEF]">
+                <h2 className="text-lg font-bold text-[var(--text-primary)]">
                   {mode === 'signup'
                     ? 'إنشاء حساب عضو جديد'
                     : mode === 'setup'
                       ? 'إعداد الدخول'
                       : 'تسجيل الدخول بحسابك'}
                 </h2>
-                <p className="text-xs text-[#6B7776] dark:text-[#96A8A7] mt-1 leading-relaxed">
+                <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">
                   {mode === 'signup'
                     ? 'لكل عضو حساب مستقل لتسجيل ملكية إنجاز المهام والإشعارات بدقة.'
                     : supportsSignUp
@@ -196,7 +208,7 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                     type="button"
                     onClick={handleQuickPreview}
                     disabled={previewLoading}
-                    className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818] font-display font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                    className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm shadow-sm shadow-blue-600/20 inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-60"
                   >
                     <Sparkles className="w-4 h-4 shrink-0" />
                     <span>{previewLoading ? 'جاري فتح الأجندة...' : 'دخول سريع للمعاينة الفورية'}</span>
@@ -204,9 +216,9 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                   </button>
 
                   <div className="relative flex items-center my-5">
-                    <div className="flex-1 border-t border-[#ECE6DA] dark:border-[#253336]" />
-                    <span className="px-3 text-xs text-[#6B7776] dark:text-[#8E9F9E]">أو بالبريد الإلكتروني</span>
-                    <div className="flex-1 border-t border-[#ECE6DA] dark:border-[#253336]" />
+                    <div className="flex-1 border-t border-[var(--border-default)]" />
+                    <span className="px-3 text-xs text-[var(--text-muted)]">أو بالبريد الإلكتروني</span>
+                    <div className="flex-1 border-t border-[var(--border-default)]" />
                   </div>
                 </div>
               )}
@@ -214,7 +226,7 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
               <form onSubmit={handleSubmit} className="space-y-4">
                 {mode === 'signup' && (
                   <div>
-                    <label className="block text-xs font-semibold text-[#1B2A2F] dark:text-[#DCE6E6] mb-1.5">
+                    <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
                       اختر اسمك في الفريق (اختياري)
                     </label>
                     <div className="grid grid-cols-2 gap-2">
@@ -228,14 +240,14 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                             onClick={() =>
                               setSelectedMemberId(active ? null : member.id)
                             }
-                            className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer ${
+                            className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 active:scale-[0.98] transition-all cursor-pointer ${
                               active
-                                ? 'border-[#0F6B63] dark:border-[#3CC1B1] bg-[#0F6B63]/10 dark:bg-[#3CC1B1]/15 text-[#0F6B63] dark:text-[#6EE0D2]'
-                                : 'border-[#E6E0D4] dark:border-[#28373A] bg-[#FAF8F4] dark:bg-[#121B1D] text-[#1B2A2F] dark:text-[#DCE6E6]'
+                                ? 'border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                                : 'border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 text-[var(--text-secondary)] hover:border-slate-300 dark:hover:border-slate-700'
                             }`}
                           >
                             <span
-                              className={`w-6 h-6 rounded-full inline-flex items-center justify-center font-display font-bold text-[11px] shrink-0 ${st.bg} ${st.text}`}
+                              className={`w-6 h-6 rounded-full inline-flex items-center justify-center font-bold text-[11px] shrink-0 ${st.bg} ${st.text}`}
                             >
                               {st.initial}
                             </span>
@@ -250,12 +262,12 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                 <div>
                   <label
                     htmlFor="team-email"
-                    className="block text-xs font-semibold text-[#1B2A2F] dark:text-[#DCE6E6] mb-1.5"
+                    className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
                   >
                     البريد الإلكتروني
                   </label>
                   <div className="relative">
-                    <Mail className="w-4 h-4 text-[#6B7776] dark:text-[#8E9F9E] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Mail className="w-4 h-4 text-[var(--text-muted)] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       id="team-email"
                       type="email"
@@ -265,7 +277,7 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="name@office.edu.eg"
                       autoComplete="email"
-                      className="w-full min-h-[44px] ps-10 pe-3.5 rounded-xl border border-[#E6E0D4] dark:border-[#28373A] bg-[#FAF8F4] dark:bg-[#121B1D] text-sm text-[#1B2A2F] dark:text-[#E8EFEF] placeholder:text-[#9AA5A4] focus:outline-none focus:ring-2 focus:ring-[#0F6B63]/40 dark:focus:ring-[#3CC1B1]/40 text-end"
+                      className="w-full min-h-[44px] ps-10 pe-3.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 text-sm text-[var(--text-primary)] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 text-end transition-colors"
                     />
                   </div>
                 </div>
@@ -273,12 +285,12 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                 <div>
                   <label
                     htmlFor="team-password"
-                    className="block text-xs font-semibold text-[#1B2A2F] dark:text-[#DCE6E6] mb-1.5"
+                    className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
                   >
                     كلمة المرور
                   </label>
                   <div className="relative">
-                    <Lock className="w-4 h-4 text-[#6B7776] dark:text-[#8E9F9E] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Lock className="w-4 h-4 text-[var(--text-muted)] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       id="team-password"
                       type="password"
@@ -288,7 +300,7 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="••••••••"
                       autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                      className="w-full min-h-[44px] ps-10 pe-3.5 rounded-xl border border-[#E6E0D4] dark:border-[#28373A] bg-[#FAF8F4] dark:bg-[#121B1D] text-sm text-[#1B2A2F] dark:text-[#E8EFEF] placeholder:text-[#9AA5A4] focus:outline-none focus:ring-2 focus:ring-[#0F6B63]/40 dark:focus:ring-[#3CC1B1]/40"
+                      className="w-full min-h-[44px] ps-10 pe-3.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 text-sm text-[var(--text-primary)] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 transition-colors"
                     />
                   </div>
                 </div>
@@ -296,10 +308,10 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                 <button
                   type="submit"
                   disabled={submitting}
-                  className={`w-full min-h-[46px] px-4 py-2.5 rounded-xl font-display font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 ${
+                  className={`w-full min-h-[46px] px-4 py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-60 ${
                     status.previewAllowed
-                      ? 'border border-[#0F6B63] dark:border-[#3CC1B1] text-[#0F6B63] dark:text-[#3CC1B1] hover:bg-[#0F6B63]/8 dark:hover:bg-[#3CC1B1]/10'
-                      : 'bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818]'
+                      ? 'border border-blue-600 dark:border-blue-400 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-500/12'
+                      : 'bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white shadow-sm shadow-blue-600/20'
                   }`}
                 >
                   {mode === 'signup' ? (
@@ -321,7 +333,7 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
             </>
           )}
         </div>
-      </div>
+      </motion.div>
     </div>
   );
 }

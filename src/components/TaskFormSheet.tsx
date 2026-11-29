@@ -89,7 +89,7 @@ export function TaskFormSheet({
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         {isAdminOverride && (
-          <div className="rounded-xl border border-[#B7791F]/35 bg-[#B7791F]/10 dark:bg-[#D69E2E]/15 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-[#966114] dark:text-[#ECC06D]">
+          <div className="rounded-xl border border-amber-300/80 dark:border-amber-500/35 bg-amber-50 dark:bg-amber-500/15 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
             <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
               <strong>تجاوز الإدارة:</strong> أنت تعدّل مهمة منجزة بواسطة عضو آخر. سيتم تسجيل هذا التعديل تلقائياً في سجل تدقيق الإدارة.
@@ -99,7 +99,7 @@ export function TaskFormSheet({
         <div>
           <label
             htmlFor="task-title-input"
-            className="block text-xs font-semibold text-[#1B2A2F] dark:text-[#DCE6E6] mb-1.5"
+            className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
           >
             عنوان المهمة
           </label>
@@ -115,18 +115,18 @@ export function TaskFormSheet({
                 ? 'مثال: تجهيز قاعة الاجتماعات قبل وصول العميد'
                 : 'مثال: متابعة البريد الوارد والخطابات الرسمية'
             }
-            className="w-full rounded-xl border border-[#E6E0D4] dark:border-[#28373A] bg-[#FAF8F4] dark:bg-[#121B1D] px-3.5 py-3 text-sm text-[#1B2A2F] dark:text-[#E8EFEF] placeholder:text-[#9AA5A4] focus:outline-none focus:ring-2 focus:ring-[#0F6B63]/40 dark:focus:ring-[#3CC1B1]/40 resize-none"
+            className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 px-3.5 py-3 text-sm text-[var(--text-primary)] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 resize-none transition-colors"
           />
 
           {/* Quick @mention chips */}
           <div className="mt-2 flex items-center gap-1.5 flex-wrap">
-            <span className="text-[11px] text-[#6B7776] dark:text-[#8E9F9E] me-1">إشارة سريعة:</span>
+            <span className="text-[11px] text-[var(--text-muted)] me-1">إشارة سريعة:</span>
             {TEAM_MEMBERS.map((member) => (
               <button
                 key={member.id}
                 type="button"
                 onClick={() => insertMention(member.name)}
-                className="min-h-[32px] px-2.5 rounded-lg text-xs font-medium bg-[#F2EEE6] dark:bg-[#1E2A2D] text-[#1B2A2F] dark:text-[#DCE6E6] hover:bg-[#0F6B63]/12 hover:text-[#0F6B63] dark:hover:bg-[#3CC1B1]/15 dark:hover:text-[#3CC1B1] transition-colors cursor-pointer"
+                className="min-h-[34px] px-2.5 rounded-lg text-xs font-medium bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-500/15 dark:hover:text-blue-300 active:scale-95 transition-all cursor-pointer"
               >
                 @{member.name}
               </button>
@@ -137,7 +137,7 @@ export function TaskFormSheet({
         <div>
           <label
             htmlFor="task-owner-select"
-            className="block text-xs font-semibold text-[#1B2A2F] dark:text-[#DCE6E6] mb-1.5"
+            className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
           >
             المسؤول عن المهمة
           </label>
@@ -154,9 +154,9 @@ export function TaskFormSheet({
         <div>
           <label
             htmlFor="task-remind-at"
-            className="flex items-center gap-1.5 text-xs font-semibold text-[#1B2A2F] dark:text-[#DCE6E6] mb-1.5"
+            className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
           >
-            <Clock className="w-3.5 h-3.5 text-[#0F6B63] dark:text-[#3CC1B1]" />
+            <Clock className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
             <span>وقت التذكير (اختياري)</span>
           </label>
           <div className="flex items-center">
@@ -165,20 +165,20 @@ export function TaskFormSheet({
               type="datetime-local"
               value={remindAt}
               onChange={(e) => setRemindAt(e.target.value)}
-              className="w-full min-h-[44px] rounded-xl border border-[#E6E0D4] dark:border-[#273538] bg-[#FAF8F4] dark:bg-[#121B1D] px-3 text-sm text-[#1B2A2F] dark:text-[#E8EFEF] focus:outline-none focus:ring-2 focus:ring-[#0F6B63]/40 dark:focus:ring-[#3CC1B1]/40"
+              className="w-full min-h-[44px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 px-3 text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 transition-colors"
             />
             {remindAt && (
               <button
                 type="button"
                 onClick={() => setRemindAt('')}
                 aria-label="مسح وقت التذكير"
-                className="ms-1.5 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] hover:text-[#1B2A2F] dark:hover:text-[#E8EFEF] hover:bg-[#F2EEE6] dark:hover:bg-[#1F2C2F] cursor-pointer"
+                className="ms-1.5 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             )}
           </div>
-          <p className="text-[11px] text-[#6B7776] dark:text-[#96A8A7] mt-1">
+          <p className="text-[11px] text-[var(--text-muted)] mt-1">
             يرسل الخادم إشعاراً للمسؤول عن المهمة في هذا الموعد حتى لو التطبيق مغلق.
           </p>
         </div>
@@ -187,14 +187,14 @@ export function TaskFormSheet({
           <button
             type="submit"
             disabled={submitting || !title.trim()}
-            className="flex-1 min-h-[46px] px-5 py-2.5 rounded-xl bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818] font-display font-bold text-sm transition-colors cursor-pointer disabled:opacity-50"
+            className="flex-1 min-h-[46px] px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm shadow-sm shadow-blue-600/20 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50"
           >
             {submitting ? 'جاري الحفظ...' : editingTask ? 'حفظ التعديل' : 'إضافة المهمة'}
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[46px] px-4 py-2.5 rounded-xl border border-[#E6E0D4] dark:border-[#28373A] text-sm font-medium text-[#6B7776] dark:text-[#96A8A7] hover:bg-[#F7F4EE] dark:hover:bg-[#1F2C2F] transition-colors cursor-pointer"
+            className="min-h-[46px] px-4 py-2.5 rounded-xl border border-[var(--border-default)] text-sm font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-[0.98] transition-all cursor-pointer"
           >
             إلغاء
           </button>

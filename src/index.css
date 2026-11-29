@@ -1,20 +1,155 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* ============================================================================
+   Design System Tokens — Clean Bright Slate & Royal Blue
+   Single source of truth for colors, typography, radius, spacing & shadows
+   ============================================================================ */
 @theme {
-  --font-display: "Cairo", system-ui, -apple-system, sans-serif;
-  --font-sans: "IBM Plex Sans Arabic", "Cairo", system-ui, -apple-system, sans-serif;
-  --color-paper: #F7F4EE;
+  --font-display: "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
+  --font-sans: "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
+
+  /* Core Brand & Neutrals */
+  --color-paper: #F8FAFC;
   --color-surface: #FFFFFF;
-  --color-ink: #1B2A2F;
-  --color-muted: #6B7776;
-  --color-hairline: #E6E0D4;
-  --color-brand: #0F6B63;
-  --color-brand-dark: #3CC1B1;
-  --color-status-todo: #B7791F;
-  --color-status-doing: #2563A8;
-  --color-status-done: #1E8E5A;
-  --color-important: #C2410C;
+  --color-ink: #0F172A;
+  --color-muted: #64748B;
+  --color-hairline: #E2E8F0;
+  --color-brand: #2563EB;
+  --color-brand-dark: #3B82F6;
+
+  /* Semantic Status Colors */
+  --color-status-todo: #64748B;
+  --color-status-doing: #2563EB;
+  --color-status-done: #10B981;
+  --color-status-overdue: #EA580C;
+  --color-important: #DC2626;
+}
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg-canvas: #F8FAFC;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F1F5F9;
+  --bg-elevated: #FFFFFF;
+  --bg-glass: rgba(255, 255, 255, 0.88);
+  --bg-scrim: rgba(15, 23, 42, 0.45);
+
+  /* Borders */
+  --border-default: #E2E8F0;
+  --border-subtle: #F1F5F9;
+  --border-strong: #CBD5E1;
+
+  /* Typography Ink */
+  --text-primary: #0F172A;
+  --text-secondary: #334155;
+  --text-muted: #64748B;
+
+  /* Brand Primary (Royal Blue) */
+  --brand-primary: #2563EB;
+  --brand-hover: #1D4ED8;
+  --brand-soft: rgba(37, 99, 235, 0.1);
+  --brand-soft-strong: rgba(37, 99, 235, 0.16);
+  --brand-ring: rgba(37, 99, 235, 0.35);
+  --brand-contrast: #FFFFFF;
+
+  /* Semantic Status Accents */
+  --status-todo-bg: #F1F5F9;
+  --status-todo-text: #475569;
+  --status-todo-border: #CBD5E1;
+
+  --status-doing-bg: #EFF6FF;
+  --status-doing-text: #1D4ED8;
+  --status-doing-border: #BFDBFE;
+
+  --status-done-bg: #ECFDF5;
+  --status-done-text: #047857;
+  --status-done-border: #A7F3D0;
+
+  --status-overdue-bg: #FFF7ED;
+  --status-overdue-text: #C2410C;
+  --status-overdue-border: #FDBA74;
+
+  --status-danger-bg: #FEF2F2;
+  --status-danger-text: #B91C1C;
+  --status-danger-border: #FECACA;
+
+  /* Radii */
+  --radius-sm: 0.625rem;
+  --radius-md: 0.75rem;
+  --radius-lg: 1rem;
+  --radius-xl: 1.5rem;
+  --radius-pill: 9999px;
+
+  /* Spacing Rhythm */
+  --space-section: 1.5rem;
+  --space-card: 1rem;
+  --space-card-lg: 1.25rem;
+
+  /* Elevation Shadows */
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 16px -4px rgba(15, 23, 42, 0.05);
+  --shadow-card-hover: 0 2px 6px rgba(15, 23, 42, 0.06), 0 10px 24px -8px rgba(37, 99, 235, 0.09);
+  --shadow-sheet: 0 20px 50px -12px rgba(15, 23, 42, 0.25);
+  --shadow-fab: 0 10px 24px -6px rgba(37, 99, 235, 0.42);
+}
+
+.dark {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --bg-canvas: #0B1120;
+  --bg-surface: #111827;
+  --bg-subtle: #1E293B;
+  --bg-elevated: #172033;
+  --bg-glass: rgba(17, 24, 39, 0.88);
+  --bg-scrim: rgba(2, 6, 23, 0.68);
+
+  /* Borders */
+  --border-default: #1E293B;
+  --border-subtle: #172033;
+  --border-strong: #334155;
+
+  /* Typography Ink */
+  --text-primary: #F8FAFC;
+  --text-secondary: #CBD5E1;
+  --text-muted: #94A3B8;
+
+  /* Brand Primary (Royal Blue adapted for dark legibility) */
+  --brand-primary: #3B82F6;
+  --brand-hover: #2563EB;
+  --brand-soft: rgba(59, 130, 246, 0.16);
+  --brand-soft-strong: rgba(59, 130, 246, 0.24);
+  --brand-ring: rgba(96, 165, 250, 0.45);
+  --brand-contrast: #FFFFFF;
+
+  /* Semantic Status Accents */
+  --status-todo-bg: rgba(148, 163, 184, 0.14);
+  --status-todo-text: #CBD5E1;
+  --status-todo-border: rgba(148, 163, 184, 0.28);
+
+  --status-doing-bg: rgba(59, 130, 246, 0.16);
+  --status-doing-text: #93C5FD;
+  --status-doing-border: rgba(96, 165, 250, 0.34);
+
+  --status-done-bg: rgba(16, 185, 129, 0.15);
+  --status-done-text: #6EE7B7;
+  --status-done-border: rgba(52, 211, 153, 0.32);
+
+  --status-overdue-bg: rgba(249, 115, 22, 0.16);
+  --status-overdue-text: #FDBA74;
+  --status-overdue-border: rgba(251, 146, 60, 0.36);
+
+  --status-danger-bg: rgba(239, 68, 68, 0.16);
+  --status-danger-text: #FCA5A5;
+  --status-danger-border: rgba(248, 113, 113, 0.34);
+
+  /* Elevation Shadows */
+  --shadow-card: 0 1px 2px rgba(2, 6, 23, 0.45), 0 6px 20px -6px rgba(2, 6, 23, 0.55);
+  --shadow-card-hover: 0 4px 12px rgba(2, 6, 23, 0.55), 0 12px 28px -10px rgba(37, 99, 235, 0.24);
+  --shadow-sheet: 0 24px 60px -12px rgba(2, 6, 23, 0.72);
+  --shadow-fab: 0 10px 26px -6px rgba(59, 130, 246, 0.45);
 }
 
 @layer base {
@@ -26,31 +161,87 @@
     overflow-x: clip;
   }
 
-  body, #root {
+  body,
+  #root {
     width: 100%;
     min-height: 100dvh;
     overflow-x: clip;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
   }
 
-  h1, h2, h3, h4, .font-display {
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
     font-family: var(--font-display);
+  }
+
+  /* Accessible visible focus states for keyboard & assistive navigation */
+  :is(button, a, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid var(--brand-primary);
+    outline-offset: 2px;
   }
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
 
-  /* Subtle warm paper card shadow (single elevation) */
+  /* Consistent single-level elevated card */
+  .surface-card,
   .paper-card {
-    box-shadow:
-      0 1px 2px rgba(27, 42, 47, 0.04),
-      0 6px 20px -6px rgba(27, 42, 47, 0.06);
+    box-shadow: var(--shadow-card);
   }
 
-  .dark .paper-card {
-    box-shadow:
-      0 1px 2px rgba(0, 0, 0, 0.25),
-      0 8px 24px -8px rgba(0, 0, 0, 0.35);
+  .surface-card-interactive {
+    box-shadow: var(--shadow-card);
+    transition: box-shadow 180ms ease, border-color 180ms ease, transform 150ms ease;
+  }
+
+  @media (hover: hover) {
+    .surface-card-interactive:hover {
+      box-shadow: var(--shadow-card-hover);
+    }
+  }
+
+  /* Shimmer skeleton effect (compositor-friendly transform/opacity) */
+  .skeleton-shimmer {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .skeleton-shimmer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.55) 50%,
+      transparent 100%
+    );
+    animation: agenda-shimmer 1.5s ease-in-out infinite;
+  }
+
+  .dark .skeleton-shimmer::after {
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.07) 50%,
+      transparent 100%
+    );
+  }
+
+  /* Hide scrollbar while keeping touch scrolling fluid on horizontal filter strips */
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
   }
 
   .pt-safe {
@@ -67,12 +258,24 @@
   }
 }
 
+@keyframes agenda-shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+
+  .skeleton-shimmer::after {
+    display: none;
   }
 }
 
@@ -90,11 +293,12 @@
     margin: 14mm 14mm 16mm 14mm;
   }
 
-  html, body {
+  html,
+  body {
     direction: rtl !important;
     background: #FFFFFF !important;
-    color: #1B2A2F !important;
-    font-family: "IBM Plex Sans Arabic", "Cairo", sans-serif !important;
+    color: #0F172A !important;
+    font-family: "IBM Plex Sans Arabic", sans-serif !important;
     font-size: 11pt !important;
     line-height: 1.55 !important;
     -webkit-print-color-adjust: exact !important;
@@ -124,16 +328,16 @@
 
   .print-table th,
   .print-table td {
-    border: 1px solid #D5CEC0;
+    border: 1px solid #CBD5E1;
     padding: 7px 10px;
     text-align: right;
     vertical-align: middle;
   }
 
   .print-table th {
-    background-color: #F2EEE6 !important;
-    color: #1B2A2F !important;
-    font-family: "Cairo", sans-serif !important;
+    background-color: #F1F5F9 !important;
+    color: #0F172A !important;
+    font-family: "IBM Plex Sans Arabic", sans-serif !important;
     font-weight: 700 !important;
     font-size: 10pt !important;
   }

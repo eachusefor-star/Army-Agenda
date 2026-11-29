@@ -1,20 +1,32 @@
 import {
   ArrowDown,
   ArrowUp,
+  BellRing,
   Check,
+  ChevronDown,
   GripVertical,
   Lock,
   Pencil,
   Plus,
   RotateCcw,
+  Search,
   ShieldAlert,
   Trash2,
+  X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useMemo, useState, type DragEvent } from 'react';
 import { formatCairoDateTime, toArabicNumber } from '../shared/cairoTime';
 import {
-  STATUS_META,
+  STATUS_BADGE_TOKENS,
+  isTaskOverdue,
+  useStatusLabels,
+  type DisplayStatusKey,
+} from '../shared/statusLabels';
+import {
+  MEMBER_STYLES,
+  TEAM_MEMBERS,
+  getMemberName,
   resolveUserDisplayName,
   type Member,
   type TaskListType,
@@ -22,13 +34,16 @@ import {
   type TaskStatus,
   type UserProfile,
 } from '../shared/types';
+import { AnimatedCheckbox } from './AnimatedCheckbox';
 import { EmptyState } from './EmptyState';
 import { MemberChip } from './MemberChip';
 import { ProgressRing } from './ProgressRing';
 import { RichArabicText } from './RichArabicText';
 import { SkeletonCards } from './SkeletonCards';
+import { StatusBadge, getStatusIcon } from './StatusBadge';
+import { SwipeableCard } from './SwipeableCard';
 
-type StatusFilter = 'all' | TaskStatus;
+type StatusFilter = 'all' | DisplayStatusKey;
 
 interface ChecklistViewProps {
   list: TaskListType;
@@ -48,6 +63,16 @@ interface ChecklistViewProps {
   onReorder: (orderedIds: string[]) => void;
 }
 
+function normalizeArabic(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .trim();
+}
+
 export function ChecklistView({
   list,
   title,
@@ -65,23 +90,59 @@ export function ChecklistView({
   onRequestReopen,
   onReorder,
 }: ChecklistViewProps) {
+  const { locale, getLabel } = useStatusLabels();
   const [filter, setFilter] = useState<StatusFilter>('all');
+  const [assigneeFilter, setAssigneeFilter] = useState<number | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
+
+  const nowMs = Date.now();
 
   const counts = useMemo(() => {
     const todo = items.filter((i) => i.status === 'todo').length;
     const doing = items.filter((i) => i.status === 'doing').length;
     const done = items.filter((i) => i.status === 'done').length;
-    return { all: items.length, todo, doing, done };
-  }, [items]);
+    const overdue = items.filter((i) => isTaskOverdue(i, nowMs)).length;
+    return { all: items.length, todo, doing, done, overdue };
+  }, [items, nowMs]);
 
   const filteredItems = useMemo(() => {
-    if (filter === 'all') return items;
-    return items.filter((i) => i.status === filter);
-  }, [items, filter]);
+    const normalizedQuery = normalizeArabic(searchQuery);
 
-  const canReorder = filter === 'all' && items.length > 1;
+    return items.filter((item) => {
+      if (filter === 'overdue') {
+        if (!isTaskOverdue(item, nowMs)) return false;
+      } else if (filter !== 'all' && item.status !== filter) {
+        return false;
+      }
+
+      if (assigneeFilter !== null && item.owner_id !== assigneeFilter) {
+        return false;
+      }
+
+      if (normalizedQuery) {
+        const ownerName = getMemberName(item.owner_id, members);
+        const statusEn = getLabel(item.status);
+        const haystack = normalizeArabic(
+          `${item.title_snapshot} ${ownerName} ${statusEn} ${item.status}`
+        );
+        if (!haystack.includes(normalizedQuery)) return false;
+      }
+
+      return true;
+    });
+  }, [items, filter, assigneeFilter, searchQuery, members, getLabel, nowMs]);
+
+  const hasActiveFilters =
+    filter !== 'all' || assigneeFilter !== null || searchQuery.trim().length > 0;
+  const canReorder = !hasActiveFilters && items.length > 1;
+
+  const clearAllFilters = () => {
+    setFilter('all');
+    setAssigneeFilter(null);
+    setSearchQuery('');
+  };
 
   const moveItemByDelta = (taskId: string, delta: -1 | 1) => {
     const idx = items.findIndex((i) => i.task_id === taskId);
@@ -133,85 +194,272 @@ export function ChecklistView({
     setDragOverId(null);
   };
 
-  const filterChips: Array<{ id: StatusFilter; label: string; count: number; accent?: string }> = [
+  const statusChips: Array<{
+    id: StatusFilter;
+    label: string;
+    count: number;
+    isEnglishStatus?: boolean;
+    statusKey?: DisplayStatusKey;
+  }> = [
     { id: 'all', label: 'الكل', count: counts.all },
-    { id: 'todo', label: 'لسه', count: counts.todo, accent: '#B7791F' },
-    { id: 'doing', label: 'شغال', count: counts.doing, accent: '#2563A8' },
-    { id: 'done', label: 'خلص', count: counts.done, accent: '#1E8E5A' },
+    {
+      id: 'todo',
+      label: getLabel('todo'),
+      count: counts.todo,
+      isEnglishStatus: locale === 'en',
+      statusKey: 'todo',
+    },
+    {
+      id: 'doing',
+      label: getLabel('doing'),
+      count: counts.doing,
+      isEnglishStatus: locale === 'en',
+      statusKey: 'doing',
+    },
+    {
+      id: 'done',
+      label: getLabel('done'),
+      count: counts.done,
+      isEnglishStatus: locale === 'en',
+      statusKey: 'done',
+    },
+    ...(counts.overdue > 0 || filter === 'overdue'
+      ? [
+          {
+            id: 'overdue' as const,
+            label: getLabel('overdue'),
+            count: counts.overdue,
+            isEnglishStatus: locale === 'en',
+            statusKey: 'overdue' as const,
+          },
+        ]
+      : []),
   ];
+
+  const completionPct = counts.all > 0 ? Math.round((counts.done / counts.all) * 100) : 0;
 
   return (
     <section aria-label={title} className="space-y-5">
-      {/* Section Editorial Header & Progress Summary */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E6E0D4] dark:border-[#233134]">
-        <div className="flex items-center gap-4">
-          <ProgressRing
-            completed={counts.done}
-            total={counts.all}
-            size={60}
-            strokeWidth={5}
-            label={`إنجاز ${title}`}
-          />
-          <div>
-            <h1 className="font-display text-2xl font-extrabold text-[#1B2A2F] dark:text-[#E8EFEF] tracking-tight">
-              {title}
-            </h1>
-            <p className="text-sm text-[#6B7776] dark:text-[#96A8A7] mt-0.5">{subtitle}</p>
+      {/* Section Header & Progress Card */}
+      <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] surface-card p-4 sm:p-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-4 min-w-0">
+            <ProgressRing
+              completed={counts.done}
+              total={counts.all}
+              size={58}
+              strokeWidth={5}
+              label={`إنجاز ${title}`}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-xl sm:text-2xl font-bold text-[var(--text-primary)] tracking-tight">
+                  {title}
+                </h1>
+                {counts.overdue > 0 && (
+                  <StatusBadge status="overdue" size="xs" />
+                )}
+              </div>
+              <p className="text-xs sm:text-sm text-[var(--text-muted)] mt-0.5 leading-relaxed">
+                {subtitle}
+              </p>
+              {/* Subtle progress track */}
+              <div className="mt-2.5 flex items-center gap-2.5 max-w-xs">
+                <div className="flex-1 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      completionPct === 100 && counts.all > 0
+                        ? 'bg-emerald-500'
+                        : 'bg-blue-600 dark:bg-blue-400'
+                    }`}
+                    style={{ width: `${completionPct}%` }}
+                  />
+                </div>
+                <span className="text-[11px] font-semibold text-[var(--text-muted)] tabular-nums shrink-0">
+                  {toArabicNumber(counts.done)} / {toArabicNumber(counts.all)}
+                </span>
+              </div>
+            </div>
           </div>
-        </div>
 
-        {/* Desktop primary add action */}
-        <button
-          type="button"
-          onClick={onAddClick}
-          className="hidden sm:inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818] font-display font-bold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>مهمة جديدة</span>
-        </button>
+          {/* Desktop primary add action */}
+          <button
+            type="button"
+            onClick={onAddClick}
+            className="hidden sm:inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm shadow-sm shadow-blue-600/20 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>مهمة جديدة</span>
+          </button>
+        </div>
       </div>
 
-      {/* Status Filter Bar with Counters */}
-      <div
-        className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1"
-        role="tablist"
-        aria-label={`تصفية مهام ${title}`}
-      >
-        {filterChips.map((chip) => {
-          const active = filter === chip.id;
-          return (
+      {/* Search & Filter Controls */}
+      <div className="space-y-3">
+        {/* Instant Search Input */}
+        <div className="relative">
+          <Search
+            className="w-4 h-4 text-[var(--text-muted)] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={`ابحث في ${title} بالعنوان أو اسم المسؤول...`}
+            aria-label={`البحث في ${title}`}
+            className="w-full min-h-[46px] ps-10 pe-11 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/35 focus:border-blue-500 transition-all surface-card"
+          />
+          {searchQuery && (
             <button
-              key={chip.id}
               type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setFilter(chip.id)}
-              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-sm font-medium inline-flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 border ${
-                active
-                  ? 'bg-[#1B2A2F] dark:bg-[#E8EFEF] text-white dark:text-[#101617] border-transparent shadow-sm'
-                  : 'bg-white dark:bg-[#172123] text-[#1B2A2F] dark:text-[#D5E1E1] border-[#E6E0D4] dark:border-[#243235] hover:border-[#CFC6B5] dark:hover:border-[#34474B]'
-              }`}
+              onClick={() => setSearchQuery('')}
+              aria-label="مسح البحث"
+              className="absolute end-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer"
             >
-              {chip.accent && (
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: chip.accent }}
-                  aria-hidden="true"
-                />
-              )}
-              <span>{chip.label}</span>
-              <span
-                className={`text-xs font-display font-bold tabular-nums ${
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Status Filter Tabs */}
+        <div
+          className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5 -mx-1 px-1"
+          role="tablist"
+          aria-label={`تصفية مهام ${title} حسب الحالة`}
+        >
+          {statusChips.map((chip) => {
+            const active = filter === chip.id;
+            const StatusIcon = chip.statusKey ? getStatusIcon(chip.statusKey) : null;
+            const dotColor = chip.statusKey ? STATUS_BADGE_TOKENS[chip.statusKey].dot : undefined;
+
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFilter(chip.id)}
+                className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center gap-2 active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap shrink-0 border ${
                   active
-                    ? 'text-white/80 dark:text-[#101617]/75'
-                    : 'text-[#6B7776] dark:text-[#8E9F9E]'
+                    ? 'bg-blue-600 dark:bg-blue-500 text-white border-transparent shadow-sm shadow-blue-600/20'
+                    : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-default)] hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
-                {toArabicNumber(chip.count)}
-              </span>
+                {StatusIcon && (
+                  <StatusIcon
+                    className="w-3.5 h-3.5 shrink-0"
+                    style={!active && dotColor ? { color: dotColor } : undefined}
+                    aria-hidden="true"
+                  />
+                )}
+                <bdi dir={chip.isEnglishStatus ? 'ltr' : 'rtl'}>{chip.label}</bdi>
+                <span
+                  className={`text-xs font-bold tabular-nums px-1.5 py-0.5 rounded-md ${
+                    active
+                      ? 'bg-white/20 text-white'
+                      : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  {toArabicNumber(chip.count)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Assignee Quick Filter Strip */}
+        <div
+          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 -mx-1 px-1"
+          aria-label="تصفية حسب المسؤول"
+        >
+          <button
+            type="button"
+            onClick={() => setAssigneeFilter(null)}
+            className={`min-h-[36px] px-3 rounded-full text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              assigneeFilter === null
+                ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-transparent'
+                : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            كل الأعضاء
+          </button>
+          {TEAM_MEMBERS.map((member) => {
+            const active = assigneeFilter === member.id;
+            const st = MEMBER_STYLES[member.id] ?? MEMBER_STYLES[1];
+            return (
+              <button
+                key={member.id}
+                type="button"
+                onClick={() => setAssigneeFilter(active ? null : member.id)}
+                className={`min-h-[36px] ps-1.5 pe-3 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-blue-50 dark:bg-blue-500/20 text-blue-700 dark:text-blue-200 border-blue-300 dark:border-blue-400/50'
+                    : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-default)] hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <span
+                  className={`w-5 h-5 rounded-full inline-flex items-center justify-center text-[10px] font-bold ${st.bg} ${st.text}`}
+                  aria-hidden="true"
+                >
+                  {st.initial}
+                </span>
+                <span>{member.name}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Visible Active-Filter Chips Bar */}
+        {hasActiveFilters && (
+          <div className="flex items-center gap-2 flex-wrap pt-0.5">
+            <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+              التصفية النشطة:
+            </span>
+
+            {filter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setFilter('all')}
+                className="min-h-[32px] px-2.5 rounded-full text-xs font-semibold bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/35 inline-flex items-center gap-1.5 hover:bg-blue-100 dark:hover:bg-blue-500/25 transition-colors cursor-pointer"
+              >
+                <span>الحالة:</span>
+                <bdi dir={locale === 'en' ? 'ltr' : 'rtl'}>{getLabel(filter)}</bdi>
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+
+            {assigneeFilter !== null && (
+              <button
+                type="button"
+                onClick={() => setAssigneeFilter(null)}
+                className="min-h-[32px] px-2.5 rounded-full text-xs font-semibold bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/35 inline-flex items-center gap-1.5 hover:bg-blue-100 dark:hover:bg-blue-500/25 transition-colors cursor-pointer"
+              >
+                <span>المسؤول: {getMemberName(assigneeFilter, members)}</span>
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+
+            {searchQuery.trim() && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="min-h-[32px] px-2.5 rounded-full text-xs font-semibold bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/35 inline-flex items-center gap-1.5 hover:bg-blue-100 dark:hover:bg-blue-500/25 transition-colors cursor-pointer"
+              >
+                <span>بحث: «{searchQuery.trim()}»</span>
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="min-h-[32px] px-2.5 rounded-full text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer"
+            >
+              مسح الكل
             </button>
-          );
-        })}
+          </div>
+        )}
       </div>
 
       {/* Task List */}
@@ -228,19 +476,21 @@ export function ChecklistView({
       ) : filteredItems.length === 0 ? (
         <EmptyState
           variant="filter"
-          title="مافيش مهام بالحالة دي حالياً"
-          description="جرّب تعرض كل المهام أو غيّر التصفية المختارة."
-          actionLabel="عرض الكل"
-          onAction={() => setFilter('all')}
+          title="مافيش مهام مطابقة للتصفية الحالية"
+          description="جرّب مسح البحث أو تغيير الحالة أو العضو المختار."
+          actionLabel="مسح التصفية وعرض الكل"
+          onAction={clearAllFilters}
         />
       ) : (
         <div className="space-y-3" data-list={list}>
           <AnimatePresence initial={false}>
             {filteredItems.map((item, idx) => {
-              const statusMeta = STATUS_META[item.status];
               const isDone = item.status === 'done';
+              const overdue = isTaskOverdue(item, nowMs);
               const isDragging = draggedId === item.task_id;
               const isDragTarget = dragOverId === item.task_id;
+              const statusTokens = STATUS_BADGE_TOKENS[item.status];
+              const StatusIcon = getStatusIcon(item.status);
 
               // Ownership & Master Admin override evaluation (mirrors DB trigger)
               const completedByUserId = item.completed_by ?? null;
@@ -260,236 +510,297 @@ export function ChecklistView({
                 !isDone && item.reopened_by_admin_at
                   ? formatCairoDateTime(item.reopened_by_admin_at)
                   : '';
+              const reminderStr = item.remind_at ? formatCairoDateTime(item.remind_at) : '';
+
+              const handleQuickToggle = () => {
+                if (isDone) {
+                  onRequestReopen(item, isAdminOverride);
+                } else {
+                  onStatusChange(item, 'done');
+                }
+              };
 
               return (
-                <motion.article
+                <motion.div
                   key={item.task_id}
                   layout
                   initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: isDragging ? 0.55 : isDone ? 0.86 : 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.97 }}
-                  transition={{ type: 'spring', stiffness: 380, damping: 32 }}
-                  draggable={canReorder}
-                  onDragStart={(e) => handleDragStart(e as unknown as DragEvent<HTMLElement>, item.task_id)}
-                  onDragOver={(e) => handleDragOver(e as unknown as DragEvent<HTMLElement>, item.task_id)}
-                  onDrop={(e) => handleDrop(e as unknown as DragEvent<HTMLElement>, item.task_id)}
-                  onDragEnd={handleDragEnd}
-                  className={`rounded-2xl bg-white dark:bg-[#172123] border transition-colors paper-card p-4 sm:p-5 ${
-                    isDragTarget
-                      ? 'border-[#0F6B63] dark:border-[#3CC1B1] ring-2 ring-[#0F6B63]/20 dark:ring-[#3CC1B1]/25'
-                      : isAdminOverride
-                        ? 'border-[#B7791F]/40 dark:border-[#D69E2E]/40'
-                        : 'border-[#E6E0D4]/90 dark:border-[#243235]'
-                  }`}
+                  animate={{ opacity: isDragging ? 0.55 : isDone ? 0.88 : 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.98 }}
+                  transition={{ duration: 0.18, ease: 'easeOut' }}
                 >
-                  <div className="flex items-start gap-3">
-                    {/* Drag Handle (desktop) + Quick Complete / Lock Check Circle */}
-                    <div className="flex items-center gap-1.5 pt-0.5 shrink-0">
-                      {canReorder && (
-                        <span
-                          className="hidden sm:inline-flex items-center justify-center w-6 h-8 text-[#B5ACA0] dark:text-[#4B5F62] cursor-grab active:cursor-grabbing hover:text-[#6B7776] dark:hover:text-[#96A8A7]"
-                          title="اسحب لإعادة الترتيب"
-                          aria-hidden="true"
-                        >
-                          <GripVertical className="w-4 h-4" />
-                        </span>
-                      )}
-
-                      {isLockedForMe ? (
-                        <span
-                          title={`مقفولة — أنجزها ${completedByName}`}
-                          aria-label={`مهمة منجزة ومقفولة بواسطة ${completedByName}`}
-                          className="w-7 h-7 rounded-full border-2 bg-[#1E8E5A]/15 border-[#1E8E5A]/50 text-[#1E8E5A] dark:text-[#6EE7A8] inline-flex items-center justify-center shrink-0 cursor-not-allowed"
-                        >
-                          <Lock className="w-3.5 h-3.5" />
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (isDone) {
-                              onRequestReopen(item, isAdminOverride);
-                            } else {
-                              onStatusChange(item, 'done');
-                            }
-                          }}
-                          aria-label={
-                            isDone
-                              ? `إعادة فتح «${item.title_snapshot}»`
-                              : `تحديد «${item.title_snapshot}» كمنجزة`
+                  <SwipeableCard
+                    disabled={isLockedForMe}
+                    swipeRightAction={
+                      canMutateTask
+                        ? {
+                            label: isDone ? 'إعادة فتح' : getLabel('done'),
+                            icon: isDone ? (
+                              <RotateCcw className="w-4 h-4" />
+                            ) : (
+                              <Check className="w-4 h-4" />
+                            ),
+                            toneClass: isDone
+                              ? 'bg-amber-500 text-white'
+                              : 'bg-emerald-600 text-white',
+                            onTrigger: handleQuickToggle,
                           }
-                          className={`w-7 h-7 rounded-full border-2 inline-flex items-center justify-center transition-all cursor-pointer shrink-0 ${
-                            isDone
-                              ? 'bg-[#1E8E5A] border-[#1E8E5A] text-white'
-                              : 'border-[#CFC6B5] dark:border-[#3A4D51] hover:border-[#0F6B63] dark:hover:border-[#3CC1B1]'
-                          }`}
-                        >
-                          {isDone && <Check className="w-4 h-4 stroke-[2.6]" />}
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Title & Metadata Column */}
-                    <div className="flex-1 min-w-0">
-                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                        <div className="min-w-0 space-y-1.5">
-                          <h2
-                            className={`text-base sm:text-[17px] font-semibold leading-relaxed break-words text-[#1B2A2F] dark:text-[#E8EFEF] transition-all ${
-                              isDone ? 'line-through decoration-[#1E8E5A]/60 text-[#6B7776] dark:text-[#8E9F9E]' : ''
-                            }`}
-                          >
-                            <RichArabicText text={item.title_snapshot} />
-                          </h2>
-
-                          {/* Distinct Master Admin Override Badge on someone else's done task */}
-                          {isAdminOverride && (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-display font-bold border border-[#B7791F]/35 bg-[#B7791F]/12 dark:bg-[#D69E2E]/20 text-[#966114] dark:text-[#ECC06D]">
-                              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                              <span>تجاوز الإدارة (Admin override)</span>
+                        : undefined
+                    }
+                    swipeLeftAction={
+                      canMutateTask
+                        ? {
+                            label: 'تعديل',
+                            icon: <Pencil className="w-4 h-4" />,
+                            toneClass: 'bg-blue-600 text-white',
+                            onTrigger: () => onEditClick(item, isAdminOverride),
+                          }
+                        : undefined
+                    }
+                  >
+                    <article
+                      draggable={canReorder}
+                      onDragStart={(e) =>
+                        handleDragStart(e as unknown as DragEvent<HTMLElement>, item.task_id)
+                      }
+                      onDragOver={(e) =>
+                        handleDragOver(e as unknown as DragEvent<HTMLElement>, item.task_id)
+                      }
+                      onDrop={(e) =>
+                        handleDrop(e as unknown as DragEvent<HTMLElement>, item.task_id)
+                      }
+                      onDragEnd={handleDragEnd}
+                      className={`rounded-2xl bg-[var(--bg-surface)] border surface-card-interactive p-4 sm:p-5 ${
+                        isDragTarget
+                          ? 'border-blue-500 ring-2 ring-blue-500/25'
+                          : overdue
+                            ? 'border-orange-300/90 dark:border-orange-500/45'
+                            : isAdminOverride
+                              ? 'border-amber-300/90 dark:border-amber-500/45'
+                              : 'border-[var(--border-default)]'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        {/* Drag Handle (desktop) + Animated Check / Lock Circle */}
+                        <div className="flex items-center gap-1.5 pt-0.5 shrink-0">
+                          {canReorder && (
+                            <span
+                              className="hidden sm:inline-flex items-center justify-center w-6 h-8 text-slate-300 dark:text-slate-600 cursor-grab active:cursor-grabbing hover:text-slate-500 dark:hover:text-slate-400"
+                              title="اسحب لإعادة الترتيب"
+                              aria-hidden="true"
+                            >
+                              <GripVertical className="w-4 h-4" />
                             </span>
                           )}
+
+                          <AnimatedCheckbox
+                            checked={isDone}
+                            locked={isLockedForMe}
+                            lockedTitle={`مقفولة — أنجزها ${completedByName}`}
+                            ariaLabel={
+                              isLockedForMe
+                                ? `مهمة منجزة ومقفولة بواسطة ${completedByName}`
+                                : isDone
+                                  ? `إعادة فتح «${item.title_snapshot}»`
+                                  : `تحديد «${item.title_snapshot}» كمنجزة`
+                            }
+                            onToggle={handleQuickToggle}
+                          />
                         </div>
 
-                        {/* Status Control: Select when open, Read-Only / Reopen when done */}
-                        <div className="shrink-0 flex items-center gap-2">
-                          {isDone ? (
-                            <>
-                              <span
-                                className={`min-h-[38px] rounded-full px-3.5 py-1.5 text-xs font-display font-bold border inline-flex items-center gap-1.5 ${statusMeta.bg} ${statusMeta.text} ${statusMeta.border}`}
+                        {/* Title, Badges & Metadata Column */}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 sm:gap-3">
+                            <div className="min-w-0 space-y-1.5">
+                              <h2
+                                className={`text-[15px] sm:text-base font-semibold leading-relaxed break-words text-[var(--text-primary)] transition-colors ${
+                                  isDone
+                                    ? 'line-through decoration-emerald-500/60 text-[var(--text-muted)]'
+                                    : ''
+                                }`}
                               >
-                                <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                                <span>خلص</span>
-                              </span>
+                                <RichArabicText text={item.title_snapshot} />
+                              </h2>
 
-                              {(isCompleter || isMaster || isLegacyUnowned) && (
-                                <button
-                                  type="button"
-                                  onClick={() => onRequestReopen(item, isAdminOverride)}
-                                  className={`min-h-[38px] px-3 py-1.5 rounded-full text-xs font-display font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                                    isAdminOverride
-                                      ? 'border-[#B7791F]/45 bg-[#B7791F]/12 hover:bg-[#B7791F]/20 text-[#966114] dark:text-[#ECC06D]'
-                                      : 'border-[#E6E0D4] dark:border-[#2B3B3E] bg-[#FAF8F4] dark:bg-[#121B1D] hover:bg-[#EFEAE0] dark:hover:bg-[#1F2C2F] text-[#1B2A2F] dark:text-[#DCE6E6]'
+                              {/* Master Admin Override Badge on someone else's done task */}
+                              {isAdminOverride && (
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border border-amber-300/80 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300">
+                                  <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    تجاوز الإدارة (<bdi dir="ltr">Admin override</bdi>)
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Status Control: Interactive colored status select when open, Done badge + Reopen when done */}
+                            <div className="shrink-0 flex items-center gap-2 flex-wrap">
+                              {overdue && <StatusBadge status="overdue" size="sm" />}
+
+                              {isDone ? (
+                                <>
+                                  <StatusBadge status="done" locked size="sm" />
+
+                                  {(isCompleter || isMaster || isLegacyUnowned) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onRequestReopen(item, isAdminOverride)}
+                                      className={`min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold border inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer ${
+                                        isAdminOverride
+                                          ? 'border-amber-300 dark:border-amber-500/45 bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 text-amber-800 dark:text-amber-300'
+                                          : 'border-[var(--border-default)] bg-[var(--bg-subtle)] hover:bg-slate-200/70 dark:hover:bg-slate-700/70 text-[var(--text-secondary)]'
+                                      }`}
+                                    >
+                                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                                      <span>إعادة فتح</span>
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <div className="relative inline-flex items-center">
+                                  <StatusIcon
+                                    className={`w-3.5 h-3.5 pointer-events-none absolute start-3 ${statusTokens.text}`}
+                                    aria-hidden="true"
+                                  />
+                                  <select
+                                    value={item.status}
+                                    dir={locale === 'en' ? 'ltr' : 'rtl'}
+                                    onChange={(e) =>
+                                      onStatusChange(item, e.target.value as TaskStatus)
+                                    }
+                                    aria-label={`حالة المهمة: ${item.title_snapshot}`}
+                                    className={`appearance-none min-h-[40px] sm:min-h-[36px] rounded-full ps-8 pe-7 py-1 text-xs font-semibold border cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500/40 transition-colors ${statusTokens.bg} ${statusTokens.text} ${statusTokens.border}`}
+                                  >
+                                    <option
+                                      value="todo"
+                                      className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                                    >
+                                      {getLabel('todo')}
+                                    </option>
+                                    <option
+                                      value="doing"
+                                      className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                                    >
+                                      {getLabel('doing')}
+                                    </option>
+                                    <option
+                                      value="done"
+                                      className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                                    >
+                                      {getLabel('done')}
+                                    </option>
+                                  </select>
+                                  <ChevronDown
+                                    className={`w-3.5 h-3.5 pointer-events-none absolute end-2.5 opacity-75 ${statusTokens.text}`}
+                                    aria-hidden="true"
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Metadata Row: Assignee, Reminder/Due Chip, Lock Attribution, Actions */}
+                          <div className="mt-3.5 pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-y-2.5 gap-x-3">
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                              <MemberChip memberId={item.owner_id} prefix="المسؤول:" />
+
+                              {/* Scheduled reminder / due-date chip */}
+                              {reminderStr && !isDone && (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border tabular-nums ${
+                                    overdue
+                                      ? 'bg-orange-50 dark:bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-200 dark:border-orange-500/40'
+                                      : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-default)]'
                                   }`}
                                 >
-                                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                                  <span>إعادة فتح</span>
-                                </button>
+                                  <BellRing className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                  <span>{reminderStr}</span>
+                                </span>
                               )}
-                            </>
-                          ) : (
-                            <motion.div
-                              key={item.status}
-                              initial={{ scale: 0.94 }}
-                              animate={{ scale: 1 }}
-                              transition={{ type: 'spring', stiffness: 450, damping: 24 }}
-                            >
-                              <select
-                                value={item.status}
-                                onChange={(e) => onStatusChange(item, e.target.value as TaskStatus)}
-                                aria-label={`حالة المهمة: ${item.title_snapshot}`}
-                                className={`min-h-[44px] sm:min-h-[38px] rounded-full px-3.5 py-1.5 text-xs font-display font-bold border cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#0F6B63]/40 dark:focus:ring-[#3CC1B1]/40 transition-colors ${statusMeta.bg} ${statusMeta.text} ${statusMeta.border}`}
-                              >
-                                <option value="todo" className="bg-white dark:bg-[#172123] text-[#1B2A2F] dark:text-[#E8EFEF]">
-                                  لسه
-                                </option>
-                                <option value="doing" className="bg-white dark:bg-[#172123] text-[#1B2A2F] dark:text-[#E8EFEF]">
-                                  شغال
-                                </option>
-                                <option value="done" className="bg-white dark:bg-[#172123] text-[#1B2A2F] dark:text-[#E8EFEF]">
-                                  خلص
-                                </option>
-                              </select>
-                            </motion.div>
-                          )}
-                        </div>
-                      </div>
 
-                      {/* Metadata Row: Assignee + Completion Lock Info / Admin Reopen Info + Actions */}
-                      <div className="mt-3.5 pt-3 border-t border-[#F2EEE6] dark:border-[#202D30] flex flex-wrap items-center justify-between gap-y-2.5 gap-x-3">
-                        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2">
-                          <MemberChip memberId={item.owner_id} prefix="المسؤول:" />
+                              {/* Read-only Completion Ownership attribution */}
+                              {isDone && (
+                                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                                  <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                  <span>
+                                    أنجزها {completedByName}
+                                    {completedDateStr ? ` في ${completedDateStr}` : ''}
+                                  </span>
+                                </span>
+                              )}
 
-                          {/* Read-only Completion Ownership attribution with Lock icon */}
-                          {isDone && (
-                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#177046] dark:text-[#6EE7A8]">
-                              <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                              <span>
-                                أنجزها {completedByName}
-                                {completedDateStr ? ` في ${completedDateStr}` : ''}
-                              </span>
-                            </span>
-                          )}
-
-                          {/* Reopened by Master Admin attribution */}
-                          {!isDone && reopenedAdminDateStr && (
-                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#966114] dark:text-[#ECC06D]">
-                              <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                              <span>أعاد فتحها المسؤول في {reopenedAdminDateStr}</span>
-                            </span>
-                          )}
-                        </div>
-
-                        {/* Actions: Reorder + Edit/Delete (strictly hidden when locked for current user) */}
-                        <div className="flex items-center gap-0.5 ms-auto">
-                          {canReorder && (
-                            <div className="inline-flex items-center">
-                              <button
-                                type="button"
-                                disabled={idx === 0}
-                                onClick={() => moveItemByDelta(item.task_id, -1)}
-                                aria-label={`تحريك «${item.title_snapshot}» لأعلى`}
-                                className="min-h-[40px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-[#6B7776] hover:text-[#1B2A2F] dark:text-[#8E9F9E] dark:hover:text-[#E8EFEF] hover:bg-[#F7F4EE] dark:hover:bg-[#1F2C2F] disabled:opacity-25 transition-colors cursor-pointer"
-                              >
-                                <ArrowUp className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={idx === items.length - 1}
-                                onClick={() => moveItemByDelta(item.task_id, 1)}
-                                aria-label={`تحريك «${item.title_snapshot}» لأسفل`}
-                                className="min-h-[40px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-[#6B7776] hover:text-[#1B2A2F] dark:text-[#8E9F9E] dark:hover:text-[#E8EFEF] hover:bg-[#F7F4EE] dark:hover:bg-[#1F2C2F] disabled:opacity-25 transition-colors cursor-pointer"
-                              >
-                                <ArrowDown className="w-4 h-4" />
-                              </button>
+                              {/* Reopened by Master Admin attribution */}
+                              {!isDone && reopenedAdminDateStr && (
+                                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-300">
+                                  <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                  <span>أعاد فتحها المسؤول في {reopenedAdminDateStr}</span>
+                                </span>
+                              )}
                             </div>
-                          )}
 
-                          {canMutateTask && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => onEditClick(item, isAdminOverride)}
-                                title={isAdminOverride ? 'تعديل (تجاوز الإدارة)' : 'تعديل المهمة'}
-                                aria-label={`تعديل المهمة: ${item.title_snapshot}`}
-                                className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
-                                  isAdminOverride
-                                    ? 'text-[#966114] dark:text-[#ECC06D] hover:bg-[#B7791F]/12'
-                                    : 'text-[#6B7776] hover:text-[#0F6B63] dark:text-[#8E9F9E] dark:hover:text-[#3CC1B1] hover:bg-[#F7F4EE] dark:hover:bg-[#1F2C2F]'
-                                }`}
-                              >
-                                <Pencil className="w-4 h-4" />
-                              </button>
+                            {/* Compact Tap Action Buttons (44px touch targets) */}
+                            <div className="flex items-center gap-0.5 ms-auto">
+                              {canReorder && (
+                                <div className="inline-flex items-center">
+                                  <button
+                                    type="button"
+                                    disabled={idx === 0}
+                                    onClick={() => moveItemByDelta(item.task_id, -1)}
+                                    aria-label={`تحريك «${item.title_snapshot}» لأعلى`}
+                                    className="min-h-[44px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-25 active:scale-95 transition-all cursor-pointer"
+                                  >
+                                    <ArrowUp className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={idx === items.length - 1}
+                                    onClick={() => moveItemByDelta(item.task_id, 1)}
+                                    aria-label={`تحريك «${item.title_snapshot}» لأسفل`}
+                                    className="min-h-[44px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-25 active:scale-95 transition-all cursor-pointer"
+                                  >
+                                    <ArrowDown className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              )}
 
-                              <button
-                                type="button"
-                                onClick={() => onDelete(item, isAdminOverride)}
-                                title={isAdminOverride ? 'حذف (تجاوز الإدارة)' : 'حذف المهمة'}
-                                aria-label={`حذف المهمة: ${item.title_snapshot}`}
-                                className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
-                                  isAdminOverride
-                                    ? 'text-[#C2410C] dark:text-[#F87171] hover:bg-[#C2410C]/12'
-                                    : 'text-[#6B7776] hover:text-[#C2410C] dark:text-[#8E9F9E] dark:hover:text-[#F87171] hover:bg-[#C2410C]/8 dark:hover:bg-[#C2410C]/15'
-                                }`}
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </>
-                          )}
+                              {canMutateTask && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => onEditClick(item, isAdminOverride)}
+                                    title={isAdminOverride ? 'تعديل (تجاوز الإدارة)' : 'تعديل المهمة'}
+                                    aria-label={`تعديل المهمة: ${item.title_snapshot}`}
+                                    className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl active:scale-95 transition-all cursor-pointer ${
+                                      isAdminOverride
+                                        ? 'text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-500/15'
+                                        : 'text-[var(--text-muted)] hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/15'
+                                    }`}
+                                  >
+                                    <Pencil className="w-4 h-4" />
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => onDelete(item, isAdminOverride)}
+                                    title={isAdminOverride ? 'حذف (تجاوز الإدارة)' : 'حذف المهمة'}
+                                    aria-label={`حذف المهمة: ${item.title_snapshot}`}
+                                    className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl active:scale-95 transition-all cursor-pointer ${
+                                      isAdminOverride
+                                        ? 'text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/15'
+                                        : 'text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/15'
+                                    }`}
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  </div>
-                </motion.article>
+                    </article>
+                  </SwipeableCard>
+                </motion.div>
               );
             })}
           </AnimatePresence>

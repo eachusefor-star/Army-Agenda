@@ -4,12 +4,13 @@ import { useState } from 'react';
 import { api } from '../lib/api';
 import { formatCairoDateTime } from '../shared/cairoTime';
 import {
-  STATUS_META,
   getMemberName,
   resolveUserDisplayName,
   type AdminActionType,
 } from '../shared/types';
 import { BottomSheet } from './BottomSheet';
+import { CompactListSkeleton } from './SkeletonCards';
+import { StatusBadge } from './StatusBadge';
 
 interface AdminAuditSheetProps {
   open: boolean;
@@ -20,19 +21,19 @@ interface AdminAuditSheetProps {
 const ACTION_LABELS: Record<AdminActionType, { label: string; tone: string }> = {
   reopen_done_task: {
     label: 'إعادة فتح مهمة منجزة',
-    tone: 'bg-[#B7791F]/12 text-[#966114] dark:bg-[#D69E2E]/20 dark:text-[#ECC06D] border-[#B7791F]/30',
+    tone: 'bg-amber-50 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300 border-amber-200 dark:border-amber-500/35',
   },
   edit_done_task: {
     label: 'تعديل مهمة منجزة',
-    tone: 'bg-[#2563A8]/12 text-[#1E508A] dark:bg-[#3B82F6]/20 dark:text-[#82B8FA] border-[#2563A8]/30',
+    tone: 'bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300 border-blue-200 dark:border-blue-500/35',
   },
   reassign_done_task: {
     label: 'إعادة إسناد مهمة منجزة',
-    tone: 'bg-[#0F6B63]/12 text-[#0F6B63] dark:bg-[#3CC1B1]/20 dark:text-[#6EE0D2] border-[#0F6B63]/30',
+    tone: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 border-indigo-200 dark:border-indigo-500/35',
   },
   delete_done_task: {
     label: 'حذف مهمة منجزة',
-    tone: 'bg-[#C2410C]/12 text-[#A53508] dark:bg-[#EA580C]/20 dark:text-[#FDBA8C] border-[#C2410C]/30',
+    tone: 'bg-red-50 text-red-700 dark:bg-red-500/15 dark:text-red-300 border-red-200 dark:border-red-500/35',
   },
 };
 
@@ -62,14 +63,14 @@ export function AdminAuditSheet({ open, onClose, isMaster }: AdminAuditSheetProp
     >
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-2">
-          <div className="inline-flex rounded-xl bg-[#F2EEE6] dark:bg-[#1E2A2D] p-1 gap-1">
+          <div className="inline-flex rounded-xl bg-[var(--bg-subtle)] p-1 gap-1 border border-[var(--border-default)]">
             <button
               type="button"
               onClick={() => setTab('admin')}
-              className={`min-h-[38px] px-3 rounded-lg text-xs font-display font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+              className={`min-h-[40px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer ${
                 tab === 'admin'
-                  ? 'bg-white dark:bg-[#141D1F] text-[#1B2A2F] dark:text-[#E8EFEF] shadow-sm'
-                  : 'text-[#6B7776] dark:text-[#96A8A7]'
+                  ? 'bg-[var(--bg-surface)] text-blue-700 dark:text-blue-300 shadow-xs'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
               <ShieldAlert className="w-3.5 h-3.5" />
@@ -78,10 +79,10 @@ export function AdminAuditSheet({ open, onClose, isMaster }: AdminAuditSheetProp
             <button
               type="button"
               onClick={() => setTab('status')}
-              className={`min-h-[38px] px-3 rounded-lg text-xs font-display font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+              className={`min-h-[40px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer ${
                 tab === 'status'
-                  ? 'bg-white dark:bg-[#141D1F] text-[#1B2A2F] dark:text-[#E8EFEF] shadow-sm'
-                  : 'text-[#6B7776] dark:text-[#96A8A7]'
+                  ? 'bg-[var(--bg-surface)] text-blue-700 dark:text-blue-300 shadow-xs'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
               <History className="w-3.5 h-3.5" />
@@ -94,24 +95,24 @@ export function AdminAuditSheet({ open, onClose, isMaster }: AdminAuditSheetProp
             onClick={() => void auditQuery.refetch()}
             disabled={auditQuery.isFetching}
             aria-label="تحديث السجل"
-            className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl border border-[#E6E0D4] dark:border-[#243235] text-[#6B7776] dark:text-[#96A8A7] hover:text-[#1B2A2F] dark:hover:text-[#E8EFEF] cursor-pointer disabled:opacity-50"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-[var(--border-default)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-4 h-4 ${auditQuery.isFetching ? 'animate-spin' : ''}`} />
           </button>
         </div>
 
         {auditQuery.isLoading ? (
-          <div className="py-10 text-center text-sm text-[#6B7776] dark:text-[#96A8A7]">
-            جاري تحميل سجل التدقيق...
-          </div>
+          <CompactListSkeleton count={4} />
         ) : tab === 'admin' ? (
           actions.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-[#E6E0D4] dark:border-[#243235] p-6 text-center space-y-2">
-              <ShieldCheck className="w-7 h-7 mx-auto text-[#0F6B63] dark:text-[#3CC1B1]" />
-              <p className="text-sm font-semibold text-[#1B2A2F] dark:text-[#E8EFEF]">
+            <div className="rounded-2xl border border-dashed border-[var(--border-strong)] p-7 text-center space-y-2">
+              <div className="w-11 h-11 rounded-2xl bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 mx-auto flex items-center justify-center">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <p className="text-sm font-bold text-[var(--text-primary)]">
                 لا توجد تجاوزات إدارية مسجّلة بعد
               </p>
-              <p className="text-xs text-[#6B7776] dark:text-[#96A8A7]">
+              <p className="text-xs text-[var(--text-muted)]">
                 أي تعديل أو إعادة فتح أو حذف ينفّذه الماستر على مهمة أنجزها عضو آخر سيظهر هنا فوراً.
               </p>
             </div>
@@ -120,7 +121,7 @@ export function AdminAuditSheet({ open, onClose, isMaster }: AdminAuditSheetProp
               {actions.map((act) => {
                 const meta = ACTION_LABELS[act.action] ?? {
                   label: act.action,
-                  tone: 'bg-[#F2EEE6] text-[#1B2A2F] border-[#E6E0D4]',
+                  tone: 'bg-slate-100 text-slate-700 border-slate-200',
                 };
                 const masterName = resolveUserDisplayName(act.master_user_id, profiles, members);
                 const oldTitle =
@@ -146,24 +147,26 @@ export function AdminAuditSheet({ open, onClose, isMaster }: AdminAuditSheetProp
                 return (
                   <div
                     key={act.id}
-                    className="rounded-2xl border border-[#E6E0D4] dark:border-[#243235] bg-[#FAF8F4] dark:bg-[#121B1D] p-3.5 space-y-2"
+                    className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 dark:bg-slate-900/70 p-3.5 space-y-2"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span
-                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-display font-bold border ${meta.tone}`}
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${meta.tone}`}
                       >
                         {meta.label}
                       </span>
-                      <span className="text-[11px] text-[#6B7776] dark:text-[#8E9F9E] tabular-nums">
+                      <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
                         {formatCairoDateTime(act.created_at)}
                       </span>
                     </div>
 
                     {(oldTitle || newTitle) && (
-                      <div className="text-xs font-semibold text-[#1B2A2F] dark:text-[#E8EFEF] break-words">
+                      <div className="text-xs font-semibold text-[var(--text-primary)] break-words">
                         {newTitle && oldTitle && newTitle !== oldTitle ? (
                           <span>
-                            <span className="line-through text-[#6B7776] me-1.5">{oldTitle}</span>
+                            <span className="line-through text-[var(--text-muted)] me-1.5">
+                              {oldTitle}
+                            </span>
                             <span>← {newTitle}</span>
                           </span>
                         ) : (
@@ -172,7 +175,7 @@ export function AdminAuditSheet({ open, onClose, isMaster }: AdminAuditSheetProp
                       </div>
                     )}
 
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#6B7776] dark:text-[#96A8A7]">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-muted)]">
                       <span>بواسطة الماستر: {masterName}</span>
                       {prevCompleterName && <span>المنجز الأصلي: {prevCompleterName}</span>}
                       {oldOwner && newOwner && oldOwner !== newOwner && (
@@ -187,34 +190,38 @@ export function AdminAuditSheet({ open, onClose, isMaster }: AdminAuditSheetProp
             </div>
           )
         ) : statusLogs.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-[#E6E0D4] dark:border-[#243235] p-6 text-center text-xs text-[#6B7776] dark:text-[#96A8A7]">
+          <div className="rounded-2xl border border-dashed border-[var(--border-strong)] p-7 text-center text-xs text-[var(--text-muted)]">
             لا توجد تغييرات حالة مسجّلة بعد.
           </div>
         ) : (
           <div className="space-y-2 max-h-[52vh] overflow-y-auto pe-1">
             {statusLogs.map((entry) => {
               const actorName = resolveUserDisplayName(entry.user_id, profiles, members);
-              const oldLabel = entry.old_status ? STATUS_META[entry.old_status]?.label : 'جديدة';
-              const newLabel = STATUS_META[entry.new_status]?.label ?? entry.new_status;
               return (
                 <div
                   key={entry.id}
-                  className="rounded-xl border border-[#E6E0D4] dark:border-[#243235] bg-[#FAF8F4] dark:bg-[#121B1D] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 dark:bg-slate-900/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
                 >
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-[#1B2A2F] dark:text-[#E8EFEF]">
+                    <span className="font-semibold text-[var(--text-primary)]">
                       {actorName}
                     </span>
-                    <span className="text-[#6B7776] dark:text-[#96A8A7]">
-                      {oldLabel} ← <strong className="text-[#1B2A2F] dark:text-[#E8EFEF]">{newLabel}</strong>
-                    </span>
+                    <div className="inline-flex items-center gap-1.5">
+                      {entry.old_status ? (
+                        <StatusBadge status={entry.old_status} size="xs" />
+                      ) : (
+                        <span className="text-[11px] text-[var(--text-muted)]">جديدة</span>
+                      )}
+                      <span className="text-[var(--text-muted)]">←</span>
+                      <StatusBadge status={entry.new_status} size="xs" />
+                    </div>
                     {entry.is_admin_override && (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-display font-bold bg-[#B7791F]/15 text-[#966114] dark:text-[#ECC06D]">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-500/35">
                         تجاوز الإدارة
                       </span>
                     )}
                   </div>
-                  <span className="text-[11px] text-[#6B7776] dark:text-[#8E9F9E] tabular-nums">
+                  <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
                     {formatCairoDateTime(entry.created_at)}
                   </span>
                 </div>

@@ -11,6 +11,7 @@ import {
   CalendarClock,
   CheckSquare,
   GraduationCap,
+  Languages,
   LogOut,
   Moon,
   Plus,
@@ -20,19 +21,18 @@ import {
   StickyNote,
   Sun,
 } from 'lucide-react';
-import { MotionConfig } from 'motion/react';
-import { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { Toaster, toast } from 'sonner';
-import { AdminAuditSheet } from './components/AdminAuditSheet';
 import { AuthGate } from './components/AuthGate';
 import { BottomSheet } from './components/BottomSheet';
 import { ChecklistView } from './components/ChecklistView';
-import { HistoryExportView } from './components/HistoryExportView';
 import { NoteFormSheet } from './components/NoteFormSheet';
 import { NotesView } from './components/NotesView';
-import { NotificationSheet } from './components/NotificationPopover';
 import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
 import { ProgressRing } from './components/ProgressRing';
+import { AppShellSkeleton, SkeletonCards } from './components/SkeletonCards';
+import { StatusLabelText } from './components/StatusBadge';
 import { TaskFormSheet } from './components/TaskFormSheet';
 import { useCairoMidnight } from './hooks/useCairoMidnight';
 import { useNotifications } from './hooks/useNotifications';
@@ -41,6 +41,7 @@ import { useTheme } from './hooks/useTheme';
 import { api, setAuthToken } from './lib/api';
 import { isSupabaseEnabled, supabase } from './lib/supabase';
 import { formatArabicDate, toArabicNumber } from './shared/cairoTime';
+import { StatusLabelProvider, useStatusLabels } from './shared/statusLabels';
 import {
   resolveUserDisplayName,
   type DayDataResponse,
@@ -50,6 +51,17 @@ import {
   type TaskLogItem,
   type TaskStatus,
 } from './shared/types';
+
+// Lazy-load secondary heavy views to keep initial mobile load fast
+const HistoryExportView = lazy(() =>
+  import('./components/HistoryExportView').then((m) => ({ default: m.HistoryExportView }))
+);
+const NotificationSheet = lazy(() =>
+  import('./components/NotificationPopover').then((m) => ({ default: m.NotificationSheet }))
+);
+const AdminAuditSheet = lazy(() =>
+  import('./components/AdminAuditSheet').then((m) => ({ default: m.AdminAuditSheet }))
+);
 
 type ActiveTab = 'dean' | 'daily' | 'notes' | 'history';
 
@@ -66,18 +78,20 @@ const queryClient = new QueryClient({
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <MotionConfig reducedMotion="user">
-        <AgendaApp />
-        <Toaster
-          dir="rtl"
-          position="bottom-center"
-          richColors
-          closeButton
-          toastOptions={{
-            className: 'font-sans',
-          }}
-        />
-      </MotionConfig>
+      <StatusLabelProvider>
+        <MotionConfig reducedMotion="user">
+          <AgendaApp />
+          <Toaster
+            dir="rtl"
+            position="bottom-center"
+            richColors
+            closeButton
+            toastOptions={{
+              className: 'font-sans rounded-2xl',
+            }}
+          />
+        </MotionConfig>
+      </StatusLabelProvider>
     </QueryClientProvider>
   );
 }
@@ -93,7 +107,8 @@ function getInitialTabFromUrl(): ActiveTab {
 
 function AgendaApp() {
   const qc = useQueryClient();
-  const { theme, toggleTheme } = useTheme();
+  const { theme, preference: themePreference, setThemePreference, toggleTheme } = useTheme();
+  const { locale: statusLocale, toggleLocale: toggleStatusLocale } = useStatusLabels();
   const [activeTab, setActiveTab] = useState<ActiveTab>(getInitialTabFromUrl);
 
   // Sheets state
@@ -536,13 +551,9 @@ function AgendaApp() {
     }
   };
 
-  // Loading auth status
+  // Skeleton Loader instead of blank spinner
   if (authQuery.isLoading) {
-    return (
-      <div className="min-h-dvh bg-[#F7F4EE] dark:bg-[#101617] flex items-center justify-center">
-        <div className="w-8 h-8 rounded-full border-2 border-[#0F6B63] dark:border-[#3CC1B1] border-t-transparent animate-spin" />
-      </div>
-    );
+    return <AppShellSkeleton />;
   }
 
   // Auth Gate
@@ -567,6 +578,7 @@ function AgendaApp() {
       setNoteSheetOpen(true);
     } else {
       setEditingTask(null);
+      setEditingTaskIsOverride(false);
       setTaskSheetOpen(true);
     }
   };
@@ -602,15 +614,15 @@ function AgendaApp() {
   ];
 
   return (
-    <div className="min-h-dvh w-full overflow-x-clip bg-[#F7F4EE] dark:bg-[#101617] text-[#1B2A2F] dark:text-[#E8EFEF] flex flex-col lg:flex-row">
+    <div className="min-h-dvh w-full overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col lg:flex-row">
       {/* =====================================================================
           DESKTOP RIGHT-SIDE SIDEBAR (RTL)
          ===================================================================== */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-72 lg:shrink-0 border-e border-[#E6E0D4] dark:border-[#222F32] bg-[#FBF9F5] dark:bg-[#131B1D] sticky top-0 h-dvh overflow-hidden no-print">
-        <div className="shrink-0 p-6 pb-5 border-b border-[#EFEAE0] dark:border-[#1E2A2D]">
+      <aside className="hidden lg:flex lg:flex-col lg:w-72 lg:shrink-0 border-e border-[var(--border-default)] bg-[var(--bg-surface)] sticky top-0 h-dvh overflow-hidden no-print">
+        <div className="shrink-0 p-5 pb-4 border-b border-[var(--border-default)]">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-[#0F6B63] dark:bg-[#3CC1B1] text-white dark:text-[#0E1818] flex items-center justify-center shrink-0">
+              <div className="w-9 h-9 rounded-xl bg-blue-600 dark:bg-blue-500 text-white shadow-sm shadow-blue-600/25 flex items-center justify-center shrink-0">
                 <svg width="20" height="20" viewBox="0 0 28 28" fill="none" aria-hidden="true">
                   <rect x="4" y="5" width="20" height="19" rx="4" stroke="currentColor" strokeWidth="2.2" />
                   <path d="M9 3V7M19 3V7M4 11H24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
@@ -623,34 +635,34 @@ function AgendaApp() {
                   />
                 </svg>
               </div>
-              <span className="font-display text-xl font-extrabold tracking-tight whitespace-nowrap">
+              <span className="text-xl font-bold tracking-tight whitespace-nowrap text-[var(--text-primary)]">
                 أجندة اليوم
               </span>
             </div>
           </div>
 
-          {/* Cairo Date + Overall Progress Ring */}
-          <div className="mt-5 flex items-center gap-3.5">
+          {/* Cairo Date + Overall Progress Summary Card */}
+          <div className="mt-4 rounded-2xl bg-[var(--bg-subtle)]/80 dark:bg-slate-800/60 border border-[var(--border-default)] p-3 flex items-center gap-3">
             <ProgressRing
               completed={totalTodayDone}
               total={totalTodayCount}
-              size={50}
+              size={46}
               strokeWidth={4.5}
               label="إنجاز اليوم الكلي"
             />
             <div className="min-w-0 flex-1">
-              <div className="font-display text-sm font-bold text-[#1B2A2F] dark:text-[#E8EFEF] truncate">
+              <div className="text-xs font-bold text-[var(--text-primary)] truncate">
                 {arabicTodayLabel}
               </div>
-              <div className="text-xs text-[#6B7776] dark:text-[#96A8A7] tabular-nums mt-0.5 truncate">
-                خلص {toArabicNumber(totalTodayDone)} من {toArabicNumber(totalTodayCount)} مهمة
+              <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5 truncate">
+                أُنجز {toArabicNumber(totalTodayDone)} من {toArabicNumber(totalTodayCount)} مهمة
               </div>
             </div>
           </div>
         </div>
 
-        {/* Navigation Links (scrolls gracefully on short laptop viewports so footer/logout stays pinned) */}
-        <nav className="flex-1 min-h-0 overflow-y-auto p-4 space-y-1.5" aria-label="التنقل الرئيسي">
+        {/* Navigation Links */}
+        <nav className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-1" aria-label="التنقل الرئيسي">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -659,10 +671,10 @@ function AgendaApp() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center justify-between gap-3 active:scale-[0.99] transition-all cursor-pointer ${
                   active
-                    ? 'bg-[#0F6B63]/12 dark:bg-[#3CC1B1]/15 text-[#0F6B63] dark:text-[#52D9C9]'
-                    : 'text-[#1B2A2F] dark:text-[#D5E1E1] hover:bg-[#F2EEE6] dark:hover:bg-[#1B2629]'
+                    ? 'bg-blue-600/10 dark:bg-blue-500/18 text-blue-700 dark:text-blue-300'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <span className="flex items-center gap-3 whitespace-nowrap">
@@ -671,10 +683,10 @@ function AgendaApp() {
                 </span>
                 {typeof item.badge === 'number' && item.badge > 0 && (
                   <span
-                    className={`text-xs font-display font-bold tabular-nums ${
+                    className={`min-w-[22px] h-5 px-1.5 rounded-full text-[11px] font-bold tabular-nums inline-flex items-center justify-center ${
                       active
-                        ? 'text-[#0F6B63] dark:text-[#52D9C9]'
-                        : 'text-[#6B7776] dark:text-[#8E9F9E]'
+                        ? 'bg-blue-600 dark:bg-blue-500 text-white'
+                        : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
                     }`}
                   >
                     {toArabicNumber(item.badge)}
@@ -684,14 +696,14 @@ function AgendaApp() {
             );
           })}
 
-          <div className="pt-3 mt-3 border-t border-[#EFEAE0] dark:border-[#1E2A2D]">
+          <div className="pt-3 mt-3 border-t border-[var(--border-default)]">
             <button
               type="button"
               onClick={() => setActiveTab('history')}
-              className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition-colors cursor-pointer ${
+              className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 active:scale-[0.99] transition-all cursor-pointer ${
                 activeTab === 'history'
-                  ? 'bg-[#0F6B63]/12 dark:bg-[#3CC1B1]/15 text-[#0F6B63] dark:text-[#52D9C9]'
-                  : 'text-[#1B2A2F] dark:text-[#D5E1E1] hover:bg-[#F2EEE6] dark:hover:bg-[#1B2629]'
+                  ? 'bg-blue-600/10 dark:bg-blue-500/18 text-blue-700 dark:text-blue-300'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
               }`}
             >
               <CalendarClock className="w-[18px] h-[18px] shrink-0" />
@@ -701,27 +713,28 @@ function AgendaApp() {
         </nav>
 
         {/* Footer Controls (always pinned at bottom of sidebar) */}
-        <div className="shrink-0 w-full p-4 border-t border-[#EFEAE0] dark:border-[#1E2A2D] space-y-1.5">
+        <div className="shrink-0 w-full p-3.5 border-t border-[var(--border-default)] space-y-1.5">
           <PWAInstallButton variant="sidebar" />
+
           <button
             type="button"
             onClick={() => setNotifSheetOpen(true)}
-            className="w-full min-h-[44px] px-3.5 rounded-xl text-sm font-medium text-[#1B2A2F] dark:text-[#D5E1E1] hover:bg-[#F2EEE6] dark:hover:bg-[#1B2629] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+            className="w-full min-h-[44px] px-3.5 rounded-xl text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] flex items-center justify-between gap-2 transition-colors cursor-pointer"
           >
             <span className="flex items-center gap-2.5 min-w-0">
               {notifications.deviceSubscribed ? (
-                <BellRing className="w-4 h-4 shrink-0 text-[#0F6B63] dark:text-[#3CC1B1]" />
+                <BellRing className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" />
               ) : (
-                <Bell className="w-4 h-4 shrink-0 text-[#6B7776] dark:text-[#8E9F9E]" />
+                <Bell className="w-4 h-4 shrink-0 text-[var(--text-muted)]" />
               )}
-              <span className="truncate">الإشعارات</span>
+              <span className="truncate">الإشعارات والإعدادات</span>
             </span>
             {notifications.unreadCount > 0 ? (
-              <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#C2410C] text-white text-[11px] font-bold tabular-nums inline-flex items-center justify-center shrink-0">
+              <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-orange-600 text-white text-[11px] font-bold tabular-nums inline-flex items-center justify-center shrink-0">
                 {toArabicNumber(notifications.unreadCount)}
               </span>
             ) : (
-              <span className="text-[11px] text-[#6B7776] dark:text-[#8E9F9E] shrink-0">
+              <span className="text-[11px] text-[var(--text-muted)] shrink-0">
                 {notifications.deviceSubscribed ? 'مفعّلة' : 'إعداد'}
               </span>
             )}
@@ -731,40 +744,62 @@ function AgendaApp() {
             <button
               type="button"
               onClick={() => setAuditSheetOpen(true)}
-              className="w-full min-h-[44px] px-3.5 rounded-xl text-sm font-medium text-[#966114] dark:text-[#ECC06D] bg-[#B7791F]/10 hover:bg-[#B7791F]/16 dark:bg-[#D69E2E]/15 dark:hover:bg-[#D69E2E]/22 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+              className="w-full min-h-[44px] px-3.5 rounded-xl text-sm font-medium text-amber-800 dark:text-amber-300 bg-amber-50 hover:bg-amber-100/80 dark:bg-amber-500/15 dark:hover:bg-amber-500/22 flex items-center justify-between gap-2 transition-colors cursor-pointer"
             >
               <span className="flex items-center gap-2.5 min-w-0">
                 <ShieldCheck className="w-4 h-4 shrink-0" />
                 <span className="truncate">سجل تدقيق الإدارة</span>
               </span>
-              <span className="text-[10px] font-display font-bold shrink-0">ماستر</span>
+              <span className="text-[10px] font-bold shrink-0">ماستر</span>
             </button>
           )}
+
+          {/* Quick Status Label Language Toggle (EN default / AR) */}
+          <button
+            type="button"
+            onClick={toggleStatusLocale}
+            aria-label="تبديل لغة شارات حالة المهام بين الإنجليزية والعربية"
+            className="w-full min-h-[42px] px-3.5 rounded-xl text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Languages className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" />
+              <span className="truncate">لغة الحالات</span>
+            </span>
+            <span className="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-bold text-[11px] shrink-0">
+              <bdi dir={statusLocale === 'en' ? 'ltr' : 'rtl'}>
+                {statusLocale === 'en' ? 'EN' : 'عربي'}
+              </bdi>
+            </span>
+          </button>
 
           {(authQuery.data?.displayName || authQuery.data?.email) && (
             <div className="w-full px-3.5 pt-1 flex items-center justify-between gap-2">
               <span
-                className="text-[11px] text-[#6B7776] dark:text-[#8E9F9E] truncate"
+                className="text-[11px] text-[var(--text-muted)] truncate"
                 title={authQuery.data.email || undefined}
               >
                 {authQuery.data.displayName || authQuery.data.email}
               </span>
               {isMaster && (
-                <span className="px-1.5 py-0.5 rounded-md bg-[#B7791F]/15 text-[#966114] dark:text-[#ECC06D] text-[10px] font-display font-bold shrink-0">
-                  Master
+                <span className="px-1.5 py-0.5 rounded-md bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[10px] font-bold shrink-0">
+                  <bdi dir="ltr">Master</bdi>
                 </span>
               )}
             </div>
           )}
 
-          <div className="flex items-center gap-1.5 w-full">
+          <div className="flex items-center gap-1.5 w-full pt-0.5">
             <button
               type="button"
               onClick={toggleTheme}
               aria-label={theme === 'dark' ? 'التبديل إلى الوضع الفاتح' : 'التبديل إلى الوضع الداكن'}
-              className="flex-1 min-w-0 min-h-[44px] px-3 rounded-xl text-xs font-medium text-[#6B7776] dark:text-[#96A8A7] hover:text-[#1B2A2F] dark:hover:text-[#E8EFEF] hover:bg-[#F2EEE6] dark:hover:bg-[#1B2629] inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors cursor-pointer"
+              className="flex-1 min-w-0 min-h-[44px] px-3 rounded-xl text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] inline-flex items-center justify-center gap-2 whitespace-nowrap active:scale-95 transition-all cursor-pointer"
             >
-              {theme === 'dark' ? <Sun className="w-4 h-4 shrink-0" /> : <Moon className="w-4 h-4 shrink-0" />}
+              {theme === 'dark' ? (
+                <Sun className="w-4 h-4 shrink-0" />
+              ) : (
+                <Moon className="w-4 h-4 shrink-0" />
+              )}
               <span className="truncate">{theme === 'dark' ? 'وضع فاتح' : 'وضع داكن'}</span>
             </button>
 
@@ -772,7 +807,7 @@ function AgendaApp() {
               type="button"
               onClick={handleLogout}
               aria-label="تسجيل الخروج"
-              className="shrink-0 min-h-[44px] min-w-[44px] px-3 rounded-xl text-xs font-medium text-[#6B7776] dark:text-[#96A8A7] hover:text-[#C2410C] dark:hover:text-[#F87171] hover:bg-[#C2410C]/8 inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+              className="shrink-0 min-h-[44px] min-w-[44px] px-3 rounded-xl text-xs font-semibold text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/12 inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-95 transition-all cursor-pointer"
             >
               <LogOut className="w-4 h-4 shrink-0" />
               <span>خروج</span>
@@ -782,11 +817,11 @@ function AgendaApp() {
       </aside>
 
       {/* =====================================================================
-          MOBILE & TABLET STICKY HEADER (<= 56px to respect 15% mobile sticky cap)
+          MOBILE & TABLET STICKY HEADER (<= 56px, safe-area inset)
          ===================================================================== */}
-      <header className="lg:hidden sticky top-0 z-30 w-full max-w-full pt-safe px-3 sm:px-5 bg-[#F7F4EE]/92 dark:bg-[#101617]/92 backdrop-blur-md border-b border-[#E6E0D4] dark:border-[#222F32] no-print">
+      <header className="lg:hidden sticky top-0 z-30 w-full max-w-full pt-safe px-3 sm:px-5 bg-[var(--bg-glass)] backdrop-blur-md border-b border-[var(--border-default)] no-print">
         <div className="h-14 w-full flex items-center justify-between gap-1.5 sm:gap-2">
-          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <ProgressRing
               completed={totalTodayDone}
               total={totalTodayCount}
@@ -794,10 +829,10 @@ function AgendaApp() {
               strokeWidth={3.5}
             />
             <div className="min-w-0">
-              <div className="font-display text-xs sm:text-sm font-extrabold text-[#1B2A2F] dark:text-[#E8EFEF] leading-tight truncate">
+              <div className="text-xs sm:text-sm font-bold text-[var(--text-primary)] leading-tight truncate">
                 {arabicTodayLabel}
               </div>
-              <div className="text-[11px] text-[#6B7776] dark:text-[#96A8A7] leading-tight truncate">
+              <div className="text-[11px] text-[var(--text-muted)] leading-tight truncate">
                 أجندة اليوم
               </div>
             </div>
@@ -812,7 +847,7 @@ function AgendaApp() {
                 onClick={() => setAuditSheetOpen(true)}
                 aria-label="سجل تدقيق الإدارة"
                 title="سجل تدقيق الإدارة (ماستر)"
-                className="min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#966114] dark:text-[#ECC06D] hover:bg-[#B7791F]/12 transition-colors cursor-pointer"
+                className="min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-500/15 active:scale-95 transition-all cursor-pointer"
               >
                 <ShieldCheck className="w-5 h-5" />
               </button>
@@ -823,10 +858,10 @@ function AgendaApp() {
               onClick={() => setActiveTab(activeTab === 'history' ? 'dean' : 'history')}
               aria-label="السجل والتصدير"
               title="السجل والتصدير"
-              className={`min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+              className={`min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl active:scale-95 transition-all cursor-pointer ${
                 activeTab === 'history'
-                  ? 'text-[#0F6B63] dark:text-[#3CC1B1] bg-[#0F6B63]/10 dark:bg-[#3CC1B1]/15'
-                  : 'text-[#6B7776] dark:text-[#96A8A7] hover:bg-[#EFEAE0]/60 dark:hover:bg-[#1B2629]'
+                  ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-500/15'
+                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]'
               }`}
             >
               <CalendarClock className="w-5 h-5" />
@@ -837,16 +872,18 @@ function AgendaApp() {
               onClick={() => setNotifSheetOpen(true)}
               aria-label="مركز الإشعارات والإعدادات"
               title="مركز الإشعارات والإعدادات"
-              className="relative min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] dark:text-[#96A8A7] hover:bg-[#EFEAE0]/60 dark:hover:bg-[#1B2629] transition-colors cursor-pointer"
+              className="relative min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer"
             >
               {notifications.deviceSubscribed ? (
-                <BellRing className="w-5 h-5 text-[#0F6B63] dark:text-[#3CC1B1]" />
+                <BellRing className="w-5 h-5 text-blue-600 dark:text-blue-400" />
               ) : (
                 <Bell className="w-5 h-5" />
               )}
               {notifications.unreadCount > 0 && (
-                <span className="absolute top-1.5 end-1 min-w-[17px] h-[17px] px-1 rounded-full bg-[#C2410C] text-white text-[10px] font-bold tabular-nums inline-flex items-center justify-center">
-                  {notifications.unreadCount > 9 ? '+٩' : toArabicNumber(notifications.unreadCount)}
+                <span className="absolute top-1.5 end-1 min-w-[17px] h-[17px] px-1 rounded-full bg-orange-600 text-white text-[10px] font-bold tabular-nums inline-flex items-center justify-center">
+                  {notifications.unreadCount > 9
+                    ? '+٩'
+                    : toArabicNumber(notifications.unreadCount)}
                 </span>
               )}
             </button>
@@ -856,7 +893,7 @@ function AgendaApp() {
               onClick={toggleTheme}
               aria-label={theme === 'dark' ? 'الوضع الفاتح' : 'الوضع الداكن'}
               title={theme === 'dark' ? 'الوضع الفاتح' : 'الوضع الداكن'}
-              className="min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] dark:text-[#96A8A7] hover:bg-[#EFEAE0]/60 dark:hover:bg-[#1B2629] transition-colors cursor-pointer"
+              className="min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer"
             >
               {theme === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
             </button>
@@ -866,7 +903,7 @@ function AgendaApp() {
               onClick={handleLogout}
               aria-label="تسجيل الخروج"
               title="تسجيل الخروج"
-              className="min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] dark:text-[#96A8A7] hover:text-[#C2410C] dark:hover:text-[#F87171] hover:bg-[#C2410C]/8 transition-colors cursor-pointer"
+              className="min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/12 active:scale-95 transition-all cursor-pointer"
             >
               <LogOut className="w-5 h-5" />
             </button>
@@ -875,117 +912,135 @@ function AgendaApp() {
       </header>
 
       {/* =====================================================================
-          MAIN EDITORIAL CONTENT STREAM (max-w-4xl centered on desktop)
+          MAIN CONTENT STREAM (max-w-4xl centered on desktop)
          ===================================================================== */}
-      <main className="flex-1 w-full min-w-0 px-3.5 sm:px-6 lg:px-10 pt-4 sm:pt-8 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-12">
+      <main className="flex-1 w-full min-w-0 px-3.5 sm:px-6 lg:px-10 pt-4 sm:pt-7 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-12">
         <div className="w-full max-w-4xl mx-auto">
           <OfflineBanner />
 
-          {activeTab === 'dean' && (
-            <ChecklistView
-              list="dean"
-              title="استقبال العميد"
-              subtitle="تجهيزات ومهام الاستقبال — المهام المنجزة تبقى مقفولة حتى إعادة فتحها يدوياً."
-              items={deanTasks}
-              members={dayMembers}
-              profiles={dayProfiles}
-              currentUserId={currentUserId}
-              isMaster={isMaster}
-              isLoading={dayQuery.isLoading}
-              onAddClick={() => {
-                setEditingTask(null);
-                setEditingTaskIsOverride(false);
-                setTaskSheetOpen(true);
-              }}
-              onEditClick={(item, isOverride) => {
-                setEditingTask(item);
-                setEditingTaskIsOverride(isOverride);
-                setTaskSheetOpen(true);
-              }}
-              onDelete={(item, isOverride) => {
-                if (isOverride) {
-                  setDeleteOverrideTarget(item);
-                } else {
-                  deleteTaskMutation.mutate(item);
-                }
-              }}
-              onStatusChange={(item, nextStatus) =>
-                statusMutation.mutate({
-                  taskId: item.task_id,
-                  status: nextStatus,
-                })
-              }
-              onRequestReopen={(item, isOverride) =>
-                setReopenTarget({ item, isAdminOverride: isOverride })
-              }
-              onReorder={(orderedIds) => reorderMutation.mutate({ list: 'dean', orderedIds })}
-            />
-          )}
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={activeTab}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.14, ease: 'easeOut' }}
+            >
+              {activeTab === 'dean' && (
+                <ChecklistView
+                  list="dean"
+                  title="استقبال العميد"
+                  subtitle="تجهيزات ومهام الاستقبال — المهام المنجزة تبقى مقفولة حتى إعادة فتحها يدوياً."
+                  items={deanTasks}
+                  members={dayMembers}
+                  profiles={dayProfiles}
+                  currentUserId={currentUserId}
+                  isMaster={isMaster}
+                  isLoading={dayQuery.isLoading}
+                  onAddClick={() => {
+                    setEditingTask(null);
+                    setEditingTaskIsOverride(false);
+                    setTaskSheetOpen(true);
+                  }}
+                  onEditClick={(item, isOverride) => {
+                    setEditingTask(item);
+                    setEditingTaskIsOverride(isOverride);
+                    setTaskSheetOpen(true);
+                  }}
+                  onDelete={(item, isOverride) => {
+                    if (isOverride) {
+                      setDeleteOverrideTarget(item);
+                    } else {
+                      deleteTaskMutation.mutate(item);
+                    }
+                  }}
+                  onStatusChange={(item, nextStatus) =>
+                    statusMutation.mutate({
+                      taskId: item.task_id,
+                      status: nextStatus,
+                    })
+                  }
+                  onRequestReopen={(item, isOverride) =>
+                    setReopenTarget({ item, isAdminOverride: isOverride })
+                  }
+                  onReorder={(orderedIds) =>
+                    reorderMutation.mutate({ list: 'dean', orderedIds })
+                  }
+                />
+              )}
 
-          {activeTab === 'daily' && (
-            <ChecklistView
-              list="daily"
-              title="المهام اليومية"
-              subtitle="الروتين اليومي للفريق — المهام المفتوحة تتجدد يومياً والمنجزة تبقى مقفولة."
-              items={dailyTasks}
-              members={dayMembers}
-              profiles={dayProfiles}
-              currentUserId={currentUserId}
-              isMaster={isMaster}
-              isLoading={dayQuery.isLoading}
-              onAddClick={() => {
-                setEditingTask(null);
-                setEditingTaskIsOverride(false);
-                setTaskSheetOpen(true);
-              }}
-              onEditClick={(item, isOverride) => {
-                setEditingTask(item);
-                setEditingTaskIsOverride(isOverride);
-                setTaskSheetOpen(true);
-              }}
-              onDelete={(item, isOverride) => {
-                if (isOverride) {
-                  setDeleteOverrideTarget(item);
-                } else {
-                  deleteTaskMutation.mutate(item);
-                }
-              }}
-              onStatusChange={(item, nextStatus) =>
-                statusMutation.mutate({
-                  taskId: item.task_id,
-                  status: nextStatus,
-                })
-              }
-              onRequestReopen={(item, isOverride) =>
-                setReopenTarget({ item, isAdminOverride: isOverride })
-              }
-              onReorder={(orderedIds) => reorderMutation.mutate({ list: 'daily', orderedIds })}
-            />
-          )}
+              {activeTab === 'daily' && (
+                <ChecklistView
+                  list="daily"
+                  title="المهام اليومية"
+                  subtitle="الروتين اليومي للفريق — المهام المفتوحة تتجدد يومياً والمنجزة تبقى مقفولة."
+                  items={dailyTasks}
+                  members={dayMembers}
+                  profiles={dayProfiles}
+                  currentUserId={currentUserId}
+                  isMaster={isMaster}
+                  isLoading={dayQuery.isLoading}
+                  onAddClick={() => {
+                    setEditingTask(null);
+                    setEditingTaskIsOverride(false);
+                    setTaskSheetOpen(true);
+                  }}
+                  onEditClick={(item, isOverride) => {
+                    setEditingTask(item);
+                    setEditingTaskIsOverride(isOverride);
+                    setTaskSheetOpen(true);
+                  }}
+                  onDelete={(item, isOverride) => {
+                    if (isOverride) {
+                      setDeleteOverrideTarget(item);
+                    } else {
+                      deleteTaskMutation.mutate(item);
+                    }
+                  }}
+                  onStatusChange={(item, nextStatus) =>
+                    statusMutation.mutate({
+                      taskId: item.task_id,
+                      status: nextStatus,
+                    })
+                  }
+                  onRequestReopen={(item, isOverride) =>
+                    setReopenTarget({ item, isAdminOverride: isOverride })
+                  }
+                  onReorder={(orderedIds) =>
+                    reorderMutation.mutate({ list: 'daily', orderedIds })
+                  }
+                />
+              )}
 
-          {activeTab === 'notes' && (
-            <NotesView
-              notes={notes}
-              isLoading={notesQuery.isLoading}
-              onAddClick={() => {
-                setEditingNote(null);
-                setNoteSheetOpen(true);
-              }}
-              onEditClick={(note) => {
-                setEditingNote(note);
-                setNoteSheetOpen(true);
-              }}
-              onToggleDone={(note) =>
-                updateNoteMutation.mutate({
-                  noteId: note.id,
-                  is_done: !note.is_done,
-                })
-              }
-              onArchive={(note) => archiveNoteMutation.mutate(note)}
-            />
-          )}
+              {activeTab === 'notes' && (
+                <NotesView
+                  notes={notes}
+                  isLoading={notesQuery.isLoading}
+                  onAddClick={() => {
+                    setEditingNote(null);
+                    setNoteSheetOpen(true);
+                  }}
+                  onEditClick={(note) => {
+                    setEditingNote(note);
+                    setNoteSheetOpen(true);
+                  }}
+                  onToggleDone={(note) =>
+                    updateNoteMutation.mutate({
+                      noteId: note.id,
+                      is_done: !note.is_done,
+                    })
+                  }
+                  onArchive={(note) => archiveNoteMutation.mutate(note)}
+                />
+              )}
 
-          {activeTab === 'history' && <HistoryExportView todayDate={todayDate} />}
+              {activeTab === 'history' && (
+                <Suspense fallback={<SkeletonCards count={3} />}>
+                  <HistoryExportView todayDate={todayDate} />
+                </Suspense>
+              )}
+            </motion.div>
+          </AnimatePresence>
         </div>
       </main>
 
@@ -997,7 +1052,8 @@ function AgendaApp() {
           type="button"
           onClick={openFabAction}
           aria-label={activeTab === 'notes' ? 'إضافة ملاحظة جديدة' : 'إضافة مهمة جديدة'}
-          className="sm:hidden fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] end-4 z-30 min-h-[48px] px-5 rounded-full bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818] font-display font-bold text-sm shadow-lg shadow-[#0F6B63]/25 inline-flex items-center gap-2 active:scale-95 transition-transform cursor-pointer no-print"
+          style={{ boxShadow: 'var(--shadow-fab)' }}
+          className="sm:hidden fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] end-4 z-30 min-h-[48px] px-5 rounded-full bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm inline-flex items-center gap-2 active:scale-95 transition-transform cursor-pointer no-print"
         >
           <Plus className="w-5 h-5" />
           <span>إضافة</span>
@@ -1009,9 +1065,9 @@ function AgendaApp() {
          ===================================================================== */}
       <nav
         aria-label="أقسام التطبيق"
-        className="lg:hidden fixed bottom-0 inset-x-0 w-full z-30 bg-white/95 dark:bg-[#141D1F]/95 backdrop-blur-md border-t border-[#E6E0D4] dark:border-[#222F32] pb-safe no-print"
+        className="lg:hidden fixed bottom-0 inset-x-0 w-full z-30 bg-[var(--bg-glass)] backdrop-blur-md border-t border-[var(--border-default)] pb-safe no-print"
       >
-        <div className="w-full grid grid-cols-3 h-16 items-center">
+        <div className="w-full grid grid-cols-3 h-16 items-center px-2">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -1020,14 +1076,25 @@ function AgendaApp() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`w-full h-full min-w-0 px-1 flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+                className={`relative w-full h-full min-w-0 px-1 flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
                   active
-                    ? 'text-[#0F6B63] dark:text-[#3CC1B1]'
-                    : 'text-[#6B7776] dark:text-[#8E9F9E]'
+                    ? 'text-blue-600 dark:text-blue-400'
+                    : 'text-[var(--text-muted)]'
                 }`}
               >
-                <Icon className="w-5 h-5 shrink-0" strokeWidth={active ? 2.4 : 1.9} />
-                <span className="max-w-full truncate text-[11px] font-display font-bold leading-none whitespace-nowrap">
+                <span
+                  className={`relative px-3.5 py-1 rounded-full inline-flex items-center justify-center transition-colors ${
+                    active ? 'bg-blue-50 dark:bg-blue-500/18' : ''
+                  }`}
+                >
+                  <Icon className="w-5 h-5 shrink-0" strokeWidth={active ? 2.4 : 1.9} />
+                  {typeof item.badge === 'number' && item.badge > 0 && (
+                    <span className="absolute -top-0.5 -end-0.5 min-w-[16px] h-4 px-1 rounded-full bg-blue-600 dark:bg-blue-500 text-white text-[9px] font-bold tabular-nums inline-flex items-center justify-center">
+                      {item.badge > 9 ? '+٩' : toArabicNumber(item.badge)}
+                    </span>
+                  )}
+                </span>
+                <span className="max-w-full truncate text-[11px] font-bold leading-none whitespace-nowrap">
                   {item.mobileLabel}
                 </span>
               </button>
@@ -1083,10 +1150,10 @@ function AgendaApp() {
         {reopenTarget && (
           <div className="space-y-4">
             {reopenTarget.isAdminOverride ? (
-              <div className="rounded-2xl border border-[#B7791F]/35 bg-[#B7791F]/10 dark:bg-[#D69E2E]/15 p-3.5 flex items-start gap-2.5 text-xs text-[#966114] dark:text-[#ECC06D] leading-relaxed">
+              <div className="rounded-2xl border border-amber-300/80 dark:border-amber-500/35 bg-amber-50 dark:bg-amber-500/15 p-3.5 flex items-start gap-2.5 text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
                 <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
-                  أنت تستخدم صلاحية <strong>تجاوز الإدارة (Master)</strong> لإعادة فتح مهمة أنجزها{' '}
+                  أنت تستخدم صلاحية <strong>تجاوز الإدارة (<bdi dir="ltr">Master</bdi>)</strong> لإعادة فتح مهمة أنجزها{' '}
                   <strong>
                     {resolveUserDisplayName(
                       reopenTarget.item.completed_by,
@@ -1099,8 +1166,12 @@ function AgendaApp() {
                 </span>
               </div>
             ) : (
-              <p className="text-sm text-[#6B7776] dark:text-[#96A8A7] leading-relaxed">
-                ستعود المهمة إلى حالة <strong>«لسه»</strong> وسيُفتح قفل التعديل عليها لجميع أعضاء الفريق حتى يتم إنجازها مجدداً.
+              <p className="text-sm text-[var(--text-muted)] leading-relaxed">
+                ستعود المهمة إلى حالة{' '}
+                <strong className="text-[var(--text-primary)]">
+                  «<StatusLabelText status="todo" />»
+                </strong>{' '}
+                وسيُفتح قفل التعديل عليها لجميع أعضاء الفريق حتى يتم إنجازها مجدداً.
               </p>
             )}
 
@@ -1114,10 +1185,10 @@ function AgendaApp() {
                     status: 'todo',
                   });
                 }}
-                className={`flex-1 min-h-[46px] px-4 py-2.5 rounded-xl font-display font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 ${
+                className={`flex-1 min-h-[46px] px-4 py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50 ${
                   reopenTarget.isAdminOverride
-                    ? 'bg-[#B7791F] hover:bg-[#966114] text-white'
-                    : 'bg-[#0F6B63] hover:bg-[#0C5A53] dark:bg-[#3CC1B1] dark:hover:bg-[#31B2A2] text-white dark:text-[#0E1818]'
+                    ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                    : 'bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white'
                 }`}
               >
                 <RotateCcw className="w-4 h-4 shrink-0" />
@@ -1132,7 +1203,7 @@ function AgendaApp() {
               <button
                 type="button"
                 onClick={() => setReopenTarget(null)}
-                className="min-h-[46px] px-4 py-2.5 rounded-xl border border-[#E6E0D4] dark:border-[#28373A] text-sm font-medium text-[#6B7776] dark:text-[#96A8A7] hover:bg-[#F7F4EE] dark:hover:bg-[#1F2C2F] transition-colors cursor-pointer"
+                className="min-h-[46px] px-4 py-2.5 rounded-xl border border-[var(--border-default)] text-sm font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer"
               >
                 إلغاء
               </button>
@@ -1150,7 +1221,7 @@ function AgendaApp() {
       >
         {deleteOverrideTarget && (
           <div className="space-y-4">
-            <div className="rounded-2xl border border-[#C2410C]/35 bg-[#C2410C]/10 dark:bg-[#EA580C]/15 p-3.5 flex items-start gap-2.5 text-xs text-[#A53508] dark:text-[#FDBA8C] leading-relaxed">
+            <div className="rounded-2xl border border-red-200 dark:border-red-500/35 bg-red-50 dark:bg-red-500/15 p-3.5 flex items-start gap-2.5 text-xs text-red-700 dark:text-red-300 leading-relaxed">
               <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
                 هذه المهمة أنجزها{' '}
@@ -1171,14 +1242,14 @@ function AgendaApp() {
                 type="button"
                 disabled={deleteTaskMutation.isPending}
                 onClick={() => deleteTaskMutation.mutate(deleteOverrideTarget)}
-                className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-[#C2410C] hover:bg-[#A53508] text-white font-display font-bold text-sm transition-colors cursor-pointer disabled:opacity-50"
+                className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-sm active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50"
               >
                 {deleteTaskMutation.isPending ? 'جاري الحذف...' : 'تأكيد الحذف (تجاوز الإدارة)'}
               </button>
               <button
                 type="button"
                 onClick={() => setDeleteOverrideTarget(null)}
-                className="min-h-[46px] px-4 py-2.5 rounded-xl border border-[#E6E0D4] dark:border-[#28373A] text-sm font-medium text-[#6B7776] dark:text-[#96A8A7] hover:bg-[#F7F4EE] dark:hover:bg-[#1F2C2F] transition-colors cursor-pointer"
+                className="min-h-[46px] px-4 py-2.5 rounded-xl border border-[var(--border-default)] text-sm font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer"
               >
                 إلغاء
               </button>
@@ -1187,12 +1258,16 @@ function AgendaApp() {
         )}
       </BottomSheet>
 
-      {/* Master-Only Audit Log Sheet */}
-      <AdminAuditSheet
-        open={auditSheetOpen}
-        onClose={() => setAuditSheetOpen(false)}
-        isMaster={isMaster}
-      />
+      {/* Master-Only Audit Log Sheet (Lazy-loaded) */}
+      {auditSheetOpen && (
+        <Suspense fallback={null}>
+          <AdminAuditSheet
+            open={auditSheetOpen}
+            onClose={() => setAuditSheetOpen(false)}
+            isMaster={isMaster}
+          />
+        </Suspense>
+      )}
 
       <NoteFormSheet
         open={noteSheetOpen}
@@ -1217,39 +1292,46 @@ function AgendaApp() {
         }}
       />
 
-      <NotificationSheet
-        open={notifSheetOpen}
-        onClose={() => setNotifSheetOpen(false)}
-        notifications={notifications.notifications}
-        unreadCount={notifications.unreadCount}
-        isLoadingNotifications={notifications.isLoadingNotifications}
-        preferences={notifications.preferences}
-        savingPreferences={notifications.savingPreferences}
-        boundMemberId={notifications.boundMemberId}
-        bindingMember={notifications.bindingMember}
-        permission={notifications.permission}
-        pushSupported={notifications.pushSupported}
-        iosNeedsInstall={notifications.iosNeedsInstall}
-        deviceSubscribed={notifications.deviceSubscribed}
-        deviceCount={notifications.deviceCount}
-        pushBusy={notifications.pushBusy}
-        pushStatusNote={notifications.pushStatusNote}
-        lastTestResult={notifications.lastTestResult}
-        testSending={notifications.testSending}
-        onEnableOnThisDevice={notifications.enableOnThisDevice}
-        onDisableOnThisDevice={notifications.disableOnThisDevice}
-        onSendTestPush={notifications.sendTestPush}
-        onMarkRead={notifications.markRead}
-        onMarkAllRead={notifications.markAllRead}
-        onUpdatePreferences={notifications.updatePreferences}
-        onBindMember={notifications.bindMember}
-        onOpenUrl={handleNavigateUrl}
-        userEmail={authQuery.data?.email ?? null}
-        onLogout={() => {
-          setNotifSheetOpen(false);
-          void handleLogout();
-        }}
-      />
+      {/* Notification Center & Display Settings Sheet (Lazy-loaded) */}
+      {notifSheetOpen && (
+        <Suspense fallback={null}>
+          <NotificationSheet
+            open={notifSheetOpen}
+            onClose={() => setNotifSheetOpen(false)}
+            notifications={notifications.notifications}
+            unreadCount={notifications.unreadCount}
+            isLoadingNotifications={notifications.isLoadingNotifications}
+            preferences={notifications.preferences}
+            savingPreferences={notifications.savingPreferences}
+            boundMemberId={notifications.boundMemberId}
+            bindingMember={notifications.bindingMember}
+            permission={notifications.permission}
+            pushSupported={notifications.pushSupported}
+            iosNeedsInstall={notifications.iosNeedsInstall}
+            deviceSubscribed={notifications.deviceSubscribed}
+            deviceCount={notifications.deviceCount}
+            pushBusy={notifications.pushBusy}
+            pushStatusNote={notifications.pushStatusNote}
+            lastTestResult={notifications.lastTestResult}
+            testSending={notifications.testSending}
+            onEnableOnThisDevice={notifications.enableOnThisDevice}
+            onDisableOnThisDevice={notifications.disableOnThisDevice}
+            onSendTestPush={notifications.sendTestPush}
+            onMarkRead={notifications.markRead}
+            onMarkAllRead={notifications.markAllRead}
+            onUpdatePreferences={notifications.updatePreferences}
+            onBindMember={notifications.bindMember}
+            onOpenUrl={handleNavigateUrl}
+            userEmail={authQuery.data?.email ?? null}
+            onLogout={() => {
+              setNotifSheetOpen(false);
+              void handleLogout();
+            }}
+            themePreference={themePreference}
+            onChangeThemePreference={setThemePreference}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
