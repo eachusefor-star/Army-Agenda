@@ -14,15 +14,19 @@ interface SubscribeBody {
     p256dh?: string;
     auth?: string;
   };
-  memberId?: number | null;
-  clientId?: string | null;
 }
 
+/**
+ * User-scoped Push Subscription management (enforced by Supabase RLS: auth.uid() = user_id).
+ * - GET: returns number of subscribed devices for the current user
+ * - POST: upserts current device's PushSubscription under auth.userId
+ * - DELETE: removes current device's subscription for auth.userId
+ */
 export default async function handler(
   req: IncomingMessage & { body?: unknown },
   res: VercelResponse
 ): Promise<void> {
-  if (req.method !== 'POST' && req.method !== 'DELETE') {
+  if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'DELETE') {
     sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
     return;
   }
@@ -36,6 +40,34 @@ export default async function handler(
   const auth = await verifySupabaseBearer(req);
   if (!auth) {
     sendJson(res, 401, { ok: false, error: 'غير مصرح. يرجى تسجيل الدخول أولاً.' });
+    return;
+  }
+
+  if (req.method === 'GET') {
+    const listRes = await fetch(
+      `${cfg.origin}/rest/v1/push_subscriptions?user_id=eq.${encodeURIComponent(auth.userId)}&select=id,endpoint,last_used_at`,
+      {
+        method: 'GET',
+        headers: {
+          apikey: cfg.anonKey,
+          Authorization: `Bearer ${auth.token}`,
+        },
+      }
+    );
+    if (!listRes.ok) {
+      sendJson(res, 200, { ok: false, deviceCount: 0, endpoints: [] });
+      return;
+    }
+    const rows = (await listRes.json()) as Array<{
+      id: string;
+      endpoint: string;
+      last_used_at: string;
+    }>;
+    sendJson(res, 200, {
+      ok: true,
+      deviceCount: rows.length,
+      endpoints: rows.map((r) => r.endpoint),
+    });
     return;
   }
 
@@ -53,7 +85,7 @@ export default async function handler(
 
   if (req.method === 'DELETE') {
     const delRes = await fetch(
-      `${cfg.origin}/rest/v1/push_subscriptions?endpoint=eq.${encodeURIComponent(endpoint)}`,
+      `${cfg.origin}/rest/v1/push_subscriptions?endpoint=eq.${encodeURIComponent(endpoint)}&user_id=eq.${encodeURIComponent(auth.userId)}`,
       {
         method: 'DELETE',
         headers: {
@@ -73,16 +105,6 @@ export default async function handler(
     return;
   }
 
-  const memberId =
-    typeof rawBody.memberId === 'number' &&
-    Number.isInteger(rawBody.memberId) &&
-    rawBody.memberId >= 1 &&
-    rawBody.memberId <= 4
-      ? rawBody.memberId
-      : null;
-
-  const clientId =
-    typeof rawBody.clientId === 'string' ? rawBody.clientId.trim().slice(0, 80) : null;
   const userAgent =
     typeof req.headers['user-agent'] === 'string'
       ? req.headers['user-agent'].slice(0, 240)
@@ -99,29 +121,29 @@ export default async function handler(
         Prefer: 'resolution=merge-duplicates,return=minimal',
       },
       body: JSON.stringify({
+        user_id: auth.userId,
         endpoint,
         p256dh,
         auth: authSecret,
-        member_id: memberId,
-        client_id: clientId,
         user_agent: userAgent,
-        updated_at: new Date().toISOString(),
+        last_used_at: new Date().toISOString(),
       }),
     }
   );
 
   if (!upsertRes.ok) {
     const errText = await upsertRes.text().catch(() => '');
-    const missingTable = errText.includes('push_subscriptions');
-    sendJson(res, missingTable ? 503 : 500, {
+    const missingSchema =
+      errText.includes('push_subscriptions') || errText.includes('user_id');
+    sendJson(res, missingSchema ? 503 : 500, {
       ok: false,
-      code: missingTable ? 'MISSING_PUSH_TABLE' : 'DB_ERROR',
-      error: missingTable
-        ? 'جدول push_subscriptions غير موجود بعد في Supabase — شغّل ملف 0002_push_subscriptions.sql.'
+      code: missingSchema ? 'MISSING_SCHEMA' : 'DB_ERROR',
+      error: missingSchema
+        ? 'شغّل ملف التحديث 0003_server_notifications_architecture.sql في Supabase أولاً.'
         : 'تعذر حفظ اشتراك الإشعارات.',
     });
     return;
   }
 
-  sendJson(res, 200, { ok: true });
+  sendJson(res, 200, { ok: true, userId: auth.userId });
 }

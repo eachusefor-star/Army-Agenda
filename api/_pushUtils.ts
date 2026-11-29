@@ -1,12 +1,23 @@
+import crypto from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { createRequire } from 'module';
 
 const require = createRequire(import.meta.url);
 const webpush = require('web-push') as typeof import('web-push');
 
+export type ServerNotificationType = 'reminder' | 'mention' | 'assignment' | 'general';
+
 export interface VercelResponse extends ServerResponse {
   status?: (code: number) => VercelResponse;
   json?: (body: unknown) => void;
+}
+
+export interface ServerPushDeliveryResult {
+  endpointHost: string;
+  success: boolean;
+  statusCode: number | null;
+  error?: string;
+  pruned?: boolean;
 }
 
 export function sendJson(res: VercelResponse, statusCode: number, body: unknown): void {
@@ -53,7 +64,11 @@ export async function readJsonBody(req: IncomingMessage & { body?: unknown }): P
   });
 }
 
-export function getSupabaseConfig(): { origin: string; anonKey: string } | null {
+export function getSupabaseConfig(): {
+  origin: string;
+  anonKey: string;
+  serviceRoleKey: string | null;
+} | null {
   const rawUrl = (
     process.env.VITE_SUPABASE_URL ||
     process.env.NEXT_PUBLIC_SUPABASE_URL ||
@@ -68,6 +83,8 @@ export function getSupabaseConfig(): { origin: string; anonKey: string } | null 
     ''
   ).trim();
 
+  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim() || null;
+
   if (!rawUrl || !anonKey || rawUrl.includes('YOUR_PROJECT_REF')) {
     return null;
   }
@@ -78,7 +95,7 @@ export function getSupabaseConfig(): { origin: string; anonKey: string } | null 
     if (!parsed.hostname.endsWith('.supabase.co') && !parsed.hostname.endsWith('.supabase.in')) {
       return null;
     }
-    return { origin: parsed.origin, anonKey };
+    return { origin: parsed.origin, anonKey, serviceRoleKey };
   } catch {
     return null;
   }
@@ -107,9 +124,50 @@ export function configureWebPush(): boolean {
   return true;
 }
 
+function timingSafeMatch(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Verifies that a request originates from a trusted server/cron caller
+ * using PUSH_INTERNAL_SECRET, CRON_SECRET, or SUPABASE_SERVICE_ROLE_KEY.
+ * Browser JWTs are NEVER accepted here.
+ */
+export function verifyInternalServerAuth(
+  req: IncomingMessage,
+  opts?: { allowCronSecret?: boolean }
+): boolean {
+  const internalSecret = (process.env.PUSH_INTERNAL_SECRET || '').trim();
+  const serviceRole = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const cronSecret = (process.env.CRON_SECRET || '').trim();
+
+  const headerSecret =
+    typeof req.headers['x-push-secret'] === 'string'
+      ? req.headers['x-push-secret'].trim()
+      : typeof req.headers['x-cron-secret'] === 'string'
+        ? req.headers['x-cron-secret'].trim()
+        : '';
+
+  const authHeader = req.headers.authorization || '';
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+  const candidate = headerSecret || bearer;
+  if (!candidate) return false;
+
+  if (internalSecret && timingSafeMatch(candidate, internalSecret)) return true;
+  if (serviceRole && timingSafeMatch(candidate, serviceRole)) return true;
+  if (opts?.allowCronSecret && cronSecret && timingSafeMatch(candidate, cronSecret)) return true;
+
+  return false;
+}
+
 /**
  * Validates that a PushSubscription endpoint is a public HTTPS URL
- * (blocks HTTP, loopback, private RFC1918, and link-local addresses).
+ * (blocks HTTP, loopback, private RFC1918, link-local, and raw IP literals).
  */
 export function isValidPushEndpoint(endpoint: string): boolean {
   if (!endpoint || endpoint.length > 2048) return false;
@@ -144,7 +202,7 @@ export function isValidPushEndpoint(endpoint: string): boolean {
  */
 export async function verifySupabaseBearer(
   req: IncomingMessage
-): Promise<{ token: string; userId: string } | null> {
+): Promise<{ token: string; userId: string; email: string | null } | null> {
   const cfg = getSupabaseConfig();
   if (!cfg) return null;
 
@@ -162,12 +220,383 @@ export async function verifySupabaseBearer(
       },
     });
     if (!res.ok) return null;
-    const user = (await res.json()) as { id?: string };
+    const user = (await res.json()) as { id?: string; email?: string };
     if (!user?.id) return null;
-    return { token, userId: user.id };
+    return { token, userId: user.id, email: user.email ?? null };
   } catch {
     return null;
   }
+}
+
+function getCairoMinutesOfDay(date = new Date()): number {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Cairo',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+  const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24;
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+  return hour * 60 + minute;
+}
+
+function parseTimeToMinutes(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const match = value.match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
+}
+
+export function isWithinQuietHoursCairo(
+  quietStart: string | null | undefined,
+  quietEnd: string | null | undefined
+): boolean {
+  const start = parseTimeToMinutes(quietStart);
+  const end = parseTimeToMinutes(quietEnd);
+  if (start === null || end === null || start === end) return false;
+  const now = getCairoMinutesOfDay();
+  if (start < end) {
+    return now >= start && now < end;
+  }
+  // Overnight quiet hours (e.g., 23:00 -> 07:00)
+  return now >= start || now < end;
+}
+
+interface StoredNotificationRow {
+  id: string;
+  user_id: string;
+  type: ServerNotificationType;
+  title: string;
+  body: string;
+  url: string;
+  entity_type: string | null;
+  entity_id: string | null;
+  push_sent_at: string | null;
+}
+
+interface StoredPrefRow {
+  reminders_enabled: boolean;
+  mentions_enabled: boolean;
+  assignments_enabled: boolean;
+  quiet_hours_start: string | null;
+  quiet_hours_end: string | null;
+}
+
+interface StoredPushSubRow {
+  id: string;
+  user_id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
+function makeSupabaseHeaders(apiKey: string, bearer: string): Record<string, string> {
+  return {
+    apikey: apiKey,
+    Authorization: `Bearer ${bearer}`,
+    'Content-Type': 'application/json',
+  };
+}
+
+function isNotificationAllowedByPrefs(
+  type: ServerNotificationType,
+  prefs: StoredPrefRow | null
+): { allowed: boolean; reason?: string } {
+  if (!prefs) return { allowed: true };
+  if (type === 'reminder' && !prefs.reminders_enabled) {
+    return { allowed: false, reason: 'reminders_disabled' };
+  }
+  if (type === 'mention' && !prefs.mentions_enabled) {
+    return { allowed: false, reason: 'mentions_disabled' };
+  }
+  if (type === 'assignment' && !prefs.assignments_enabled) {
+    return { allowed: false, reason: 'assignments_disabled' };
+  }
+  if (isWithinQuietHoursCairo(prefs.quiet_hours_start, prefs.quiet_hours_end)) {
+    return { allowed: false, reason: 'quiet_hours' };
+  }
+  return { allowed: true };
+}
+
+/**
+ * Single server-side Web Push sender for a persisted notification row.
+ * Uses SUPABASE_SERVICE_ROLE_KEY and VAPID_PRIVATE_KEY exclusively on the server.
+ */
+export async function deliverPushForNotification(opts: {
+  notificationId?: string;
+  directPayload?: {
+    userId: string;
+    type: ServerNotificationType;
+    title: string;
+    body: string;
+    url: string;
+    tag: string;
+    notificationId?: string;
+  };
+  userBearerOverride?: string;
+  bypassPreferences?: boolean;
+}): Promise<{
+  ok: boolean;
+  sent: number;
+  skippedReason?: string;
+  results: ServerPushDeliveryResult[];
+}> {
+  if (!configureWebPush()) {
+    return { ok: false, sent: 0, skippedReason: 'vapid_not_configured', results: [] };
+  }
+
+  const cfg = getSupabaseConfig();
+  if (!cfg) {
+    return { ok: false, sent: 0, skippedReason: 'supabase_not_configured', results: [] };
+  }
+
+  const authKey = cfg.serviceRoleKey || opts.userBearerOverride;
+  const apiKey = cfg.serviceRoleKey || cfg.anonKey;
+  if (!authKey) {
+    return { ok: false, sent: 0, skippedReason: 'missing_service_role_key', results: [] };
+  }
+  const headers = makeSupabaseHeaders(apiKey, authKey);
+
+  // 1. Resolve notification details
+  let recipientId = opts.directPayload?.userId || '';
+  let type: ServerNotificationType = opts.directPayload?.type || 'general';
+  let title = opts.directPayload?.title || '';
+  let body = opts.directPayload?.body || '';
+  let url = opts.directPayload?.url || '/';
+  let tag = opts.directPayload?.tag || '';
+  const notificationId = opts.notificationId || opts.directPayload?.notificationId || null;
+
+  if (opts.notificationId && !opts.directPayload) {
+    const notifRes = await fetch(
+      `${cfg.origin}/rest/v1/notifications?id=eq.${encodeURIComponent(opts.notificationId)}&select=id,user_id,type,title,body,url,entity_type,entity_id,push_sent_at&limit=1`,
+      { headers }
+    );
+    if (!notifRes.ok) {
+      return { ok: false, sent: 0, skippedReason: 'notification_lookup_failed', results: [] };
+    }
+    const rows = (await notifRes.json()) as StoredNotificationRow[];
+    const row = rows[0];
+    if (!row) {
+      return { ok: false, sent: 0, skippedReason: 'notification_not_found', results: [] };
+    }
+    if (row.push_sent_at) {
+      return { ok: true, sent: 0, skippedReason: 'already_sent', results: [] };
+    }
+    recipientId = row.user_id;
+    type = row.type;
+    title = row.title;
+    body = row.body;
+    url = row.url || '/';
+    tag =
+      row.entity_type && row.entity_id
+        ? `${row.type}-${row.entity_type}-${row.entity_id}`
+        : `notif-${row.id}`;
+  }
+
+  if (!recipientId || !title) {
+    return { ok: false, sent: 0, skippedReason: 'invalid_payload', results: [] };
+  }
+
+  // 2. Check recipient's notification_preferences (unless explicitly bypassed for test push)
+  if (!opts.bypassPreferences) {
+    try {
+      const prefRes = await fetch(
+        `${cfg.origin}/rest/v1/notification_preferences?user_id=eq.${encodeURIComponent(recipientId)}&select=reminders_enabled,mentions_enabled,assignments_enabled,quiet_hours_start,quiet_hours_end&limit=1`,
+        { headers }
+      );
+      if (prefRes.ok) {
+        const prefRows = (await prefRes.json()) as StoredPrefRow[];
+        const prefCheck = isNotificationAllowedByPrefs(type, prefRows[0] ?? null);
+        if (!prefCheck.allowed) {
+          console.log(
+            JSON.stringify({
+              event: 'push_skipped',
+              recipient: recipientId,
+              type,
+              reason: prefCheck.reason,
+              notificationId,
+            })
+          );
+          return { ok: true, sent: 0, skippedReason: prefCheck.reason, results: [] };
+        }
+      }
+    } catch {
+      // default allow if preferences table lookup fails transiently
+    }
+  }
+
+  // 3. Load all push subscriptions for ONLY this recipient user_id
+  const subRes = await fetch(
+    `${cfg.origin}/rest/v1/push_subscriptions?user_id=eq.${encodeURIComponent(recipientId)}&select=id,user_id,endpoint,p256dh,auth`,
+    { headers }
+  );
+  if (!subRes.ok) {
+    return { ok: false, sent: 0, skippedReason: 'subscriptions_lookup_failed', results: [] };
+  }
+
+  const subscriptions = (await subRes.json()) as StoredPushSubRow[];
+  if (subscriptions.length === 0) {
+    console.log(
+      JSON.stringify({
+        event: 'push_no_devices',
+        recipient: recipientId,
+        type,
+        notificationId,
+      })
+    );
+    return { ok: true, sent: 0, skippedReason: 'no_subscriptions', results: [] };
+  }
+
+  // 4. Send Web Push to each device with TTL=24h and urgency='high' for reminders/mentions
+  const payloadJson = JSON.stringify({
+    notificationId: notificationId ?? '',
+    type,
+    title,
+    body,
+    url: url.startsWith('/') ? url : '/',
+    tag: tag || `${type}-${Date.now()}`,
+  });
+
+  const urgency = type === 'reminder' || type === 'mention' ? 'high' : 'normal';
+  const results: ServerPushDeliveryResult[] = [];
+  let sentCount = 0;
+
+  await Promise.all(
+    subscriptions.map(async (sub) => {
+      let endpointHost = 'unknown';
+      try {
+        endpointHost = new URL(sub.endpoint).hostname;
+      } catch {
+        // ignore
+      }
+
+      try {
+        const response = await webpush.sendNotification(
+          {
+            endpoint: sub.endpoint,
+            keys: { p256dh: sub.p256dh, auth: sub.auth },
+          },
+          payloadJson,
+          {
+            TTL: 86_400, // 24 hours
+            urgency,
+          }
+        );
+
+        const statusCode = response.statusCode ?? 201;
+        sentCount += 1;
+        results.push({ endpointHost, success: true, statusCode });
+
+        console.log(
+          JSON.stringify({
+            event: 'push_sent',
+            recipient: recipientId,
+            type,
+            success: true,
+            statusCode,
+            endpointHost,
+            notificationId,
+          })
+        );
+
+        // Update last_used_at
+        void fetch(
+          `${cfg.origin}/rest/v1/push_subscriptions?id=eq.${encodeURIComponent(sub.id)}`,
+          {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify({ last_used_at: new Date().toISOString() }),
+          }
+        ).catch(() => {});
+
+        // Record delivery log if service role is active
+        if (cfg.serviceRoleKey) {
+          void fetch(`${cfg.origin}/rest/v1/push_delivery_logs`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              notification_id: notificationId,
+              user_id: recipientId,
+              type,
+              endpoint_host: endpointHost,
+              success: true,
+              status_code: statusCode,
+            }),
+          }).catch(() => {});
+        }
+      } catch (err) {
+        const statusCode =
+          typeof err === 'object' && err !== null && 'statusCode' in err
+            ? Number((err as { statusCode?: number }).statusCode)
+            : null;
+        const message = err instanceof Error ? err.message : 'Push delivery failed';
+        const shouldPrune = statusCode === 404 || statusCode === 410;
+
+        results.push({
+          endpointHost,
+          success: false,
+          statusCode,
+          error: message,
+          pruned: shouldPrune,
+        });
+
+        console.error(
+          JSON.stringify({
+            event: 'push_failed',
+            recipient: recipientId,
+            type,
+            success: false,
+            statusCode,
+            endpointHost,
+            pruned: shouldPrune,
+            error: message,
+            notificationId,
+          })
+        );
+
+        // Delete expired/unregistered subscription on 404 or 410
+        if (shouldPrune) {
+          await fetch(
+            `${cfg.origin}/rest/v1/push_subscriptions?id=eq.${encodeURIComponent(sub.id)}`,
+            { method: 'DELETE', headers }
+          ).catch(() => {});
+        }
+
+        if (cfg.serviceRoleKey) {
+          void fetch(`${cfg.origin}/rest/v1/push_delivery_logs`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              notification_id: notificationId,
+              user_id: recipientId,
+              type,
+              endpoint_host: endpointHost,
+              success: false,
+              status_code: statusCode,
+              error_message: message.slice(0, 300),
+            }),
+          }).catch(() => {});
+        }
+      }
+    })
+  );
+
+  // 5. Mark push_sent_at on the notification row when at least one device succeeded
+  if (sentCount > 0 && notificationId && cfg.serviceRoleKey) {
+    await fetch(
+      `${cfg.origin}/rest/v1/notifications?id=eq.${encodeURIComponent(notificationId)}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ push_sent_at: new Date().toISOString() }),
+      }
+    ).catch(() => {});
+  }
+
+  return { ok: sentCount > 0, sent: sentCount, results };
 }
 
 export { webpush };

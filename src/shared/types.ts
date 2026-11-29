@@ -1,10 +1,12 @@
 export type TaskListType = 'dean' | 'daily';
 export type TaskStatus = 'todo' | 'doing' | 'done';
 export type NoteType = 'general' | 'important';
+export type NotificationType = 'reminder' | 'mention' | 'assignment' | 'general';
 
 export interface Member {
   id: number;
   name: string;
+  auth_user_id?: string | null;
 }
 
 export interface TaskLogItem {
@@ -18,6 +20,8 @@ export interface TaskLogItem {
   done_at: string | null;
   position: number;
   is_active: boolean;
+  remind_at?: string | null;
+  reminder_sent_at?: string | null;
 }
 
 export interface NoteItem {
@@ -30,6 +34,40 @@ export interface NoteItem {
   created_by: number | null;
   created_at: string;
   archived_at: string | null;
+  remind_at?: string | null;
+  reminder_sent_at?: string | null;
+}
+
+export interface NotificationRecord {
+  id: string;
+  user_id: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  url: string;
+  entity_type: string | null;
+  entity_id: string | null;
+  created_by: string | null;
+  read_at: string | null;
+  push_sent_at: string | null;
+  created_at: string;
+}
+
+export interface NotificationPreferences {
+  user_id?: string;
+  reminders_enabled: boolean;
+  mentions_enabled: boolean;
+  assignments_enabled: boolean;
+  quiet_hours_start: string | null; // "HH:MM"
+  quiet_hours_end: string | null; // "HH:MM"
+}
+
+export interface PushDeliveryResult {
+  endpointHost: string;
+  success: boolean;
+  statusCode: number | null;
+  error?: string;
+  pruned?: boolean;
 }
 
 export interface DayDataResponse {
@@ -57,30 +95,12 @@ export interface ExportDataResponse {
 
 export interface RealtimeEvent {
   eventId?: string;
-  type: 'tasks:changed' | 'logs:changed' | 'notes:changed';
+  type: 'tasks:changed' | 'logs:changed' | 'notes:changed' | 'notifications:changed';
   action?: 'created' | 'updated' | 'deleted' | 'restored' | 'reordered';
   clientId?: string;
   date?: string;
   list?: TaskListType;
-  note?: NoteItem;
-  taskTitle?: string;
-  taskStatus?: TaskStatus;
-  ownerId?: number;
-  ownerName?: string;
-  mentions?: string[];
-  actorName?: string;
-}
-
-export interface PushNotificationPayload {
-  eventId: string;
-  title: string;
-  body: string;
-  tab: 'dean' | 'daily' | 'notes';
-  tag: string;
-  urgent?: boolean;
-  mentions?: string[];
-  ownerId?: number;
-  senderClientId?: string;
+  userId?: string;
 }
 
 export const TEAM_MEMBERS: readonly Member[] = [
@@ -175,24 +195,38 @@ export const NOTE_TYPE_META: Record<
   },
 };
 
-export function getMemberName(id: number | null | undefined, members: readonly Member[] = TEAM_MEMBERS): string {
+export function getMemberName(
+  id: number | null | undefined,
+  members: readonly Member[] = TEAM_MEMBERS
+): string {
   if (!id) return '—';
   return members.find((m) => m.id === id)?.name ?? '—';
 }
 
 /**
- * Extracts mentioned team member names from Arabic text.
- * Matches explicit `@الاسم` mentions (e.g., @مازن, @عبدالرحمن, @عمرو, @لبيب).
+ * Extracts mentioned team member IDs from Arabic text.
+ * Matches explicit `@الاسم` mentions and returns member IDs (resolved server-side to user_id UUIDs).
  */
-export function extractMentions(text: string): string[] {
+export function extractMentionedMemberIds(
+  text: string,
+  members: readonly Member[] = TEAM_MEMBERS
+): number[] {
   if (!text) return [];
-  const found = new Set<string>();
-  for (const member of TEAM_MEMBERS) {
+  const found = new Set<number>();
+  for (const member of members) {
     const escaped = member.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const atRegex = new RegExp(`@${escaped}(?=$|[\\s،,.:؛!؟()\\-])`, 'u');
     if (atRegex.test(text)) {
-      found.add(member.name);
+      found.add(member.id);
     }
   }
   return Array.from(found);
+}
+
+/**
+ * Extracts mentioned team member names from Arabic text.
+ */
+export function extractMentions(text: string): string[] {
+  const ids = extractMentionedMemberIds(text);
+  return ids.map((id) => getMemberName(id)).filter((name) => name !== '—');
 }

@@ -1,3 +1,4 @@
+import { Clock, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { TEAM_MEMBERS, type TaskListType, type TaskLogItem } from '../shared/types';
 import { BottomSheet } from './BottomSheet';
@@ -9,7 +10,22 @@ interface TaskFormSheetProps {
   editingTask: TaskLogItem | null;
   submitting: boolean;
   onClose: () => void;
-  onSubmit: (values: { title: string; owner_id: number }) => void;
+  onSubmit: (values: { title: string; owner_id: number; remind_at: string | null }) => void;
+}
+
+function isoToLocalInputValue(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function localInputValueToIso(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const d = new Date(trimmed);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
 export function TaskFormSheet({
@@ -22,15 +38,18 @@ export function TaskFormSheet({
 }: TaskFormSheetProps) {
   const [title, setTitle] = useState('');
   const [ownerId, setOwnerId] = useState<number>(1);
+  const [remindAt, setRemindAt] = useState<string>('');
 
   useEffect(() => {
     if (open) {
       if (editingTask) {
         setTitle(editingTask.title_snapshot);
         setOwnerId(editingTask.owner_id);
+        setRemindAt(isoToLocalInputValue(editingTask.remind_at));
       } else {
         setTitle('');
         setOwnerId(1);
+        setRemindAt('');
       }
     }
   }, [open, editingTask]);
@@ -48,7 +67,11 @@ export function TaskFormSheet({
     e.preventDefault();
     const cleaned = title.trim();
     if (!cleaned) return;
-    onSubmit({ title: cleaned, owner_id: ownerId });
+    onSubmit({
+      title: cleaned,
+      owner_id: ownerId,
+      remind_at: localInputValueToIso(remindAt),
+    });
   };
 
   return (
@@ -115,6 +138,39 @@ export function TaskFormSheet({
             ariaLabel="المسؤول عن المهمة"
             className="w-full"
           />
+        </div>
+
+        {/* Optional Server-Side Scheduled Reminder */}
+        <div>
+          <label
+            htmlFor="task-remind-at"
+            className="flex items-center gap-1.5 text-xs font-semibold text-[#1B2A2F] dark:text-[#DCE6E6] mb-1.5"
+          >
+            <Clock className="w-3.5 h-3.5 text-[#0F6B63] dark:text-[#3CC1B1]" />
+            <span>وقت التذكير (اختياري)</span>
+          </label>
+          <div className="flex items-center">
+            <input
+              id="task-remind-at"
+              type="datetime-local"
+              value={remindAt}
+              onChange={(e) => setRemindAt(e.target.value)}
+              className="w-full min-h-[44px] rounded-xl border border-[#E6E0D4] dark:border-[#273538] bg-[#FAF8F4] dark:bg-[#121B1D] px-3 text-sm text-[#1B2A2F] dark:text-[#E8EFEF] focus:outline-none focus:ring-2 focus:ring-[#0F6B63]/40 dark:focus:ring-[#3CC1B1]/40"
+            />
+            {remindAt && (
+              <button
+                type="button"
+                onClick={() => setRemindAt('')}
+                aria-label="مسح وقت التذكير"
+                className="ms-1.5 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] hover:text-[#1B2A2F] dark:hover:text-[#E8EFEF] hover:bg-[#F2EEE6] dark:hover:bg-[#1F2C2F] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+          <p className="text-[11px] text-[#6B7776] dark:text-[#96A8A7] mt-1">
+            يرسل الخادم إشعاراً للمسؤول عن المهمة في هذا الموعد حتى لو التطبيق مغلق.
+          </p>
         </div>
 
         <div className="flex items-center gap-2.5 pt-2">

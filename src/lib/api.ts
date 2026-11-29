@@ -4,6 +4,8 @@ import type {
   HistoryResponse,
   NoteItem,
   NoteType,
+  NotificationPreferences,
+  NotificationRecord,
   TaskListType,
   TaskLogItem,
   TaskStatus,
@@ -11,11 +13,37 @@ import type {
 import { isSupabaseEnabled } from './supabase';
 import { supabaseApi } from './supabaseApi';
 
-// Per-tab client identifier so incoming WebSocket broadcasts ignore self-originated notifications
 export const CLIENT_ID =
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
     : `tab-${Math.random().toString(36).slice(2, 11)}`;
+
+const SELECTED_MEMBER_KEY = 'agenda-selected-member-id-v1';
+
+export function getSelectedMemberId(): number | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(SELECTED_MEMBER_KEY);
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isInteger(n) && n >= 1 && n <= 4 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setSelectedMemberId(memberId: number | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (memberId === null) {
+      localStorage.removeItem(SELECTED_MEMBER_KEY);
+    } else {
+      localStorage.setItem(SELECTED_MEMBER_KEY, String(memberId));
+    }
+  } catch {
+    // ignore
+  }
+}
 
 // Keep Bearer token strictly in JS memory (never localStorage/sessionStorage)
 let memoryAuthToken: string | null = null;
@@ -30,6 +58,7 @@ export function getAuthToken(): string | null {
 
 export interface AuthStatusResponse {
   authenticated: boolean;
+  userId?: string | null;
   email: string | null;
   mode: 'team' | 'preview' | null;
   configured: boolean;
@@ -42,6 +71,10 @@ async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
   headers.set('X-Requested-With', 'XMLHttpRequest');
   headers.set('X-Client-Id', CLIENT_ID);
+  const memberId = getSelectedMemberId();
+  if (memberId) {
+    headers.set('X-Member-Id', String(memberId));
+  }
   if (options.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
@@ -83,6 +116,7 @@ const expressApi = {
       if (!response.ok || !contentType.includes('application/json')) {
         return {
           authenticated: false,
+          userId: null,
           email: null,
           mode: null,
           configured: false,
@@ -91,10 +125,13 @@ const expressApi = {
           missingSupabaseConfig: true,
         };
       }
-      return (await response.json()) as AuthStatusResponse;
+      const data = (await response.json()) as AuthStatusResponse;
+      const memberId = getSelectedMemberId() ?? 1;
+      return { ...data, userId: data.authenticated ? `member-${memberId}` : null };
     } catch {
       return {
         authenticated: false,
+        userId: null,
         email: null,
         mode: null,
         configured: false,
@@ -132,12 +169,20 @@ const expressApi = {
       body: JSON.stringify({ date }),
     }),
   getDay: (date: string) => apiFetch<DayDataResponse>(`/api/days/${encodeURIComponent(date)}`),
-  createTask: (payload: { list: TaskListType; title: string; owner_id: number }) =>
+  createTask: (payload: {
+    list: TaskListType;
+    title: string;
+    owner_id: number;
+    remind_at?: string | null;
+  }) =>
     apiFetch<TaskLogItem>('/api/tasks', {
       method: 'POST',
       body: JSON.stringify({ ...payload, clientId: CLIENT_ID }),
     }),
-  updateTask: (taskId: string, payload: { title?: string; owner_id?: number }) =>
+  updateTask: (
+    taskId: string,
+    payload: { title?: string; owner_id?: number; remind_at?: string | null }
+  ) =>
     apiFetch<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}`, {
       method: 'PATCH',
       body: JSON.stringify({ ...payload, clientId: CLIENT_ID }),
@@ -172,6 +217,7 @@ const expressApi = {
     type?: NoteType | null;
     note_date?: string | null;
     created_by?: number | null;
+    remind_at?: string | null;
   }) =>
     apiFetch<NoteItem>('/api/notes', {
       method: 'POST',
@@ -184,6 +230,7 @@ const expressApi = {
       type?: NoteType | null;
       note_date?: string | null;
       is_done?: boolean;
+      remind_at?: string | null;
     }
   ) =>
     apiFetch<NoteItem>(`/api/notes/${encodeURIComponent(noteId)}`, {
@@ -207,6 +254,27 @@ const expressApi = {
     apiFetch<ExportDataResponse>(
       `/api/export?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
     ),
+
+  // Notifications Center & Preferences
+  getNotifications: () => apiFetch<{ notifications: NotificationRecord[] }>('/api/notifications'),
+  markNotificationRead: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/notifications/${encodeURIComponent(id)}/read`, {
+      method: 'PATCH',
+    }),
+  markAllNotificationsRead: () =>
+    apiFetch<{ ok: boolean }>('/api/notifications/read-all', { method: 'POST' }),
+  getNotificationPreferences: () =>
+    apiFetch<{ preferences: NotificationPreferences }>('/api/notifications/preferences'),
+  updateNotificationPreferences: (patch: Partial<NotificationPreferences>) =>
+    apiFetch<{ preferences: NotificationPreferences }>('/api/notifications/preferences', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  bindMemberIdentity: async (memberId: number | null) => {
+    setSelectedMemberId(memberId);
+    return { ok: true };
+  },
+  getMyBoundMemberId: async (): Promise<number | null> => getSelectedMemberId(),
 };
 
 // Automatically uses Supabase when VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY are configured,

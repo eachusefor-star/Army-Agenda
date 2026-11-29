@@ -1,211 +1,128 @@
-import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { CLIENT_ID } from '../lib/api';
-import { playNotificationChime, registerAudioUnlock } from '../lib/notificationSound';
+import { api } from '../lib/api';
 import {
-  dispatchTeamPush,
-  getDeviceId,
-  subscribeDeviceToWebPush,
-  type PushRegistrationStatus,
+  fetchDeviceSubscriptionStatus,
+  getBrowserPermission,
+  isIOSNeedsHomeScreenInstall,
+  isPushSupportedInBrowser,
+  sendTestPushToMyDevices,
+  syncOrCreateDeviceSubscription,
+  unsubscribeCurrentDevice,
+  type BrowserPermissionState,
+  type TestPushResponse,
 } from '../lib/pushClient';
-import { cairoClock, msUntilCairo9PM, toArabicNumber } from '../shared/cairoTime';
-import {
-  buildNotificationFromEvent,
-  createNotificationEventId,
-} from '../shared/notificationCopy';
-import { getMemberName, type RealtimeEvent, type TaskLogItem } from '../shared/types';
-
-export interface NotificationPrefs {
-  eveningReminder: boolean;
-  notesAlert: boolean;
-  mentionsAlert: boolean;
-  tasksAlert: boolean;
-  soundEnabled: boolean;
-  alwaysShowOsNotification: boolean;
-  myMemberId: number | null;
-}
-
-const PREFS_KEY = 'agenda-notification-prefs-v2';
-const EVENING_NOTIFIED_KEY_PREFIX = 'agenda-9pm-notified-';
-
-const DEFAULT_PREFS: NotificationPrefs = {
-  eveningReminder: true,
-  notesAlert: true,
-  mentionsAlert: true,
-  tasksAlert: true,
-  soundEnabled: true,
-  alwaysShowOsNotification: true,
-  myMemberId: null,
-};
-
-function loadPrefs(): NotificationPrefs {
-  if (typeof window === 'undefined') return DEFAULT_PREFS;
-  try {
-    const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return DEFAULT_PREFS;
-    const parsed = JSON.parse(raw) as Partial<NotificationPrefs>;
-    return {
-      eveningReminder: parsed.eveningReminder ?? true,
-      notesAlert: parsed.notesAlert ?? true,
-      mentionsAlert: parsed.mentionsAlert ?? true,
-      tasksAlert: parsed.tasksAlert ?? true,
-      soundEnabled: parsed.soundEnabled ?? true,
-      alwaysShowOsNotification: parsed.alwaysShowOsNotification ?? true,
-      myMemberId: typeof parsed.myMemberId === 'number' ? parsed.myMemberId : null,
-    };
-  } catch {
-    return DEFAULT_PREFS;
-  }
-}
-
-function getNotificationPermission(): NotificationPermission | 'unsupported' {
-  if (typeof window === 'undefined' || !('Notification' in window)) {
-    return 'unsupported';
-  }
-  return Notification.permission;
-}
-
-function isUserFocusedOnApp(): boolean {
-  if (typeof document === 'undefined') return true;
-  return document.visibilityState === 'visible' && document.hasFocus();
-}
-
-export interface EveningBannerState {
-  visible: boolean;
-  pendingCount: number;
-  deanPending: number;
-  dailyPending: number;
-}
+import type { NotificationPreferences } from '../shared/types';
 
 interface UseNotificationsOptions {
   isAuthenticated: boolean;
-  todayDate: string;
-  deanTasks: TaskLogItem[];
-  dailyTasks: TaskLogItem[];
-  onNavigateTab: (tab: 'dean' | 'daily' | 'notes') => void;
+  userId?: string | null;
+  onNavigateUrl: (url: string) => void;
 }
 
+const DEFAULT_PREFERENCES: NotificationPreferences = {
+  reminders_enabled: true,
+  mentions_enabled: true,
+  assignments_enabled: true,
+  quiet_hours_start: null,
+  quiet_hours_end: null,
+};
+
+/**
+ * Frontend controller for the server-side Web Push notification system & in-app Notification Center.
+ * - ZERO browser timers, ZERO polling, ZERO client-side notification dispatch.
+ * - Never prompts for Notification permission on page load (only via explicit button click).
+ * - Re-saves existing PushSubscription on login and handles rotated subscriptions cleanly.
+ */
 export function useNotifications({
   isAuthenticated,
-  todayDate,
-  deanTasks,
-  dailyTasks,
-  onNavigateTab,
+  userId,
+  onNavigateUrl,
 }: UseNotificationsOptions) {
-  const queryClient = useQueryClient();
-  const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>(
-    getNotificationPermission
-  );
-  const [pushStatus, setPushStatus] = useState<PushRegistrationStatus>('idle');
-  const [pushError, setPushError] = useState<string | null>(null);
-  const [prefs, setPrefs] = useState<NotificationPrefs>(loadPrefs);
-  const [eveningBanner, setEveningBanner] = useState<EveningBannerState>({
-    visible: false,
-    pendingCount: 0,
-    deanPending: 0,
-    dailyPending: 0,
+  const qc = useQueryClient();
+
+  const [permission, setPermission] = useState<BrowserPermissionState>(getBrowserPermission);
+  const [deviceSubscribed, setDeviceSubscribed] = useState(false);
+  const [deviceCount, setDeviceCount] = useState(0);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushStatusNote, setPushStatusNote] = useState<string | null>(null);
+  const [lastTestResult, setLastTestResult] = useState<TestPushResponse | null>(null);
+  const [testSending, setTestSending] = useState(false);
+
+  const pushSupported = isPushSupportedInBrowser();
+  const iosNeedsInstall = isIOSNeedsHomeScreenInstall();
+
+  // In-app Notification Center query (synced live via Supabase Realtime — no polling)
+  const notificationsQuery = useQuery({
+    queryKey: ['notifications', userId ?? 'anon'],
+    queryFn: () => api.getNotifications(),
+    enabled: isAuthenticated,
   });
 
-  const swRegistrationRef = useRef<ServiceWorkerRegistration | null>(null);
-  const prefsRef = useRef(prefs);
-  prefsRef.current = prefs;
+  // Per-user notification preferences (persisted in Supabase notification_preferences)
+  const preferencesQuery = useQuery({
+    queryKey: ['notification-preferences', userId ?? 'anon'],
+    queryFn: () => api.getNotificationPreferences(),
+    enabled: isAuthenticated,
+  });
 
-  // Track recently seen alert keys (eventId / tag) so Broadcast + postgres_changes + Web Push never duplicate
-  const seenAlertsRef = useRef<Map<string, number>>(new Map());
+  // Member identity bound to auth.uid() (so @mentions and assignments resolve by user_id UUID)
+  const boundMemberQuery = useQuery({
+    queryKey: ['bound-member-id', userId ?? 'anon'],
+    queryFn: () => api.getMyBoundMemberId(),
+    enabled: isAuthenticated,
+  });
 
-  const markAndCheckDuplicate = useCallback((keys: Array<string | undefined>): boolean => {
-    const now = Date.now();
-    const map = seenAlertsRef.current;
-    for (const [k, ts] of map.entries()) {
-      if (now - ts > 20_000) map.delete(k);
-    }
-    const validKeys = keys.filter((k): k is string => Boolean(k && k.length > 0));
-    if (validKeys.some((k) => map.has(k))) {
-      return true;
-    }
-    for (const k of validKeys) {
-      map.set(k, now);
-    }
-    return false;
+  const notifications = notificationsQuery.data?.notifications ?? [];
+  const unreadCount = notifications.filter((n) => !n.read_at).length;
+  const preferences = preferencesQuery.data?.preferences ?? DEFAULT_PREFERENCES;
+  const boundMemberId = boundMemberQuery.data ?? null;
+
+  const refreshDeviceStatus = useCallback(async () => {
+    setPermission(getBrowserPermission());
+    const status = await fetchDeviceSubscriptionStatus();
+    setDeviceSubscribed(status.deviceSubscribed);
+    setDeviceCount(status.deviceCount);
   }, []);
 
-  const pendingCountsRef = useRef({ deanPending: 0, dailyPending: 0, total: 0 });
-  const deanPending = deanTasks.filter((t) => t.status === 'todo' || t.status === 'doing').length;
-  const dailyPending = dailyTasks.filter((t) => t.status === 'todo' || t.status === 'doing').length;
-  const totalPending = deanPending + dailyPending;
-  pendingCountsRef.current = { deanPending, dailyPending, total: totalPending };
-
-  // Sync Web Push subscription with server whenever authenticated & permission granted (or member changes)
-  const syncPushSubscription = useCallback(async (memberId: number | null) => {
-    const res = await subscribeDeviceToWebPush(memberId);
-    setPushStatus(res.status);
-    setPushError(res.error ?? null);
-    return res;
-  }, []);
-
+  // Re-save existing PushSubscription on login (ONLY when permission is already granted — never prompts on load)
   useEffect(() => {
     if (!isAuthenticated) return;
-    if (permission === 'granted') {
-      void syncPushSubscription(prefs.myMemberId);
-    } else if (permission === 'denied') {
-      setPushStatus('denied');
-    } else if (permission === 'unsupported') {
-      setPushStatus('unsupported');
+    const currentPerm = getBrowserPermission();
+    setPermission(currentPerm);
+
+    if (currentPerm === 'granted' && pushSupported && !iosNeedsInstall) {
+      void syncOrCreateDeviceSubscription().then((res) => {
+        if (res.ok && res.subscribed) {
+          setPushStatusNote(null);
+        } else if (res.code === 'not_configured') {
+          setPushStatusNote('مفاتيح VAPID غير مهيأة بعد على الخادم.');
+        } else if (res.code === 'missing_schema') {
+          setPushStatusNote(res.error || 'يرجى تشغيل ملف التحديث 0003 في Supabase.');
+        }
+        void refreshDeviceStatus();
+      });
     } else {
-      setPushStatus('unsubscribed');
+      void refreshDeviceStatus();
     }
-  }, [isAuthenticated, permission, prefs.myMemberId, syncPushSubscription]);
+  }, [isAuthenticated, userId, pushSupported, iosNeedsInstall, refreshDeviceStatus]);
 
-  // Connect to active Service Worker & unlock Web Audio on first user interaction
+  // Handle Service Worker deep-link navigation when user taps a push notification
   useEffect(() => {
-    registerAudioUnlock();
-
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
-
-    let mounted = true;
-    navigator.serviceWorker
-      .getRegistration('/')
-      .then((reg) => {
-        if (mounted && reg) swRegistrationRef.current = reg;
-      })
-      .catch(() => {});
 
     const handleSwMessage = (event: MessageEvent) => {
       const data = event.data as {
         type?: string;
-        tab?: 'dean' | 'daily' | 'notes';
-        eventId?: string;
-        tag?: string;
-        title?: string;
-        body?: string;
-        urgent?: boolean;
+        url?: string;
+        notificationId?: string;
       } | null;
-
-      if (data?.type === 'NOTIFICATION_NAVIGATE' && data.tab) {
-        onNavigateTab(data.tab);
-        return;
-      }
-
-      if (data?.type === 'PUSH_RECEIVED') {
-        // Record eventId/tag so Realtime channel won't fire a duplicate OS notification
-        const alreadyHandled = markAndCheckDuplicate([data.eventId, data.tag]);
-        void queryClient.invalidateQueries({ queryKey: ['day'] });
-        void queryClient.invalidateQueries({ queryKey: ['notes'] });
-
-        if (!alreadyHandled && prefsRef.current.soundEnabled) {
-          playNotificationChime(Boolean(data.urgent));
-        }
-        if (!alreadyHandled && isUserFocusedOnApp() && data.title) {
-          toast.info(data.title, {
-            description: data.body,
-            action: data.tab
-              ? {
-                  label: 'عرض',
-                  onClick: () => onNavigateTab(data.tab!),
-                }
-              : undefined,
-            duration: 6000,
+      if (data?.type === 'NOTIFICATION_NAVIGATE') {
+        if (data.url) onNavigateUrl(data.url);
+        if (data.notificationId) {
+          void api.markNotificationRead(data.notificationId).then(() => {
+            void qc.invalidateQueries({ queryKey: ['notifications'] });
           });
         }
       }
@@ -213,364 +130,163 @@ export function useNotifications({
 
     navigator.serviceWorker.addEventListener('message', handleSwMessage);
     return () => {
-      mounted = false;
       navigator.serviceWorker.removeEventListener('message', handleSwMessage);
     };
-  }, [onNavigateTab, queryClient, markAndCheckDuplicate]);
+  }, [onNavigateUrl, qc]);
 
-  const updatePrefs = useCallback((patch: Partial<NotificationPrefs>) => {
-    setPrefs((prev) => {
-      const next = { ...prev, ...patch };
-      try {
-        localStorage.setItem(PREFS_KEY, JSON.stringify(next));
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
-  }, []);
-
-  const requestPermission = useCallback(async () => {
-    if (typeof window === 'undefined' || !('Notification' in window)) {
+  // Explicit user-triggered permission request & Web Push subscription
+  const enableOnThisDevice = useCallback(async () => {
+    if (iosNeedsInstall) {
+      toast.info('على iPhone: أضف التطبيق أولاً إلى الشاشة الرئيسية ثم افتحه لتفعيل الإشعارات.');
+      return;
+    }
+    if (!pushSupported) {
       setPermission('unsupported');
-      setPushStatus('unsupported');
-      toast.info('المتصفح لا يدعم إشعارات النظام — ستصلك التنبيهات مع الصوت داخل التطبيق.');
-      return 'unsupported' as const;
-    }
-    try {
-      const result = await Notification.requestPermission();
-      setPermission(result);
-      if (result === 'granted') {
-        if (prefsRef.current.soundEnabled) {
-          playNotificationChime(false);
-        }
-        const pushRes = await syncPushSubscription(prefsRef.current.myMemberId);
-        if (pushRes.status === 'subscribed') {
-          toast.success(
-            'تم تفعيل الإشعارات بنجاح — ستصلك الإشعارات حتى لو التطبيق مقفول!'
-          );
-        } else if (pushRes.status === 'ios_requires_install') {
-          toast.info(
-            'على iPhone، ثبّت التطبيق على الشاشة الرئيسية أولاً لتصلك الإشعارات والتطبيق مقفول.'
-          );
-        } else {
-          toast.success(
-            'تم تفعيل إشعارات المتصفح بنجاح — ستظهر الإشعارات خارج التطبيق مع صوت.'
-          );
-        }
-      } else if (result === 'denied') {
-        setPushStatus('denied');
-        toast.error('تم حظر إشعارات المتصفح. يمكنك تفعيلها من إعدادات الموقع.');
-      }
-      return result;
-    } catch {
-      return getNotificationPermission();
-    }
-  }, [syncPushSubscription]);
-
-  /**
-   * Sends a real native OS notification in the system notification shade/tray
-   * and plays a crisp notification chime sound.
-   */
-  const showSystemNotification = useCallback(
-    async (opts: {
-      title: string;
-      body: string;
-      tag: string;
-      targetTab: 'dean' | 'daily' | 'notes';
-      urgent?: boolean;
-    }) => {
-      const notifOptions: NotificationOptions & {
-        renotify?: boolean;
-        vibrate?: number[];
-      } = {
-        body: opts.body,
-        icon: '/icons/icon-192.png',
-        badge: '/icons/icon-192.png',
-        tag: opts.tag,
-        dir: 'rtl',
-        lang: 'ar',
-        silent: false,
-        renotify: true,
-        vibrate: opts.urgent ? [220, 90, 220, 90, 220] : [180, 90, 180],
-        data: { tab: opts.targetTab },
-      };
-
-      try {
-        const reg =
-          swRegistrationRef.current ||
-          ('serviceWorker' in navigator
-            ? await navigator.serviceWorker.getRegistration('/')
-            : undefined);
-        if (reg && typeof reg.showNotification === 'function') {
-          await reg.showNotification(opts.title, notifOptions);
-          return true;
-        }
-      } catch {
-        // Fallback below
-      }
-
-      try {
-        const n = new Notification(opts.title, {
-          body: opts.body,
-          icon: '/icons/icon-192.png',
-          tag: opts.tag,
-          dir: 'rtl',
-          lang: 'ar',
-          silent: false,
-        });
-        n.onclick = () => {
-          window.focus();
-          onNavigateTab(opts.targetTab);
-          n.close();
-        };
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    [onNavigateTab]
-  );
-
-  const dispatchAlert = useCallback(
-    (opts: {
-      title: string;
-      body: string;
-      tag: string;
-      targetTab: 'dean' | 'daily' | 'notes';
-      urgent?: boolean;
-      forceOsWhenGranted?: boolean;
-    }) => {
-      const currentPrefs = prefsRef.current;
-      const focused = isUserFocusedOnApp();
-      const canUseOs =
-        typeof window !== 'undefined' &&
-        'Notification' in window &&
-        Notification.permission === 'granted';
-
-      if (currentPrefs.soundEnabled) {
-        playNotificationChime(Boolean(opts.urgent));
-      }
-
-      const shouldSendOs =
-        canUseOs &&
-        (!focused || currentPrefs.alwaysShowOsNotification || Boolean(opts.forceOsWhenGranted));
-
-      if (shouldSendOs) {
-        void showSystemNotification(opts);
-      }
-
-      if (focused || !canUseOs) {
-        toast.info(opts.title, {
-          description: opts.body,
-          action: {
-            label: 'عرض',
-            onClick: () => onNavigateTab(opts.targetTab),
-          },
-          duration: 6000,
-        });
-      }
-    },
-    [onNavigateTab, showSystemNotification]
-  );
-
-  // Trigger 9:00 PM Cairo check once per Cairo evening if any tasks remain todo/doing
-  const checkEveningPending = useCallback(
-    (forceShow = false) => {
-      const currentPrefs = prefsRef.current;
-      if (!forceShow && !currentPrefs.eveningReminder) return;
-
-      const clock = cairoClock();
-      if (!forceShow && clock.hour < 21) return;
-
-      const { deanPending: dp, dailyPending: lp, total } = pendingCountsRef.current;
-      if (total === 0) {
-        setEveningBanner((prev) => (prev.visible ? { ...prev, visible: false } : prev));
-        return;
-      }
-
-      const storageKey = `${EVENING_NOTIFIED_KEY_PREFIX}${clock.dateStr}`;
-      if (!forceShow) {
-        try {
-          if (localStorage.getItem(storageKey) === '1') return;
-          localStorage.setItem(storageKey, '1');
-        } catch {
-          // ignore
-        }
-      }
-
-      const parts: string[] = [];
-      if (dp > 0) parts.push(`${toArabicNumber(dp)} في استقبال العميد`);
-      if (lp > 0) parts.push(`${toArabicNumber(lp)} في المهام اليومية`);
-      const summaryBody = `لسه فيه ${toArabicNumber(total)} مهام مفتوحة (${parts.join(' و ')}) بعد الساعة ٩ مساءً بتوقيت القاهرة.`;
-
-      const targetTab = dp > 0 ? 'dean' : 'daily';
-
-      setEveningBanner({
-        visible: true,
-        pendingCount: total,
-        deanPending: dp,
-        dailyPending: lp,
-      });
-
-      dispatchAlert({
-        title: 'تذكير المساء — مهام لسه ما خلصتش',
-        body: summaryBody,
-        tag: `agenda-9pm-${clock.dateStr}`,
-        targetTab,
-        urgent: true,
-        forceOsWhenGranted: forceShow,
-      });
-    },
-    [dispatchAlert]
-  );
-
-  // Schedule exact timer for 21:00 Africa/Cairo today
-  useEffect(() => {
-    const ms = msUntilCairo9PM();
-    if (ms === 0) {
-      checkEveningPending(false);
+      toast.error('هذا المتصفح لا يدعم إشعارات Web Push.');
       return;
     }
 
-    const timer = window.setTimeout(() => {
-      checkEveningPending(false);
-    }, ms);
+    setPushBusy(true);
+    setPushStatusNote(null);
+    try {
+      let perm = Notification.permission;
+      if (perm === 'default') {
+        perm = await Notification.requestPermission();
+      }
+      setPermission(perm);
 
-    return () => window.clearTimeout(timer);
-  }, [todayDate, checkEveningPending, totalPending]);
+      if (perm === 'denied') {
+        toast.error('تم حظر الإشعارات من المتصفح. يمكنك السماح بها من إعدادات الموقع.');
+        return;
+      }
+      if (perm !== 'granted') return;
 
-  // Auto-hide evening banner if all pending tasks get completed
-  useEffect(() => {
-    if (totalPending === 0 && eveningBanner.visible) {
-      setEveningBanner({ visible: false, pendingCount: 0, deanPending: 0, dailyPending: 0 });
-    } else if (eveningBanner.visible && totalPending !== eveningBanner.pendingCount) {
-      setEveningBanner({
-        visible: true,
-        pendingCount: totalPending,
-        deanPending,
-        dailyPending,
-      });
+      const res = await syncOrCreateDeviceSubscription();
+      if (res.ok && res.subscribed) {
+        toast.success('تم تفعيل إشعارات الخلفية على هذا الجهاز بنجاح.');
+      } else {
+        const msg =
+          res.code === 'not_configured'
+            ? 'مفاتيح VAPID غير مضبوطة على الخادم بعد.'
+            : res.error || 'تعذر حفظ اشتراك الإشعارات على الخادم.';
+        setPushStatusNote(msg);
+        toast.error(msg);
+      }
+      await refreshDeviceStatus();
+    } finally {
+      setPushBusy(false);
     }
-  }, [totalPending, deanPending, dailyPending, eveningBanner.visible, eveningBanner.pendingCount]);
+  }, [iosNeedsInstall, pushSupported, refreshDeviceStatus]);
 
-  // Handle incoming realtime events (Broadcast / WebSocket / postgres_changes)
-  const handleRealtimeNotification = useCallback(
-    (event: RealtimeEvent) => {
-      const myDeviceId = getDeviceId();
-      if (event.clientId && (event.clientId === CLIENT_ID || event.clientId === myDeviceId)) {
-        return;
+  // Disable push notifications on the current device only (deletes subscription row)
+  const disableOnThisDevice = useCallback(async () => {
+    setPushBusy(true);
+    try {
+      const res = await unsubscribeCurrentDevice();
+      if (res.ok) {
+        setDeviceSubscribed(false);
+        setLastTestResult(null);
+        toast.success('تم إيقاف الإشعارات على هذا الجهاز.');
+      } else {
+        toast.error(res.error || 'تعذر إيقاف الإشعارات.');
       }
+      await refreshDeviceStatus();
+    } finally {
+      setPushBusy(false);
+    }
+  }, [refreshDeviceStatus]);
 
-      const currentPrefs = prefsRef.current;
-      const myName = currentPrefs.myMemberId ? getMemberName(currentPrefs.myMemberId) : null;
-      const mentions = event.mentions ?? [];
-      const relevantMention = mentions.length > 0 && (!myName || mentions.includes(myName));
-
-      // Respect user category toggles
-      if (event.type === 'notes:changed') {
-        if (relevantMention && !currentPrefs.mentionsAlert && !currentPrefs.notesAlert) return;
-        if (!relevantMention && !currentPrefs.notesAlert) return;
-      } else if (event.type === 'tasks:changed' || event.type === 'logs:changed') {
-        if (relevantMention && !currentPrefs.mentionsAlert && !currentPrefs.tasksAlert) return;
-        if (!relevantMention && !currentPrefs.tasksAlert) return;
-      }
-
-      const copy = buildNotificationFromEvent(event, { myMemberId: currentPrefs.myMemberId });
-      if (!copy) return;
-
-      // Deduplicate against Web Push / Broadcast / postgres_changes
-      if (markAndCheckDuplicate([event.eventId, copy.eventId, copy.tag])) {
-        return;
-      }
-
-      dispatchAlert({
-        title: copy.title,
-        body: copy.body,
-        tag: copy.tag,
-        targetTab: copy.tab,
-        urgent: copy.urgent,
-      });
+  const markReadMutation = useMutation({
+    mutationFn: (id: string) => api.markNotificationRead(id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['notifications'] });
     },
-    [dispatchAlert, markAndCheckDuplicate]
-  );
+  });
 
-  const dismissEveningBanner = useCallback(() => {
-    setEveningBanner((prev) => ({ ...prev, visible: false }));
-  }, []);
+  const markAllReadMutation = useMutation({
+    mutationFn: () => api.markAllNotificationsRead(),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['notifications'] });
+      toast.success('تم تحديد كل الإشعارات كمقروءة.');
+    },
+  });
 
-  const triggerTestNotification = useCallback(async () => {
-    if (
-      typeof window !== 'undefined' &&
-      'Notification' in window &&
-      Notification.permission === 'default'
-    ) {
-      await requestPermission();
+  const updatePreferencesMutation = useMutation({
+    mutationFn: (patch: Partial<NotificationPreferences>) =>
+      api.updateNotificationPreferences(patch),
+    onSuccess: (res) => {
+      qc.setQueryData(['notification-preferences', userId ?? 'anon'], res);
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'تعذر حفظ تفضيلات الإشعارات.');
+    },
+  });
+
+  const bindMemberMutation = useMutation({
+    mutationFn: (memberId: number | null) => api.bindMemberIdentity(memberId),
+    onSuccess: (_res, memberId) => {
+      qc.setQueryData(['bound-member-id', userId ?? 'anon'], memberId);
+      void qc.invalidateQueries({ queryKey: ['notifications'] });
+      void qc.invalidateQueries({ queryKey: ['day'] });
+      void refreshDeviceStatus();
+      toast.success('تم ربط حسابك بهوية العضو بنجاح.');
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'تعذر ربط هوية العضو.');
+    },
+  });
+
+  const sendTestPush = useCallback(async () => {
+    setTestSending(true);
+    try {
+      const res = await sendTestPushToMyDevices();
+      setLastTestResult(res);
+      void qc.invalidateQueries({ queryKey: ['notifications'] });
+
+      if (res.ok && res.sent > 0) {
+        const firstStatus = res.results.find((r) => r.success)?.statusCode ?? 201;
+        toast.success(`تم إرسال الإشعار التجريبي بنجاح (HTTP ${firstStatus}).`);
+      } else if (res.skippedReason === 'no_subscriptions') {
+        toast.info('فعّل الإشعارات على هذا الجهاز أولاً ثم أعد المحاولة.');
+      } else if (res.skippedReason === 'vapid_not_configured') {
+        toast.error('مفاتيح VAPID غير مهيأة على الخادم بعد.');
+      } else {
+        const firstErrStatus = res.results.find((r) => !r.success)?.statusCode;
+        toast.error(
+          firstErrStatus
+            ? `فشل الإرسال من خدمة الإشعارات (HTTP ${firstErrStatus}).`
+            : res.error || 'تعذر إرسال الإشعار التجريبي.'
+        );
+      }
+    } finally {
+      setTestSending(false);
     }
-
-    const count = pendingCountsRef.current.total;
-    dispatchAlert({
-      title: 'أجندة اليوم — إشعار تجريبي',
-      body:
-        count > 0
-          ? `الإشعارات الخارجية والصوت شغالين! حالياً فيه ${toArabicNumber(count)} مهام مفتوحة اليوم.`
-          : 'الإشعارات الخارجية والصوت شغالين بنجاح زي باقي التطبيقات!',
-      tag: `agenda-test-${Date.now()}`,
-      targetTab: 'notes',
-      urgent: false,
-      forceOsWhenGranted: true,
-    });
-  }, [dispatchAlert, requestPermission]);
-
-  const triggerTeamPushTest = useCallback(async () => {
-    if (
-      typeof window !== 'undefined' &&
-      'Notification' in window &&
-      Notification.permission === 'default'
-    ) {
-      await requestPermission();
-    }
-
-    const senderName = prefsRef.current.myMemberId
-      ? getMemberName(prefsRef.current.myMemberId)
-      : 'أحد أعضاء الفريق';
-
-    const res = await dispatchTeamPush({
-      eventId: createNotificationEventId('team-test'),
-      title: `إشعار تجريبي للفريق من ${senderName}`,
-      body: 'إشعارات الخلفية شغالة على كل الأجهزة حتى والتطبيق مقفول!',
-      tab: 'dean',
-      tag: `agenda-team-test-${Date.now()}`,
-      urgent: false,
-      includeSelf: true,
-    });
-
-    if (res.ok && res.sent > 0) {
-      toast.success(`تم إرسال الإشعار لـ ${toArabicNumber(res.sent)} جهاز مسجّل بنجاح.`);
-    } else if (res.reason === 'vapid_not_configured') {
-      toast.error(
-        'مفاتيح VAPID غير مضافة بعد في إعدادات Vercel — أضف VAPID_PUBLIC_KEY و VAPID_PRIVATE_KEY.'
-      );
-    } else {
-      toast.info(
-        'لا توجد أجهزة مسجّلة في الخلفية بعد. فعّل الإشعارات على كل جهاز من الأجهزة الأربعة أولاً.'
-      );
-    }
-  }, [requestPermission]);
+  }, [qc]);
 
   return {
+    notifications,
+    unreadCount,
+    isLoadingNotifications: notificationsQuery.isLoading,
+    preferences,
+    savingPreferences: updatePreferencesMutation.isPending,
+    boundMemberId,
+    bindingMember: bindMemberMutation.isPending,
     permission,
-    pushStatus,
-    pushError,
-    prefs,
-    eveningBanner,
-    updatePrefs,
-    requestPermission,
-    syncPushSubscription: () => syncPushSubscription(prefsRef.current.myMemberId),
-    dismissEveningBanner,
-    handleRealtimeNotification,
-    triggerTestNotification,
-    triggerTeamPushTest,
-    checkEveningPending,
+    pushSupported,
+    iosNeedsInstall,
+    deviceSubscribed,
+    deviceCount,
+    pushBusy,
+    pushStatusNote,
+    lastTestResult,
+    testSending,
+    enableOnThisDevice,
+    disableOnThisDevice,
+    sendTestPush,
+    markRead: (id: string) => markReadMutation.mutate(id),
+    markAllRead: () => markAllReadMutation.mutate(),
+    updatePreferences: (patch: Partial<NotificationPreferences>) =>
+      updatePreferencesMutation.mutate(patch),
+    bindMember: (memberId: number | null) => bindMemberMutation.mutate(memberId),
   };
 }

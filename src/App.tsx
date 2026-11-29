@@ -16,9 +16,8 @@ import {
   Plus,
   StickyNote,
   Sun,
-  X,
 } from 'lucide-react';
-import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { MotionConfig } from 'motion/react';
 import { useCallback, useEffect, useState } from 'react';
 import { Toaster, toast } from 'sonner';
 import { AuthGate } from './components/AuthGate';
@@ -151,23 +150,32 @@ function AgendaApp() {
   const totalTodayCount = allTodayTasks.length;
   const totalTodayDone = allTodayTasks.filter((t) => t.status === 'done').length;
 
-  // Focus-aware Web Notifications (9:00 PM Cairo pending tasks + live notes & @mentions)
-  const navigateToCoreTab = useCallback((tab: 'dean' | 'daily' | 'notes') => {
-    setActiveTab(tab);
+  // Deep-link URL handler for push notifications & Notification Center clicks
+  const handleNavigateUrl = useCallback((rawUrl: string) => {
+    try {
+      const parsed = new URL(rawUrl, window.location.origin);
+      const param = parsed.searchParams.get('tab');
+      if (param === 'dean' || param === 'daily' || param === 'notes' || param === 'history') {
+        setActiveTab(param);
+      }
+    } catch {
+      // ignore invalid URLs
+    }
   }, []);
 
+  const currentUserId = authQuery.data?.userId ?? null;
+
+  // Server-side Web Push subscription manager & in-app Notification Center
   const notifications = useNotifications({
     isAuthenticated,
-    todayDate,
-    deanTasks,
-    dailyTasks,
-    onNavigateTab: navigateToCoreTab,
+    userId: currentUserId,
+    onNavigateUrl: handleNavigateUrl,
   });
 
-  // Live WebSocket sync across browsers
+  // Live Realtime cache sync (agenda tables + user's notifications table)
   useRealtimeSync({
     enabled: isAuthenticated,
-    onEvent: notifications.handleRealtimeNotification,
+    userId: currentUserId,
   });
 
   // ---------------------------------------------------------------------------
@@ -220,8 +228,12 @@ function AgendaApp() {
   });
 
   const createTaskMutation = useMutation({
-    mutationFn: (vars: { list: TaskListType; title: string; owner_id: number }) =>
-      api.createTask(vars),
+    mutationFn: (vars: {
+      list: TaskListType;
+      title: string;
+      owner_id: number;
+      remind_at?: string | null;
+    }) => api.createTask(vars),
     onSuccess: () => {
       setTaskSheetOpen(false);
       setEditingTask(null);
@@ -234,8 +246,17 @@ function AgendaApp() {
   });
 
   const updateTaskMutation = useMutation({
-    mutationFn: (vars: { taskId: string; title: string; owner_id: number }) =>
-      api.updateTask(vars.taskId, { title: vars.title, owner_id: vars.owner_id }),
+    mutationFn: (vars: {
+      taskId: string;
+      title: string;
+      owner_id: number;
+      remind_at?: string | null;
+    }) =>
+      api.updateTask(vars.taskId, {
+        title: vars.title,
+        owner_id: vars.owner_id,
+        remind_at: vars.remind_at,
+      }),
     onMutate: async (vars) => {
       await qc.cancelQueries({ queryKey: ['day', todayDate] });
       const previous = qc.getQueryData<DayDataResponse>(['day', todayDate]);
@@ -243,7 +264,12 @@ function AgendaApp() {
         const patch = (arr: TaskLogItem[]) =>
           arr.map((t) =>
             t.task_id === vars.taskId
-              ? { ...t, title_snapshot: vars.title, owner_id: vars.owner_id }
+              ? {
+                  ...t,
+                  title_snapshot: vars.title,
+                  owner_id: vars.owner_id,
+                  remind_at: vars.remind_at !== undefined ? vars.remind_at : t.remind_at,
+                }
               : t
           );
         qc.setQueryData<DayDataResponse>(['day', todayDate], {
@@ -348,6 +374,7 @@ function AgendaApp() {
       type: NoteType | null;
       note_date: string | null;
       created_by: number | null;
+      remind_at?: string | null;
     }) => api.createNote(vars),
     onSuccess: () => {
       setNoteSheetOpen(false);
@@ -367,12 +394,14 @@ function AgendaApp() {
       type?: NoteType | null;
       note_date?: string | null;
       is_done?: boolean;
+      remind_at?: string | null;
     }) =>
       api.updateNote(vars.noteId, {
         body: vars.body,
         type: vars.type,
         note_date: vars.note_date,
         is_done: vars.is_done,
+        remind_at: vars.remind_at,
       }),
     onMutate: async (vars) => {
       await qc.cancelQueries({ queryKey: ['notes'] });
@@ -387,6 +416,7 @@ function AgendaApp() {
               body: vars.body !== undefined ? vars.body : n.body,
               type: vars.type !== undefined ? vars.type : n.type,
               note_date: vars.note_date !== undefined ? vars.note_date : n.note_date,
+              remind_at: vars.remind_at !== undefined ? vars.remind_at : n.remind_at,
               is_done: nextDone,
               done_at:
                 vars.is_done !== undefined
@@ -636,16 +666,22 @@ function AgendaApp() {
             className="w-full min-h-[44px] px-3.5 rounded-xl text-sm font-medium text-[#1B2A2F] dark:text-[#D5E1E1] hover:bg-[#F2EEE6] dark:hover:bg-[#1B2629] flex items-center justify-between gap-2 transition-colors cursor-pointer"
           >
             <span className="flex items-center gap-2.5">
-              {notifications.permission === 'granted' ? (
+              {notifications.deviceSubscribed ? (
                 <BellRing className="w-4 h-4 text-[#0F6B63] dark:text-[#3CC1B1]" />
               ) : (
                 <Bell className="w-4 h-4 text-[#6B7776] dark:text-[#8E9F9E]" />
               )}
-              <span>التنبيهات</span>
+              <span>الإشعارات</span>
             </span>
-            <span className="text-[11px] text-[#6B7776] dark:text-[#8E9F9E]">
-              {notifications.permission === 'granted' ? 'مفعّلة' : 'إعداد'}
-            </span>
+            {notifications.unreadCount > 0 ? (
+              <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#C2410C] text-white text-[11px] font-bold tabular-nums inline-flex items-center justify-center">
+                {toArabicNumber(notifications.unreadCount)}
+              </span>
+            ) : (
+              <span className="text-[11px] text-[#6B7776] dark:text-[#8E9F9E]">
+                {notifications.deviceSubscribed ? 'مفعّلة' : 'إعداد'}
+              </span>
+            )}
           </button>
 
           <div className="flex items-center gap-1.5">
@@ -713,13 +749,18 @@ function AgendaApp() {
             <button
               type="button"
               onClick={() => setNotifSheetOpen(true)}
-              aria-label="إعدادات التنبيهات"
-              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] dark:text-[#96A8A7] cursor-pointer"
+              aria-label="مركز الإشعارات والإعدادات"
+              className="relative min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#6B7776] dark:text-[#96A8A7] cursor-pointer"
             >
-              {notifications.permission === 'granted' ? (
+              {notifications.deviceSubscribed ? (
                 <BellRing className="w-5 h-5 text-[#0F6B63] dark:text-[#3CC1B1]" />
               ) : (
                 <Bell className="w-5 h-5" />
+              )}
+              {notifications.unreadCount > 0 && (
+                <span className="absolute top-1.5 end-1.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#C2410C] text-white text-[10px] font-bold tabular-nums inline-flex items-center justify-center">
+                  {notifications.unreadCount > 9 ? '+٩' : toArabicNumber(notifications.unreadCount)}
+                </span>
               )}
             </button>
 
@@ -741,40 +782,6 @@ function AgendaApp() {
       <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-10 pt-5 sm:pt-8 pb-[calc(7rem+env(safe-area-inset-bottom))] lg:pb-12">
         <div className="max-w-3xl mx-auto">
           <OfflineBanner />
-          {/* Calm Focus-Aware 9:00 PM Cairo Pending Tasks Banner */}
-          <AnimatePresence>
-            {notifications.eveningBanner.visible && (
-              <motion.div
-                initial={{ opacity: 0, y: -10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -10 }}
-                className="mb-5 rounded-2xl bg-[#FFF8EB] dark:bg-[#2A2215] border border-[#B7791F]/35 dark:border-[#D69E2E]/40 p-4 flex items-start justify-between gap-3 no-print"
-                role="status"
-              >
-                <div className="space-y-1">
-                  <div className="font-display text-sm font-bold text-[#8A5A11] dark:text-[#F4CB7C]">
-                    تذكير المساء (بعد ٩:٠٠ مساءً بتوقيت القاهرة)
-                  </div>
-                  <p className="text-xs text-[#6B5022] dark:text-[#DEC28F] leading-relaxed">
-                    لسه فيه {toArabicNumber(notifications.eveningBanner.pendingCount)} مهام مفتوحة اليوم
-                    {notifications.eveningBanner.deanPending > 0 &&
-                      ` (${toArabicNumber(notifications.eveningBanner.deanPending)} استقبال العميد)`}
-                    {notifications.eveningBanner.dailyPending > 0 &&
-                      ` (${toArabicNumber(notifications.eveningBanner.dailyPending)} مهام يومية)`}
-                    .
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={notifications.dismissEveningBanner}
-                  aria-label="إغلاق التذكير"
-                  className="min-h-[44px] min-w-[44px] -me-1 -mt-1 inline-flex items-center justify-center rounded-xl text-[#8A5A11] dark:text-[#F4CB7C] hover:bg-[#B7791F]/10 cursor-pointer shrink-0"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </motion.div>
-            )}
-          </AnimatePresence>
 
           {activeTab === 'dean' && (
             <ChecklistView
@@ -935,12 +942,14 @@ function AgendaApp() {
               taskId: editingTask.task_id,
               title: values.title,
               owner_id: values.owner_id,
+              remind_at: values.remind_at,
             });
           } else {
             createTaskMutation.mutate({
               list: currentTaskList,
               title: values.title,
               owner_id: values.owner_id,
+              remind_at: values.remind_at,
             });
           }
         }}
@@ -961,6 +970,7 @@ function AgendaApp() {
               body: values.body,
               type: values.type,
               note_date: values.note_date,
+              remind_at: values.remind_at,
             });
           } else {
             createNoteMutation.mutate(values);
@@ -971,16 +981,30 @@ function AgendaApp() {
       <NotificationSheet
         open={notifSheetOpen}
         onClose={() => setNotifSheetOpen(false)}
+        notifications={notifications.notifications}
+        unreadCount={notifications.unreadCount}
+        isLoadingNotifications={notifications.isLoadingNotifications}
+        preferences={notifications.preferences}
+        savingPreferences={notifications.savingPreferences}
+        boundMemberId={notifications.boundMemberId}
+        bindingMember={notifications.bindingMember}
         permission={notifications.permission}
-        pushStatus={notifications.pushStatus}
-        pushError={notifications.pushError}
-        prefs={notifications.prefs}
-        onUpdatePrefs={notifications.updatePrefs}
-        onRequestPermission={notifications.requestPermission}
-        onRetryPushSync={notifications.syncPushSubscription}
-        onTestNotification={notifications.triggerTestNotification}
-        onTestTeamPush={notifications.triggerTeamPushTest}
-        onCheckEveningNow={() => notifications.checkEveningPending(true)}
+        pushSupported={notifications.pushSupported}
+        iosNeedsInstall={notifications.iosNeedsInstall}
+        deviceSubscribed={notifications.deviceSubscribed}
+        deviceCount={notifications.deviceCount}
+        pushBusy={notifications.pushBusy}
+        pushStatusNote={notifications.pushStatusNote}
+        lastTestResult={notifications.lastTestResult}
+        testSending={notifications.testSending}
+        onEnableOnThisDevice={notifications.enableOnThisDevice}
+        onDisableOnThisDevice={notifications.disableOnThisDevice}
+        onSendTestPush={notifications.sendTestPush}
+        onMarkRead={notifications.markRead}
+        onMarkAllRead={notifications.markAllRead}
+        onUpdatePreferences={notifications.updatePreferences}
+        onBindMember={notifications.bindMember}
+        onOpenUrl={handleNavigateUrl}
       />
     </div>
   );

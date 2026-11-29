@@ -1,37 +1,26 @@
-import type { PushNotificationPayload } from '../shared/types';
-import { getAuthToken } from './api';
+import type { PushDeliveryResult } from '../shared/types';
+import { getAuthToken, getSelectedMemberId } from './api';
 import { isSupabaseEnabled, supabase } from './supabase';
 
-const DEVICE_ID_KEY = 'agenda-device-client-id-v1';
+export type BrowserPermissionState = NotificationPermission | 'unsupported';
 
-export type PushRegistrationStatus =
-  | 'idle'
-  | 'subscribed'
-  | 'unsubscribed'
-  | 'not_configured'
-  | 'missing_table'
-  | 'ios_requires_install'
-  | 'unsupported'
-  | 'denied'
-  | 'error';
-
-export function getDeviceId(): string {
-  if (typeof window === 'undefined') return 'server';
-  try {
-    const existing = localStorage.getItem(DEVICE_ID_KEY);
-    if (existing && existing.length >= 8) return existing;
-    const next =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    localStorage.setItem(DEVICE_ID_KEY, next);
-    return next;
-  } catch {
-    return `dev-${Math.random().toString(36).slice(2, 10)}`;
+export function getBrowserPermission(): BrowserPermissionState {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return 'unsupported';
   }
+  return Notification.permission;
 }
 
-function isIOSDevice(): boolean {
+export function isPushSupportedInBrowser(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    'serviceWorker' in navigator &&
+    'PushManager' in window &&
+    'Notification' in window
+  );
+}
+
+export function isIOSDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent.toLowerCase();
   return (
@@ -40,12 +29,16 @@ function isIOSDevice(): boolean {
   );
 }
 
-function isStandalonePWA(): boolean {
+export function isStandalonePWA(): boolean {
   if (typeof window === 'undefined') return false;
   const nav = window.navigator as Navigator & { standalone?: boolean };
   return (
     window.matchMedia('(display-mode: standalone)').matches || nav.standalone === true
   );
+}
+
+export function isIOSNeedsHomeScreenInstall(): boolean {
+  return isIOSDevice() && !isStandalonePWA();
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
@@ -59,44 +52,56 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array {
   return outputArray;
 }
 
-async function getActiveBearerToken(): Promise<string | null> {
+async function getActiveAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+
   if (isSupabaseEnabled && supabase) {
     try {
       const { data } = await supabase.auth.getSession();
-      return data.session?.access_token ?? null;
+      if (data.session?.access_token) {
+        headers.Authorization = `Bearer ${data.session.access_token}`;
+      }
     } catch {
-      return null;
+      // ignore
     }
+  } else {
+    const token = getAuthToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const memberId = getSelectedMemberId();
+    if (memberId) headers['X-Member-Id'] = String(memberId);
   }
-  return getAuthToken();
+
+  return headers;
 }
 
-export async function subscribeDeviceToWebPush(
-  memberId: number | null
-): Promise<{ status: PushRegistrationStatus; error?: string }> {
-  if (typeof window === 'undefined') {
-    return { status: 'unsupported' };
-  }
+export interface SubscribeResult {
+  ok: boolean;
+  subscribed: boolean;
+  code?: 'ios_requires_install' | 'unsupported' | 'denied' | 'not_configured' | 'missing_schema' | 'error';
+  error?: string;
+}
 
-  // On iOS, Web Push only works after installing the PWA to the Home Screen (iOS 16.4+)
-  if (isIOSDevice() && !isStandalonePWA()) {
-    return { status: 'ios_requires_install' };
+/**
+ * Subscribes the current browser/device via pushManager.subscribe using the server's
+ * VAPID public key and saves the subscription to `push_subscriptions`.
+ * Handles VAPID key rotation or changed subscriptions automatically.
+ * Caller must ensure Notification.permission === 'granted' first (never prompts on load).
+ */
+export async function syncOrCreateDeviceSubscription(): Promise<SubscribeResult> {
+  if (isIOSNeedsHomeScreenInstall()) {
+    return { ok: false, subscribed: false, code: 'ios_requires_install' };
   }
-
-  if (
-    !('serviceWorker' in navigator) ||
-    !('PushManager' in window) ||
-    !('Notification' in window)
-  ) {
-    return { status: 'unsupported' };
+  if (!isPushSupportedInBrowser()) {
+    return { ok: false, subscribed: false, code: 'unsupported' };
   }
-
   if (Notification.permission === 'denied') {
-    return { status: 'denied' };
+    return { ok: false, subscribed: false, code: 'denied' };
   }
-
   if (Notification.permission !== 'granted') {
-    return { status: 'unsubscribed' };
+    return { ok: false, subscribed: false };
   }
 
   try {
@@ -105,33 +110,31 @@ export async function subscribeDeviceToWebPush(
       cache: 'no-store',
     });
     if (!keyRes.ok) {
-      return { status: 'not_configured' };
+      return { ok: false, subscribed: false, code: 'not_configured' };
     }
     const keyData = (await keyRes.json()) as {
       configured?: boolean;
       publicKey?: string | null;
     };
     if (!keyData.configured || !keyData.publicKey) {
-      return { status: 'not_configured' };
+      return { ok: false, subscribed: false, code: 'not_configured' };
     }
 
-    // Ensure Service Worker is active (already registered in production by main.tsx)
-    let registration = await navigator.serviceWorker.getRegistration('/');
-    if (!registration) {
-      registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    let reg = await navigator.serviceWorker.getRegistration('/');
+    if (!reg) {
+      reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
     }
-    const readyReg = await navigator.serviceWorker.ready;
-    const swReg = readyReg || registration;
+    const readyReg = (await navigator.serviceWorker.ready) || reg;
 
     const applicationServerKey = urlBase64ToUint8Array(keyData.publicKey);
-    let subscription = await swReg.pushManager.getSubscription();
+    let subscription = await readyReg.pushManager.getSubscription();
 
-    // If existing subscription belongs to a different VAPID key, rotate cleanly
+    // Rotate cleanly if the VAPID public key changed
     if (subscription?.options?.applicationServerKey) {
       const existingBytes = new Uint8Array(subscription.options.applicationServerKey);
       const mismatch =
         existingBytes.length !== applicationServerKey.length ||
-        existingBytes.some((b, idx) => b !== applicationServerKey[idx]);
+        existingBytes.some((b, i) => b !== applicationServerKey[i]);
       if (mismatch) {
         await subscription.unsubscribe().catch(() => {});
         subscription = null;
@@ -139,7 +142,7 @@ export async function subscribeDeviceToWebPush(
     }
 
     if (!subscription) {
-      subscription = await swReg.pushManager.subscribe({
+      subscription = await readyReg.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: applicationServerKey.buffer as ArrayBuffer,
       });
@@ -147,18 +150,15 @@ export async function subscribeDeviceToWebPush(
 
     const subJson = subscription.toJSON();
     if (!subJson.endpoint || !subJson.keys?.p256dh || !subJson.keys?.auth) {
-      return { status: 'error', error: 'تعذر قراءة مفاتيح الاشتراك من المتصفح.' };
+      return {
+        ok: false,
+        subscribed: false,
+        code: 'error',
+        error: 'تعذر قراءة مفاتيح الاشتراك من المتصفح.',
+      };
     }
 
-    const token = await getActiveBearerToken();
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'XMLHttpRequest',
-    };
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
-
+    const headers = await getActiveAuthHeaders();
     const saveRes = await fetch('/api/push/subscribe', {
       method: 'POST',
       headers,
@@ -169,8 +169,6 @@ export async function subscribeDeviceToWebPush(
           p256dh: subJson.keys.p256dh,
           auth: subJson.keys.auth,
         },
-        memberId,
-        clientId: getDeviceId(),
       }),
     });
 
@@ -179,66 +177,166 @@ export async function subscribeDeviceToWebPush(
         code?: string;
         error?: string;
       };
-      if (errBody.code === 'MISSING_PUSH_TABLE') {
-        return { status: 'missing_table', error: errBody.error };
+      if (errBody.code === 'MISSING_SCHEMA') {
+        return {
+          ok: false,
+          subscribed: false,
+          code: 'missing_schema',
+          error: errBody.error,
+        };
       }
-      return { status: 'error', error: errBody.error || 'تعذر حفظ اشتراك الجهاز.' };
+      return {
+        ok: false,
+        subscribed: false,
+        code: 'error',
+        error: errBody.error || 'تعذر حفظ اشتراك الجهاز على الخادم.',
+      };
     }
 
-    return { status: 'subscribed' };
+    return { ok: true, subscribed: true };
   } catch (err) {
     return {
-      status: 'error',
-      error: err instanceof Error ? err.message : 'تعذر تفعيل إشعارات الخلفية.',
+      ok: false,
+      subscribed: false,
+      code: 'error',
+      error: err instanceof Error ? err.message : 'تعذر تفعيل الإشعارات على هذا الجهاز.',
     };
   }
 }
 
-export async function dispatchTeamPush(
-  payload: Omit<PushNotificationPayload, 'senderClientId'> & { includeSelf?: boolean }
-): Promise<{ ok: boolean; sent: number; totalDevices?: number; reason?: string }> {
+/**
+ * Disables push notifications on the current device ONLY (deletes its DB row & unsubscribes browser).
+ */
+export async function unsubscribeCurrentDevice(): Promise<{ ok: boolean; error?: string }> {
+  if (!isPushSupportedInBrowser()) return { ok: true };
   try {
-    const token = await getActiveBearerToken();
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'XMLHttpRequest',
-    };
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
+    const reg = await navigator.serviceWorker.getRegistration('/');
+    const sub = reg ? await reg.pushManager.getSubscription() : null;
+    if (sub) {
+      const headers = await getActiveAuthHeaders();
+      await fetch('/api/push/subscribe', {
+        method: 'DELETE',
+        headers,
+        credentials: 'include',
+        body: JSON.stringify({ endpoint: sub.endpoint }),
+      }).catch(() => {});
+      await sub.unsubscribe().catch(() => {});
     }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'تعذر إيقاف الإشعارات على هذا الجهاز.',
+    };
+  }
+}
 
-    const res = await fetch('/api/push/send', {
+export async function fetchDeviceSubscriptionStatus(): Promise<{
+  deviceSubscribed: boolean;
+  deviceCount: number;
+}> {
+  if (!isPushSupportedInBrowser()) {
+    return { deviceSubscribed: false, deviceCount: 0 };
+  }
+  try {
+    const reg = await navigator.serviceWorker.getRegistration('/');
+    const sub = reg ? await reg.pushManager.getSubscription() : null;
+    const headers = await getActiveAuthHeaders();
+    const res = await fetch('/api/push/subscribe', {
+      method: 'GET',
+      headers,
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      return { deviceSubscribed: Boolean(sub), deviceCount: sub ? 1 : 0 };
+    }
+    const data = (await res.json()) as {
+      deviceCount?: number;
+      endpoints?: string[];
+    };
+    const endpoints = data.endpoints ?? [];
+    const deviceSubscribed = Boolean(sub && endpoints.includes(sub.endpoint));
+    return {
+      deviceSubscribed,
+      deviceCount: data.deviceCount ?? endpoints.length,
+    };
+  } catch {
+    return { deviceSubscribed: false, deviceCount: 0 };
+  }
+}
+
+export interface TestPushResponse {
+  ok: boolean;
+  sent: number;
+  httpStatus?: number;
+  skippedReason?: string;
+  results: PushDeliveryResult[];
+  error?: string;
+}
+
+/**
+ * Triggers a real Web Push to the signed-in user's own registered devices via /api/push/test
+ * and returns the exact push service HTTP status code(s).
+ */
+export async function sendTestPushToMyDevices(): Promise<TestPushResponse> {
+  try {
+    const headers = await getActiveAuthHeaders();
+    const res = await fetch('/api/push/test', {
       method: 'POST',
       headers,
       credentials: 'include',
-      body: JSON.stringify({
-        eventId: payload.eventId,
-        title: payload.title,
-        body: payload.body,
-        tab: payload.tab,
-        tag: payload.tag,
-        urgent: Boolean(payload.urgent),
-        senderClientId: getDeviceId(),
-        includeSelf: Boolean(payload.includeSelf),
-      }),
+      body: JSON.stringify({}),
     });
-
+    const data = (await res.json().catch(() => ({}))) as TestPushResponse;
     if (!res.ok) {
-      return { ok: false, sent: 0, reason: `http_${res.status}` };
+      return {
+        ok: false,
+        sent: 0,
+        httpStatus: res.status,
+        results: [],
+        error: data.error || `HTTP ${res.status}`,
+      };
     }
-    const data = (await res.json()) as {
-      ok?: boolean;
-      sent?: number;
-      totalDevices?: number;
-      reason?: string;
-    };
     return {
       ok: Boolean(data.ok),
       sent: data.sent ?? 0,
-      totalDevices: data.totalDevices,
-      reason: data.reason,
+      httpStatus: res.status,
+      skippedReason: data.skippedReason,
+      results: Array.isArray(data.results) ? data.results : [],
     };
+  } catch (err) {
+    return {
+      ok: false,
+      sent: 0,
+      results: [],
+      error: err instanceof Error ? err.message : 'تعذر الاتصال بالخادم.',
+    };
+  }
+}
+
+/**
+ * Invokes the server-side targeted mention & assignment notification trigger in Supabase mode.
+ */
+export async function triggerServerNotificationEvent(payload: {
+  entityType: 'task' | 'note';
+  entityId: string;
+  action: 'created' | 'updated';
+  title?: string;
+  body?: string;
+  list?: 'dean' | 'daily';
+  ownerId?: number | null;
+  previousOwnerId?: number | null;
+}): Promise<void> {
+  try {
+    const headers = await getActiveAuthHeaders();
+    await fetch('/api/notifications/events', {
+      method: 'POST',
+      headers,
+      credentials: 'include',
+      body: JSON.stringify(payload),
+    });
   } catch {
-    return { ok: false, sent: 0, reason: 'network_error' };
+    // non-fatal background trigger
   }
 }

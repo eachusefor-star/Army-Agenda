@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'agenda-shell-v2';
+const CACHE_VERSION = 'agenda-shell-v3';
 const APP_SHELL_URLS = [
   '/',
   '/index.html',
@@ -109,29 +109,34 @@ self.addEventListener('fetch', (event) => {
 });
 
 // =============================================================================
-// Web Push Handler — delivers native OS notifications even when app is CLOSED
+// Server-Side Web Push Handler — delivers native OS notifications even when
+// the app, browser, and laptop are completely CLOSED.
+// Uses a stable `tag` to prevent duplicate notification stacking.
 // =============================================================================
 self.addEventListener('push', (event) => {
   let payload = {
     title: 'أجندة اليوم',
-    body: 'فيه تحديث جديد في أجندة الفريق.',
-    tab: 'dean',
-    tag: `agenda-push-${Date.now()}`,
-    urgent: false,
-    eventId: '',
+    body: 'لديك إشعار جديد.',
+    url: '/',
+    tag: 'agenda-general',
+    type: 'general',
+    notificationId: '',
   };
 
   try {
     if (event.data) {
       const parsed = event.data.json();
       if (parsed && typeof parsed === 'object') {
+        const safeUrl =
+          typeof parsed.url === 'string' && parsed.url.startsWith('/') ? parsed.url : '/';
         payload = {
           title: typeof parsed.title === 'string' && parsed.title ? parsed.title : payload.title,
           body: typeof parsed.body === 'string' ? parsed.body : payload.body,
-          tab: parsed.tab === 'daily' || parsed.tab === 'notes' ? parsed.tab : 'dean',
+          url: safeUrl,
           tag: typeof parsed.tag === 'string' && parsed.tag ? parsed.tag : payload.tag,
-          urgent: Boolean(parsed.urgent),
-          eventId: typeof parsed.eventId === 'string' ? parsed.eventId : '',
+          type: typeof parsed.type === 'string' ? parsed.type : 'general',
+          notificationId:
+            typeof parsed.notificationId === 'string' ? parsed.notificationId : '',
         };
       }
     }
@@ -144,67 +149,55 @@ self.addEventListener('push', (event) => {
     }
   }
 
-  event.waitUntil(
-    (async () => {
-      // Show native OS notification (works when browser/app is closed or screen is locked)
-      await self.registration.showNotification(payload.title, {
-        body: payload.body,
-        icon: '/icons/icon-192.png',
-        badge: '/icons/icon-192.png',
-        tag: payload.tag,
-        dir: 'rtl',
-        lang: 'ar',
-        silent: false,
-        renotify: true,
-        requireInteraction: payload.urgent,
-        vibrate: payload.urgent ? [250, 100, 250, 100, 250] : [180, 90, 180],
-        data: {
-          tab: payload.tab,
-          eventId: payload.eventId,
-          url: `/?tab=${encodeURIComponent(payload.tab)}`,
-        },
-      });
+  const isHighPriority = payload.type === 'reminder' || payload.type === 'mention';
 
-      // Inform any open tabs so they refresh data & avoid duplicate OS notifications
-      const openClients = await self.clients.matchAll({
-        type: 'window',
-        includeUncontrolled: true,
-      });
-      for (const client of openClients) {
-        client.postMessage({
-          type: 'PUSH_RECEIVED',
-          eventId: payload.eventId,
-          tag: payload.tag,
-          tab: payload.tab,
-          title: payload.title,
-          body: payload.body,
-          urgent: payload.urgent,
-        });
-      }
-    })()
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+      tag: payload.tag,
+      dir: 'rtl',
+      lang: 'ar',
+      silent: false,
+      renotify: true,
+      requireInteraction: isHighPriority,
+      vibrate: isHighPriority ? [240, 100, 240, 100, 240] : [180, 90, 180],
+      data: {
+        url: payload.url,
+        notificationId: payload.notificationId,
+      },
+    })
   );
 });
 
-// Notification click handler: focus app window or open it directly on the target tab
+// Notification click handler: focus an open window or open the deep-link URL
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification.data || {};
-  const targetTab =
-    data.tab === 'daily' || data.tab === 'notes' ? data.tab : 'dean';
-  const targetUrl = `/?tab=${encodeURIComponent(targetTab)}`;
+  const targetUrl =
+    typeof data.url === 'string' && data.url.startsWith('/') ? data.url : '/';
+  const notificationId =
+    typeof data.notificationId === 'string' ? data.notificationId : '';
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-      for (const client of clientList) {
-        if ('focus' in client) {
-          client.focus();
-          client.postMessage({ type: 'NOTIFICATION_NAVIGATE', tab: targetTab });
-          return;
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then((clientList) => {
+        for (const client of clientList) {
+          if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+            client.focus();
+            client.postMessage({
+              type: 'NOTIFICATION_NAVIGATE',
+              url: targetUrl,
+              notificationId,
+            });
+            return;
+          }
         }
-      }
-      if (self.clients.openWindow) {
-        return self.clients.openWindow(targetUrl);
-      }
-    })
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(targetUrl);
+        }
+      })
   );
 });

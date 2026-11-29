@@ -8,6 +8,9 @@ import {
   type Member,
   type NoteItem,
   type NoteType,
+  type NotificationPreferences,
+  type NotificationRecord,
+  type NotificationType,
   type TaskListType,
   type TaskLogItem,
   type TaskStatus,
@@ -75,21 +78,77 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS push_subscriptions (
     id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
     endpoint TEXT NOT NULL UNIQUE,
     p256dh TEXT NOT NULL,
     auth TEXT NOT NULL,
-    member_id INTEGER NULL REFERENCES members(id),
-    client_id TEXT NULL,
     user_agent TEXT NULL,
     created_at TEXT NOT NULL,
+    last_used_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    type TEXT NOT NULL CHECK (type IN ('reminder', 'mention', 'assignment', 'general')),
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    url TEXT NOT NULL DEFAULT '/',
+    entity_type TEXT NULL,
+    entity_id TEXT NULL,
+    created_by TEXT NULL,
+    read_at TEXT NULL,
+    push_sent_at TEXT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS notification_preferences (
+    user_id TEXT PRIMARY KEY,
+    reminders_enabled INTEGER NOT NULL DEFAULT 1,
+    mentions_enabled INTEGER NOT NULL DEFAULT 1,
+    assignments_enabled INTEGER NOT NULL DEFAULT 1,
+    quiet_hours_start TEXT NULL,
+    quiet_hours_end TEXT NULL,
     updated_at TEXT NOT NULL
   );
 
   CREATE INDEX IF NOT EXISTS idx_task_logs_log_date ON task_logs(log_date);
   CREATE INDEX IF NOT EXISTS idx_notes_archived_type ON notes(archived_at, type);
   CREATE INDEX IF NOT EXISTS idx_tasks_list_active_pos ON tasks(list, is_active, position);
-  CREATE INDEX IF NOT EXISTS idx_push_subscriptions_member ON push_subscriptions(member_id);
+  CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC);
 `);
+
+// Safely add new columns to existing local SQLite databases without data loss
+function ensureColumn(table: string, column: string, definition: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+ensureColumn('tasks', 'remind_at', 'TEXT NULL');
+ensureColumn('tasks', 'reminder_sent_at', 'TEXT NULL');
+ensureColumn('notes', 'remind_at', 'TEXT NULL');
+ensureColumn('notes', 'reminder_sent_at', 'TEXT NULL');
+
+// Rebuild local push_subscriptions table if it came from an older schema without user_id
+const pushCols = db.prepare(`PRAGMA table_info(push_subscriptions)`).all() as Array<{ name: string }>;
+if (!pushCols.some((c) => c.name === 'user_id')) {
+  db.exec(`
+    DROP TABLE push_subscriptions;
+    CREATE TABLE push_subscriptions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      endpoint TEXT NOT NULL UNIQUE,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      user_agent TEXT NULL,
+      created_at TEXT NOT NULL,
+      last_used_at TEXT NOT NULL
+    );
+  `);
+}
+db.exec(`CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id);`);
 
 // Seed fixed 4 team members
 const upsertMemberStmt = db.prepare(`
@@ -315,6 +374,8 @@ interface RawTaskLogRow {
   done_at: string | null;
   position: number;
   is_active: number;
+  remind_at?: string | null;
+  reminder_sent_at?: string | null;
 }
 
 function mapTaskLogRow(row: RawTaskLogRow): TaskLogItem {
@@ -329,6 +390,8 @@ function mapTaskLogRow(row: RawTaskLogRow): TaskLogItem {
     done_at: row.done_at,
     position: row.position,
     is_active: row.is_active === 1,
+    remind_at: row.remind_at ?? null,
+    reminder_sent_at: row.reminder_sent_at ?? null,
   };
 }
 
@@ -339,7 +402,9 @@ export function getDayLogs(date: string, activeOnly: boolean): TaskLogItem[] {
         l.task_id, l.log_date, l.list, l.title_snapshot, l.owner_id,
         l.status, l.done_by, l.done_at,
         COALESCE(t.position, 0) AS position,
-        COALESCE(t.is_active, 0) AS is_active
+        COALESCE(t.is_active, 0) AS is_active,
+        t.remind_at AS remind_at,
+        t.reminder_sent_at AS reminder_sent_at
       FROM task_logs l
       INNER JOIN tasks t ON t.id = l.task_id
       WHERE l.log_date = ? AND t.is_active = 1
@@ -350,7 +415,9 @@ export function getDayLogs(date: string, activeOnly: boolean): TaskLogItem[] {
         l.task_id, l.log_date, l.list, l.title_snapshot, l.owner_id,
         l.status, l.done_by, l.done_at,
         COALESCE(t.position, 0) AS position,
-        COALESCE(t.is_active, 0) AS is_active
+        COALESCE(t.is_active, 0) AS is_active,
+        t.remind_at AS remind_at,
+        t.reminder_sent_at AS reminder_sent_at
       FROM task_logs l
       LEFT JOIN tasks t ON t.id = l.task_id
       WHERE l.log_date = ?
@@ -372,10 +439,12 @@ export function createTask(input: {
   list: TaskListType;
   title: string;
   owner_id: number;
+  remind_at?: string | null;
 }): TaskLogItem {
   const id = crypto.randomUUID();
   const nowIso = new Date().toISOString();
   const today = cairoToday();
+  const remindAt = input.remind_at && input.remind_at.trim() ? input.remind_at.trim() : null;
 
   const maxPosRow = db
     .prepare(`SELECT COALESCE(MAX(position), -1) AS max_pos FROM tasks WHERE list = ? AND is_active = 1`)
@@ -384,9 +453,9 @@ export function createTask(input: {
 
   const tx = db.transaction(() => {
     db.prepare(`
-      INSERT INTO tasks (id, list, title, owner_id, position, is_active, created_at)
-      VALUES (?, ?, ?, ?, ?, 1, ?)
-    `).run(id, input.list, input.title.trim(), input.owner_id, nextPos, nowIso);
+      INSERT INTO tasks (id, list, title, owner_id, position, is_active, created_at, remind_at, reminder_sent_at)
+      VALUES (?, ?, ?, ?, ?, 1, ?, ?, NULL)
+    `).run(id, input.list, input.title.trim(), input.owner_id, nextPos, nowIso, remindAt);
 
     db.prepare(`
       INSERT OR IGNORE INTO task_logs (
@@ -408,29 +477,48 @@ export function createTask(input: {
     done_at: null,
     position: nextPos,
     is_active: true,
+    remind_at: remindAt,
+    reminder_sent_at: null,
   };
 }
 
 export function updateTask(
   taskId: string,
-  input: { title?: string; owner_id?: number }
-): { updated: boolean; list?: TaskListType; title?: string; ownerId?: number } {
+  input: { title?: string; owner_id?: number; remind_at?: string | null }
+): { updated: boolean; list?: TaskListType; title?: string; ownerId?: number; previousOwnerId?: number } {
   const existing = db
-    .prepare(`SELECT id, list, title, owner_id FROM tasks WHERE id = ?`)
-    .get(taskId) as { id: string; list: TaskListType; title: string; owner_id: number } | undefined;
+    .prepare(`SELECT id, list, title, owner_id, remind_at, reminder_sent_at FROM tasks WHERE id = ?`)
+    .get(taskId) as
+    | {
+        id: string;
+        list: TaskListType;
+        title: string;
+        owner_id: number;
+        remind_at: string | null;
+        reminder_sent_at: string | null;
+      }
+    | undefined;
 
   if (!existing) return { updated: false };
 
   const newTitle = input.title !== undefined ? input.title.trim() : existing.title;
   const newOwner = input.owner_id !== undefined ? input.owner_id : existing.owner_id;
+  const newRemindAt =
+    input.remind_at !== undefined
+      ? input.remind_at && input.remind_at.trim()
+        ? input.remind_at.trim()
+        : null
+      : existing.remind_at;
+  const newReminderSentAt =
+    input.remind_at !== undefined && newRemindAt !== existing.remind_at
+      ? null
+      : existing.reminder_sent_at;
   const today = cairoToday();
 
   const tx = db.transaction(() => {
-    db.prepare(`UPDATE tasks SET title = ?, owner_id = ? WHERE id = ?`).run(
-      newTitle,
-      newOwner,
-      taskId
-    );
+    db.prepare(
+      `UPDATE tasks SET title = ?, owner_id = ?, remind_at = ?, reminder_sent_at = ? WHERE id = ?`
+    ).run(newTitle, newOwner, newRemindAt, newReminderSentAt, taskId);
     // Sync ONLY today's log snapshot; past days remain immutable snapshots
     db.prepare(`
       UPDATE task_logs
@@ -440,7 +528,13 @@ export function updateTask(
   });
 
   tx();
-  return { updated: true, list: existing.list, title: newTitle, ownerId: newOwner };
+  return {
+    updated: true,
+    list: existing.list,
+    title: newTitle,
+    ownerId: newOwner,
+    previousOwnerId: existing.owner_id,
+  };
 }
 
 export function softDeleteTask(taskId: string): { deleted: boolean; list?: TaskListType } {
@@ -555,6 +649,8 @@ interface RawNoteRow {
   created_by: number | null;
   created_at: string;
   archived_at: string | null;
+  remind_at?: string | null;
+  reminder_sent_at?: string | null;
 }
 
 function mapNoteRow(row: RawNoteRow): NoteItem {
@@ -568,6 +664,8 @@ function mapNoteRow(row: RawNoteRow): NoteItem {
     created_by: row.created_by,
     created_at: row.created_at,
     archived_at: row.archived_at,
+    remind_at: row.remind_at ?? null,
+    reminder_sent_at: row.reminder_sent_at ?? null,
   };
 }
 
@@ -575,7 +673,7 @@ export function getActiveNotes(): NoteItem[] {
   // Sort: هام first, then by date (earliest non-null first), then newest
   const rows = db
     .prepare(`
-      SELECT id, body, type, note_date, is_done, done_at, created_by, created_at, archived_at
+      SELECT id, body, type, note_date, is_done, done_at, created_by, created_at, archived_at, remind_at, reminder_sent_at
       FROM notes
       WHERE archived_at IS NULL
       ORDER BY
@@ -595,17 +693,19 @@ export function createNote(input: {
   type?: NoteType | null;
   note_date?: string | null;
   created_by?: number | null;
+  remind_at?: string | null;
 }): NoteItem {
   const id = crypto.randomUUID();
   const nowIso = new Date().toISOString();
   const typeVal = input.type ?? null;
   const dateVal = input.note_date && input.note_date.trim() ? input.note_date.trim() : null;
   const createdByVal = input.created_by ?? null;
+  const remindAt = input.remind_at && input.remind_at.trim() ? input.remind_at.trim() : null;
 
   db.prepare(`
-    INSERT INTO notes (id, body, type, note_date, is_done, done_at, created_by, created_at, archived_at)
-    VALUES (?, ?, ?, ?, 0, NULL, ?, ?, NULL)
-  `).run(id, input.body.trim(), typeVal, dateVal, createdByVal, nowIso);
+    INSERT INTO notes (id, body, type, note_date, is_done, done_at, created_by, created_at, archived_at, remind_at, reminder_sent_at)
+    VALUES (?, ?, ?, ?, 0, NULL, ?, ?, NULL, ?, NULL)
+  `).run(id, input.body.trim(), typeVal, dateVal, createdByVal, nowIso, remindAt);
 
   return {
     id,
@@ -617,6 +717,8 @@ export function createNote(input: {
     created_by: createdByVal,
     created_at: nowIso,
     archived_at: null,
+    remind_at: remindAt,
+    reminder_sent_at: null,
   };
 }
 
@@ -627,11 +729,12 @@ export function updateNote(
     type?: NoteType | null;
     note_date?: string | null;
     is_done?: boolean;
+    remind_at?: string | null;
   }
 ): NoteItem | null {
   const existing = db
     .prepare(`
-      SELECT id, body, type, note_date, is_done, done_at, created_by, created_at, archived_at
+      SELECT id, body, type, note_date, is_done, done_at, created_by, created_at, archived_at, remind_at, reminder_sent_at
       FROM notes WHERE id = ?
     `)
     .get(noteId) as RawNoteRow | undefined;
@@ -653,12 +756,22 @@ export function updateNote(
         ? new Date().toISOString()
         : null
       : existing.done_at;
+  const nextRemindAt =
+    input.remind_at !== undefined
+      ? input.remind_at && input.remind_at.trim()
+        ? input.remind_at.trim()
+        : null
+      : existing.remind_at ?? null;
+  const nextReminderSentAt =
+    input.remind_at !== undefined && nextRemindAt !== (existing.remind_at ?? null)
+      ? null
+      : existing.reminder_sent_at ?? null;
 
   db.prepare(`
     UPDATE notes
-    SET body = ?, type = ?, note_date = ?, is_done = ?, done_at = ?
+    SET body = ?, type = ?, note_date = ?, is_done = ?, done_at = ?, remind_at = ?, reminder_sent_at = ?
     WHERE id = ?
-  `).run(nextBody, nextType, nextDate, nextIsDone, nextDoneAt, noteId);
+  `).run(nextBody, nextType, nextDate, nextIsDone, nextDoneAt, nextRemindAt, nextReminderSentAt, noteId);
 
   return {
     id: existing.id,
@@ -670,6 +783,8 @@ export function updateNote(
     created_by: existing.created_by,
     created_at: existing.created_at,
     archived_at: existing.archived_at,
+    remind_at: nextRemindAt,
+    reminder_sent_at: nextReminderSentAt,
   };
 }
 
@@ -727,48 +842,280 @@ export function getExportData(from: string, to: string): {
 
 export interface StoredPushSubscription {
   id: string;
+  user_id: string;
   endpoint: string;
   p256dh: string;
   auth: string;
-  member_id: number | null;
-  client_id: string | null;
+  user_agent: string | null;
+  last_used_at: string;
 }
 
 export function upsertPushSubscription(input: {
+  userId: string;
   endpoint: string;
   p256dh: string;
   auth: string;
-  memberId: number | null;
-  clientId: string | null;
   userAgent: string | null;
 }): void {
   const nowIso = new Date().toISOString();
   const id = crypto.randomUUID();
   db.prepare(`
-    INSERT INTO push_subscriptions (id, endpoint, p256dh, auth, member_id, client_id, user_agent, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, user_agent, created_at, last_used_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(endpoint) DO UPDATE SET
+      user_id = excluded.user_id,
       p256dh = excluded.p256dh,
       auth = excluded.auth,
-      member_id = excluded.member_id,
-      client_id = excluded.client_id,
       user_agent = excluded.user_agent,
-      updated_at = excluded.updated_at
-  `).run(id, input.endpoint, input.p256dh, input.auth, input.memberId, input.clientId, input.userAgent, nowIso, nowIso);
+      last_used_at = excluded.last_used_at
+  `).run(id, input.userId, input.endpoint, input.p256dh, input.auth, input.userAgent, nowIso, nowIso);
 }
 
-export function deletePushSubscriptionByEndpoint(endpoint: string): void {
-  db.prepare(`DELETE FROM push_subscriptions WHERE endpoint = ?`).run(endpoint);
+export function deletePushSubscriptionByEndpoint(userId: string, endpoint: string): void {
+  db.prepare(`DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?`).run(
+    userId,
+    endpoint
+  );
 }
 
 export function deletePushSubscriptionById(id: string): void {
   db.prepare(`DELETE FROM push_subscriptions WHERE id = ?`).run(id);
 }
 
-export function getAllPushSubscriptions(): StoredPushSubscription[] {
+export function touchPushSubscription(id: string): void {
+  db.prepare(`UPDATE push_subscriptions SET last_used_at = ? WHERE id = ?`).run(
+    new Date().toISOString(),
+    id
+  );
+}
+
+export function getPushSubscriptionsForUser(userId: string): StoredPushSubscription[] {
   return db
-    .prepare(`SELECT id, endpoint, p256dh, auth, member_id, client_id FROM push_subscriptions`)
-    .all() as StoredPushSubscription[];
+    .prepare(
+      `SELECT id, user_id, endpoint, p256dh, auth, user_agent, last_used_at FROM push_subscriptions WHERE user_id = ?`
+    )
+    .all(userId) as StoredPushSubscription[];
+}
+
+export function getNotificationPreferences(userId: string): NotificationPreferences {
+  const row = db
+    .prepare(
+      `SELECT user_id, reminders_enabled, mentions_enabled, assignments_enabled, quiet_hours_start, quiet_hours_end FROM notification_preferences WHERE user_id = ?`
+    )
+    .get(userId) as
+    | {
+        user_id: string;
+        reminders_enabled: number;
+        mentions_enabled: number;
+        assignments_enabled: number;
+        quiet_hours_start: string | null;
+        quiet_hours_end: string | null;
+      }
+    | undefined;
+
+  if (!row) {
+    return {
+      user_id: userId,
+      reminders_enabled: true,
+      mentions_enabled: true,
+      assignments_enabled: true,
+      quiet_hours_start: null,
+      quiet_hours_end: null,
+    };
+  }
+
+  return {
+    user_id: row.user_id,
+    reminders_enabled: row.reminders_enabled === 1,
+    mentions_enabled: row.mentions_enabled === 1,
+    assignments_enabled: row.assignments_enabled === 1,
+    quiet_hours_start: row.quiet_hours_start,
+    quiet_hours_end: row.quiet_hours_end,
+  };
+}
+
+export function upsertNotificationPreferences(
+  userId: string,
+  patch: Partial<NotificationPreferences>
+): NotificationPreferences {
+  const current = getNotificationPreferences(userId);
+  const next: NotificationPreferences = {
+    user_id: userId,
+    reminders_enabled: patch.reminders_enabled ?? current.reminders_enabled,
+    mentions_enabled: patch.mentions_enabled ?? current.mentions_enabled,
+    assignments_enabled: patch.assignments_enabled ?? current.assignments_enabled,
+    quiet_hours_start:
+      patch.quiet_hours_start !== undefined ? patch.quiet_hours_start : current.quiet_hours_start,
+    quiet_hours_end:
+      patch.quiet_hours_end !== undefined ? patch.quiet_hours_end : current.quiet_hours_end,
+  };
+
+  db.prepare(`
+    INSERT INTO notification_preferences (
+      user_id, reminders_enabled, mentions_enabled, assignments_enabled, quiet_hours_start, quiet_hours_end, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET
+      reminders_enabled = excluded.reminders_enabled,
+      mentions_enabled = excluded.mentions_enabled,
+      assignments_enabled = excluded.assignments_enabled,
+      quiet_hours_start = excluded.quiet_hours_start,
+      quiet_hours_end = excluded.quiet_hours_end,
+      updated_at = excluded.updated_at
+  `).run(
+    userId,
+    next.reminders_enabled ? 1 : 0,
+    next.mentions_enabled ? 1 : 0,
+    next.assignments_enabled ? 1 : 0,
+    next.quiet_hours_start,
+    next.quiet_hours_end,
+    new Date().toISOString()
+  );
+
+  return next;
+}
+
+export function createNotificationRecord(input: {
+  userId: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  url: string;
+  entityType?: string | null;
+  entityId?: string | null;
+  createdBy?: string | null;
+}): NotificationRecord {
+  const id = crypto.randomUUID();
+  const createdAt = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO notifications (
+      id, user_id, type, title, body, url, entity_type, entity_id, created_by, read_at, push_sent_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
+  `).run(
+    id,
+    input.userId,
+    input.type,
+    input.title,
+    input.body,
+    input.url,
+    input.entityType ?? null,
+    input.entityId ?? null,
+    input.createdBy ?? null,
+    createdAt
+  );
+
+  return {
+    id,
+    user_id: input.userId,
+    type: input.type,
+    title: input.title,
+    body: input.body,
+    url: input.url,
+    entity_type: input.entityType ?? null,
+    entity_id: input.entityId ?? null,
+    created_by: input.createdBy ?? null,
+    read_at: null,
+    push_sent_at: null,
+    created_at: createdAt,
+  };
+}
+
+export function getNotificationsForUser(userId: string, limit = 50): NotificationRecord[] {
+  return db
+    .prepare(
+      `SELECT id, user_id, type, title, body, url, entity_type, entity_id, created_by, read_at, push_sent_at, created_at
+       FROM notifications
+       WHERE user_id = ?
+       ORDER BY created_at DESC
+       LIMIT ?`
+    )
+    .all(userId, limit) as NotificationRecord[];
+}
+
+export function getNotificationById(id: string): NotificationRecord | null {
+  const row = db
+    .prepare(
+      `SELECT id, user_id, type, title, body, url, entity_type, entity_id, created_by, read_at, push_sent_at, created_at
+       FROM notifications WHERE id = ?`
+    )
+    .get(id) as NotificationRecord | undefined;
+  return row ?? null;
+}
+
+export function markNotificationRead(userId: string, id: string): boolean {
+  const res = db
+    .prepare(`UPDATE notifications SET read_at = COALESCE(read_at, ?) WHERE id = ? AND user_id = ?`)
+    .run(new Date().toISOString(), id, userId);
+  return res.changes > 0;
+}
+
+export function markAllNotificationsRead(userId: string): number {
+  const res = db
+    .prepare(`UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL`)
+    .run(new Date().toISOString(), userId);
+  return res.changes;
+}
+
+export function markNotificationPushSent(id: string): void {
+  db.prepare(`UPDATE notifications SET push_sent_at = ? WHERE id = ?`).run(
+    new Date().toISOString(),
+    id
+  );
+}
+
+export interface ClaimedLocalReminder {
+  entity_type: 'task' | 'note';
+  entity_id: string;
+  title: string;
+  list: string;
+  owner_id: number | null;
+}
+
+export function claimDueLocalReminders(): ClaimedLocalReminder[] {
+  const nowIso = new Date().toISOString();
+  const claimed: ClaimedLocalReminder[] = [];
+
+  const tx = db.transaction(() => {
+    const dueTasks = db
+      .prepare(`
+        SELECT id, title, list, owner_id
+        FROM tasks
+        WHERE is_active = 1 AND remind_at IS NOT NULL AND reminder_sent_at IS NULL AND remind_at <= ?
+      `)
+      .all(nowIso) as Array<{ id: string; title: string; list: string; owner_id: number }>;
+
+    for (const t of dueTasks) {
+      db.prepare(`UPDATE tasks SET reminder_sent_at = ? WHERE id = ?`).run(nowIso, t.id);
+      claimed.push({
+        entity_type: 'task',
+        entity_id: t.id,
+        title: t.title,
+        list: t.list,
+        owner_id: t.owner_id,
+      });
+    }
+
+    const dueNotes = db
+      .prepare(`
+        SELECT id, body, created_by
+        FROM notes
+        WHERE archived_at IS NULL AND is_done = 0 AND remind_at IS NOT NULL AND reminder_sent_at IS NULL AND remind_at <= ?
+      `)
+      .all(nowIso) as Array<{ id: string; body: string; created_by: number | null }>;
+
+    for (const n of dueNotes) {
+      db.prepare(`UPDATE notes SET reminder_sent_at = ? WHERE id = ?`).run(nowIso, n.id);
+      claimed.push({
+        entity_type: 'note',
+        entity_id: n.id,
+        title: n.body,
+        list: 'notes',
+        owner_id: n.created_by,
+      });
+    }
+  });
+
+  tx();
+  return claimed;
 }
 
 export function pingDatabase(): boolean {
