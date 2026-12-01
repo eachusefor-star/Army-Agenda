@@ -6,6 +6,7 @@ import {
   STATUS_META,
   type ExportDataResponse,
   type TaskLogItem,
+  type TaskStatus,
 } from '../shared/types';
 
 export interface ExportSections {
@@ -106,7 +107,7 @@ function populateTaskSheet(
     const row = sheet.addRow({
       date: item.log_date,
       task: item.title_snapshot,
-      owner: getMemberName(item.owner_id, members),
+      owner: item.is_general ? 'عامة' : getMemberName(item.owner_id, members),
       status: STATUS_META[item.status].label,
       doneBy: item.done_by ? getMemberName(item.done_by, members) : '—',
       doneAt: item.done_at ? formatCairoTime(item.done_at) : '—',
@@ -114,10 +115,11 @@ function populateTaskSheet(
 
     // Subtle semantic text color on status column
     const statusCell = row.getCell('status');
-    const colorMap = {
+    const colorMap: Record<TaskStatus, string> = {
       todo: 'FFB7791F',
       doing: 'FF2563A8',
       done: 'FF1E8E5A',
+      cancelled: 'FF64748B',
     };
     statusCell.font = {
       name: 'Cairo',

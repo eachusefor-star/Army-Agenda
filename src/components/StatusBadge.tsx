@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  Ban,
   CheckCircle2,
   CircleDashed,
   Clock,
@@ -19,6 +20,8 @@ export function getStatusIcon(status: DisplayStatusKey) {
       return Clock;
     case 'done':
       return CheckCircle2;
+    case 'cancelled':
+      return Ban;
     case 'overdue':
       return AlertTriangle;
   }

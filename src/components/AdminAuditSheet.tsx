@@ -48,6 +48,22 @@ const ACTION_LABELS: Record<AdminActionType, { label: string; tone: string }> = 
     label: 'تعيين مسؤول استقبال العميد',
     tone: 'bg-teal-50 text-teal-800 dark:bg-teal-500/15 dark:text-teal-300 border-teal-200 dark:border-teal-500/35',
   },
+  edit_yesterday_report: {
+    label: 'تعديل في تقرير أمس',
+    tone: 'bg-purple-50 text-purple-800 dark:bg-purple-500/15 dark:text-purple-300 border-purple-200 dark:border-purple-500/35',
+  },
+  cancel_task: {
+    label: 'إلغاء مهمة',
+    tone: 'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700',
+  },
+  edit_reason: {
+    label: 'تعديل سبب عدم التنفيذ',
+    tone: 'bg-orange-50 text-orange-800 dark:bg-orange-500/15 dark:text-orange-300 border-orange-200 dark:border-orange-500/35',
+  },
+  move_task_date: {
+    label: 'نقل تاريخ مهمة',
+    tone: 'bg-sky-50 text-sky-800 dark:bg-sky-500/15 dark:text-sky-300 border-sky-200 dark:border-sky-500/35',
+  },
 };
 
 export function AdminAuditSheet({ open, onClose, isMaster, userId }: AdminAuditSheetProps) {

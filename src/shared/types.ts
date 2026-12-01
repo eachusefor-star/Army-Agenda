@@ -1,5 +1,6 @@
 export type TaskListType = 'dean' | 'daily';
-export type TaskStatus = 'todo' | 'doing' | 'done';
+export type TaskStatus = 'todo' | 'doing' | 'done' | 'cancelled';
+export type TaskType = 'routine' | 'sudden';
 export type NoteType = 'general' | 'important';
 export type NotificationType = 'reminder' | 'mention' | 'assignment' | 'note' | 'general';
 
@@ -26,6 +27,16 @@ export interface TaskLogItem {
   title_snapshot: string;
   owner_id: number | null;
   status: TaskStatus;
+  task_type?: TaskType;
+  is_general?: boolean;
+  work_date?: string | null;
+  carried_from?: string | null;
+  due_at?: string | null;
+  notified_assignee_at?: string | null;
+  notified_team_at?: string | null;
+  reason_note?: string | null;
+  reason_by?: string | null;
+  reason_at?: string | null;
   done_by: number | null;
   done_at: string | null;
   completed_by?: string | null;
@@ -64,7 +75,11 @@ export type AdminActionType =
   | 'edit_done_task'
   | 'reassign_done_task'
   | 'delete_done_task'
-  | 'set_dean_day_assignment';
+  | 'set_dean_day_assignment'
+  | 'edit_yesterday_report'
+  | 'cancel_task'
+  | 'edit_reason'
+  | 'move_task_date';
 
 export interface AdminActionRecord {
   id: string;
@@ -102,6 +117,7 @@ export interface NoteItem {
   archived_at: string | null;
   remind_at?: string | null;
   reminder_sent_at?: string | null;
+  converted_task_id?: string | null;
   /** Client-only optimistic placeholder marker */
   _optimistic?: boolean;
 }
@@ -147,6 +163,11 @@ export interface DayDataResponse {
   deanAssignment?: DeanDayMeta;
   dean: TaskLogItem[];
   daily: TaskLogItem[];
+  /** True per section when today's work day has started but server rollover hasn't created instances yet */
+  rolloverPending?: {
+    dean: boolean;
+    daily: boolean;
+  };
 }
 
 export interface HistoryResponse {
@@ -154,6 +175,14 @@ export interface HistoryResponse {
   availableDates: string[];
   dean: TaskLogItem[];
   daily: TaskLogItem[];
+}
+
+export interface YesterdayReportResponse {
+  date: string;
+  members: Member[];
+  profiles: UserProfile[];
+  items: TaskLogItem[];
+  carriedOverTaskIds: string[];
 }
 
 export interface ExportDataResponse {
@@ -245,6 +274,14 @@ export const STATUS_META: Record<
     text: 'text-emerald-700 dark:text-emerald-300',
     border: 'border-emerald-200 dark:border-emerald-500/35',
     dot: '#10B981',
+  },
+  cancelled: {
+    label: 'ملغية',
+    short: 'ملغية',
+    bg: 'bg-zinc-100 dark:bg-zinc-800/80',
+    text: 'text-zinc-600 dark:text-zinc-400',
+    border: 'border-zinc-200 dark:border-zinc-700',
+    dot: '#71717A',
   },
 };
 

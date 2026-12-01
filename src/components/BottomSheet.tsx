@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, motion, useDragControls } from 'motion/react';
 import { useEffect, type ReactNode } from 'react';
 
 interface BottomSheetProps {
@@ -17,6 +17,8 @@ export function BottomSheet({
   subtitle,
   children,
 }: BottomSheetProps) {
+  const dragControls = useDragControls();
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -46,40 +48,58 @@ export function BottomSheet({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.16 }}
             onClick={onClose}
-            className="fixed inset-0 bg-slate-950/50 backdrop-blur-[3px]"
+            className="fixed inset-0 bg-slate-950/55 backdrop-blur-[3px]"
           />
 
           <motion.div
-            initial={{ y: 32, opacity: 0 }}
+            initial={{ y: 36, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
-            exit={{ y: 24, opacity: 0 }}
+            exit={{ y: 36, opacity: 0 }}
             transition={{ type: 'spring', stiffness: 380, damping: 34 }}
+            drag="y"
+            dragControls={dragControls}
+            dragListener={false}
+            dragConstraints={{ top: 0, bottom: 0 }}
+            dragElastic={{ top: 0, bottom: 0.45 }}
+            onDragEnd={(_e, info) => {
+              if (info.offset.y > 72 || info.velocity.y > 420) {
+                onClose();
+              }
+            }}
             className="relative z-10 w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-2xl max-h-[90dvh] flex flex-col overflow-hidden"
           >
-            {/* Mobile grab handle */}
-            <div className="sm:hidden pt-3 pb-1 flex justify-center" aria-hidden="true">
-              <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700" />
-            </div>
-
-            <div className="flex items-start justify-between gap-4 px-5 pt-4 pb-3.5 border-b border-[var(--border-default)]">
-              <div className="min-w-0">
-                <h2 className="text-lg font-bold text-[var(--text-primary)] leading-snug">
-                  {title}
-                </h2>
-                {subtitle && (
-                  <p className="text-xs text-[var(--text-muted)] mt-0.5 leading-relaxed">
-                    {subtitle}
-                  </p>
-                )}
+            {/* Swipe-down drag handle + header */}
+            <div
+              onPointerDown={(e) => {
+                if ((e.target as HTMLElement).closest('button')) return;
+                dragControls.start(e);
+              }}
+              className="touch-none select-none cursor-grab active:cursor-grabbing sm:cursor-default"
+            >
+              <div className="sm:hidden pt-3 pb-1 flex justify-center" aria-hidden="true">
+                <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700" />
               </div>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="إغلاق"
-                className="min-h-[44px] min-w-[44px] -me-2 -mt-2 inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer shrink-0"
-              >
-                <X className="w-5 h-5" />
-              </button>
+
+              <div className="flex items-start justify-between gap-4 px-5 pt-3.5 pb-3 border-b border-[var(--border-default)]">
+                <div className="min-w-0">
+                  <h2 className="text-base sm:text-lg font-bold text-[var(--text-primary)] leading-snug">
+                    {title}
+                  </h2>
+                  {subtitle && (
+                    <p className="text-xs text-[var(--text-muted)] mt-0.5 leading-relaxed">
+                      {subtitle}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="إغلاق"
+                  className="min-h-[44px] min-w-[44px] -me-2 -mt-2 inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             <div className="p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:pb-5 overflow-y-auto">

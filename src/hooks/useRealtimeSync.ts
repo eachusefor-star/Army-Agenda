@@ -43,6 +43,7 @@ export function useRealtimeSync({ enabled, userId }: UseRealtimeSyncOptions) {
         () => {
           scheduleInvalidate('day-and-history', [
             ['day', userId],
+            ['yesterday-report', userId],
             ['history', userId],
           ]);
         }
@@ -53,6 +54,7 @@ export function useRealtimeSync({ enabled, userId }: UseRealtimeSyncOptions) {
         () => {
           scheduleInvalidate('day-and-history', [
             ['day', userId],
+            ['yesterday-report', userId],
             ['history', userId],
           ]);
         }

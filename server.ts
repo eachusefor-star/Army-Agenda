@@ -3,6 +3,7 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import clearLegacyCookieHandler from './api/auth/clear-legacy-cookie.ts';
+import cronLateTasksHandler from './api/cron/late-tasks.ts';
 import cronRemindersHandler from './api/cron/reminders.ts';
 import keepaliveHandler from './api/keepalive.ts';
 import notificationEventsHandler from './api/notifications/events.ts';
@@ -60,6 +61,10 @@ app.all('/api/notifications/events', (req, res) => {
 
 app.all('/api/cron/reminders', (req, res) => {
   void cronRemindersHandler(req, res);
+});
+
+app.all('/api/cron/late-tasks', (req, res) => {
+  void cronLateTasksHandler(req, res);
 });
 
 app.all('/api/voice/understand', (req, res) => {

@@ -46,19 +46,41 @@ const arabicShortDateFormatter = new Intl.DateTimeFormat('ar-EG', {
   month: 'short',
 });
 
+export const WORK_DAY_START_HOUR = 2;
+
 /**
- * Single source of truth for today's YYYY-MM-DD calendar date in Africa/Cairo.
- * Never uses a fixed UTC offset so DST transitions are always respected.
+ * Raw calendar YYYY-MM-DD in Africa/Cairo (midnight boundary).
  */
-export function cairoToday(now: Date = new Date()): string {
+export function cairoCalendarDate(now: Date = new Date()): string {
   return cairoDateFormatter.format(now);
 }
 
 /**
- * Returns Cairo calendar date shifted by `daysDelta` days (e.g., -1 for yesterday).
+ * Shared Work Day function (mirrors SQL `public.work_date(timestamptz)`):
+ * A work day starts at 02:00 AM Africa/Cairo and ends at 02:00 AM the next day.
+ * Anything between 12:00 AM and 01:59 AM Cairo time belongs to the previous work day.
+ */
+export function workDate(now: Date = new Date()): string {
+  const clock = cairoClock(now);
+  if (clock.hour < WORK_DAY_START_HOUR) {
+    return shiftIsoDate(clock.dateStr, -1);
+  }
+  return clock.dateStr;
+}
+
+/**
+ * Single source of truth for today's active work day (YYYY-MM-DD in Africa/Cairo,
+ * starting at 2:00 AM Cairo time). Never uses a fixed UTC offset so DST is respected.
+ */
+export function cairoToday(now: Date = new Date()): string {
+  return workDate(now);
+}
+
+/**
+ * Returns active Cairo work date shifted by `daysDelta` days (e.g., -1 for yesterday).
  */
 export function cairoDateOffset(daysDelta: number, now: Date = new Date()): string {
-  const today = cairoToday(now);
+  const today = workDate(now);
   return shiftIsoDate(today, daysDelta);
 }
 
@@ -105,28 +127,39 @@ export function cairoClock(now: Date = new Date()): {
 }
 
 /**
- * Computes accurate milliseconds until the next 00:00:01 Africa/Cairo,
- * handling DST boundaries safely by stepping forward if needed.
+ * Computes accurate milliseconds until the next 02:00:02 Africa/Cairo work-day rollover,
+ * handling DST boundaries safely.
  */
-export function msUntilNextCairoMidnight(now: Date = new Date()): number {
+export function msUntilNextWorkDay(now: Date = new Date()): number {
+  const currentWorkDay = workDate(now);
   const clock = cairoClock(now);
   const secondsPassed = clock.hour * 3600 + clock.minute * 60 + clock.second;
-  // Estimate remaining ms to midnight + 1.5s buffer
-  const roughMs = Math.max(2000, (86400 - secondsPassed) * 1000 + 1500);
-  // Check if DST makes roughMs land on same date or skip slightly; refine cleanly
+  const targetSeconds = WORK_DAY_START_HOUR * 3600;
+  const deltaSeconds =
+    clock.hour < WORK_DAY_START_HOUR
+      ? targetSeconds - secondsPassed
+      : 86400 - secondsPassed + targetSeconds;
+
+  const roughMs = Math.max(2000, deltaSeconds * 1000 + 2000);
   const probe = new Date(now.getTime() + roughMs);
-  if (cairoToday(probe) === clock.dateStr) {
+  if (workDate(probe) === currentWorkDay) {
     // Fall-back DST day (25 hours): add 1 hour
     return roughMs + 3600 * 1000;
   }
-  // Check 1 hour earlier for spring-forward DST day (23 hours)
   if (roughMs > 3600 * 1000 + 5000) {
     const earlierProbe = new Date(now.getTime() + roughMs - 3600 * 1000);
-    if (cairoToday(earlierProbe) !== clock.dateStr) {
+    if (workDate(earlierProbe) !== currentWorkDay) {
       return roughMs - 3600 * 1000;
     }
   }
   return roughMs;
+}
+
+/**
+ * Alias preserved for backwards compatibility — targets the 02:00 AM Cairo work-day rollover.
+ */
+export function msUntilNextCairoMidnight(now: Date = new Date()): number {
+  return msUntilNextWorkDay(now);
 }
 
 /**

@@ -10,6 +10,7 @@ import {
   BellRing,
   CalendarClock,
   CheckSquare,
+  ClipboardCheck,
   GraduationCap,
   Languages,
   LogOut,
@@ -28,6 +29,7 @@ import { Toaster, toast } from 'sonner';
 import { AuthGate } from './components/AuthGate';
 import { BottomSheet } from './components/BottomSheet';
 import { ChecklistView } from './components/ChecklistView';
+import { DailyDayHeader } from './components/DailyDayHeader';
 import { DeanDayHeader } from './components/DeanDayHeader';
 import { MemberLinkGate } from './components/MemberLinkGate';
 import { NotesView } from './components/NotesView';
@@ -61,6 +63,7 @@ import {
   type TaskListType,
   type TaskLogItem,
   type TaskStatus,
+  type TaskType,
 } from './shared/types';
 
 import type { VoiceSourceContext } from './shared/voiceSchema';
@@ -68,6 +71,9 @@ import type { VoiceSourceContext } from './shared/voiceSchema';
 // Lazy-load secondary heavy views to keep initial mobile load fast
 const HistoryExportView = lazy(() =>
   import('./components/HistoryExportView').then((m) => ({ default: m.HistoryExportView }))
+);
+const YesterdayReportView = lazy(() =>
+  import('./components/YesterdayReportView').then((m) => ({ default: m.YesterdayReportView }))
 );
 const NotificationSheet = lazy(() =>
   import('./components/NotificationPopover').then((m) => ({ default: m.NotificationSheet }))
@@ -79,7 +85,7 @@ const VoiceInputSheet = lazy(() =>
   import('./components/VoiceInputSheet').then((m) => ({ default: m.VoiceInputSheet }))
 );
 
-type ActiveTab = 'dean' | 'daily' | 'notes' | 'history';
+type ActiveTab = 'dean' | 'daily' | 'notes' | 'report' | 'history';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -116,16 +122,27 @@ export default function App() {
 function getInitialTabFromUrl(): ActiveTab {
   if (typeof window === 'undefined') return 'dean';
   const param = new URLSearchParams(window.location.search).get('tab');
-  if (param === 'dean' || param === 'daily' || param === 'notes' || param === 'history') {
+  if (
+    param === 'dean' ||
+    param === 'daily' ||
+    param === 'notes' ||
+    param === 'report' ||
+    param === 'history'
+  ) {
     return param;
   }
   return 'dean';
 }
 
-function getInitialDeanDateFromUrl(): string {
+function getInitialDateFromUrl(expectedTab?: 'dean' | 'daily'): string {
   const fallback = cairoToday();
   if (typeof window === 'undefined') return fallback;
-  const param = new URLSearchParams(window.location.search).get('day');
+  const params = new URLSearchParams(window.location.search);
+  const tabParam = params.get('tab');
+  if (expectedTab && tabParam && tabParam !== expectedTab) {
+    return fallback;
+  }
+  const param = params.get('day');
   if (param && isValidIsoDate(param)) {
     return param;
   }
@@ -151,7 +168,12 @@ function AgendaApp() {
   const { theme, preference: themePreference, setThemePreference, toggleTheme } = useTheme();
   const { locale: statusLocale, toggleLocale: toggleStatusLocale } = useStatusLabels();
   const [activeTab, setActiveTab] = useState<ActiveTab>(getInitialTabFromUrl);
-  const [deanSelectedDate, setDeanSelectedDate] = useState<string>(getInitialDeanDateFromUrl);
+  const [deanSelectedDate, setDeanSelectedDate] = useState<string>(() =>
+    getInitialDateFromUrl('dean')
+  );
+  const [dailySelectedDate, setDailySelectedDate] = useState<string>(() =>
+    getInitialDateFromUrl('daily')
+  );
   const [highlightedNoteId, setHighlightedNoteId] = useState<string | null>(getInitialNoteIdFromUrl);
   const [pendingReadNotifId, setPendingReadNotifId] = useState<string | null>(
     getInitialNotifIdFromUrl
@@ -163,6 +185,7 @@ function AgendaApp() {
   const [taskSheetOpen, setTaskSheetOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<TaskLogItem | null>(null);
   const [editingTaskIsOverride, setEditingTaskIsOverride] = useState(false);
+  const [convertingNote, setConvertingNote] = useState<NoteItem | null>(null);
   const [reopenTarget, setReopenTarget] = useState<{
     item: TaskLogItem;
     isAdminOverride: boolean;
@@ -189,6 +212,7 @@ function AgendaApp() {
     setTaskSheetOpen(false);
     setEditingTask(null);
     setEditingTaskIsOverride(false);
+    setConvertingNote(null);
     setReopenTarget(null);
     setDeleteOverrideTarget(null);
     setNotifSheetOpen(false);
@@ -238,16 +262,18 @@ function AgendaApp() {
   // Track previous Cairo today so midnight rollover advances deanSelectedDate only if user was on today
   const prevTodayRef = useRef<string>(cairoToday());
 
-  // Africa/Cairo midnight rollover (no cron)
+  // Africa/Cairo 2:00 AM work-day rollover
   const handleMidnightRollover = useCallback(
     (newDate: string) => {
       const previousToday = prevTodayRef.current;
       prevTodayRef.current = newDate;
       clearSessionRuntimeCaches();
       setDeanSelectedDate((curr) => (curr === previousToday ? newDate : curr));
+      setDailySelectedDate((curr) => (curr === previousToday ? newDate : curr));
       void qc.invalidateQueries({ queryKey: ['day'] });
+      void qc.invalidateQueries({ queryKey: ['yesterday-report'] });
       void qc.invalidateQueries({ queryKey: ['history'] });
-      toast.info(`يوم جديد سعيد — ${formatArabicDate(newDate)}، تم تجديد المهام تلقائياً.`);
+      toast.info(`يوم عمل جديد — ${formatArabicDate(newDate)}، تم تجديد المهام الروتينية وترحيل غير المنجزة.`);
     },
     [qc]
   );
@@ -263,12 +289,22 @@ function AgendaApp() {
     try {
       const parsed = new URL(rawUrl, window.location.origin);
       const param = parsed.searchParams.get('tab');
-      if (param === 'dean' || param === 'daily' || param === 'notes' || param === 'history') {
+      if (
+        param === 'dean' ||
+        param === 'daily' ||
+        param === 'notes' ||
+        param === 'report' ||
+        param === 'history'
+      ) {
         setActiveTab(param);
       }
       const dayParam = parsed.searchParams.get('day');
       if (dayParam && isValidIsoDate(dayParam)) {
-        setDeanSelectedDate(dayParam);
+        if (param === 'daily') {
+          setDailySelectedDate(dayParam);
+        } else {
+          setDeanSelectedDate(dayParam);
+        }
       }
       const noteParam = parsed.searchParams.get('note');
       if (noteParam && UUID_REGEX.test(noteParam)) {
@@ -298,15 +334,23 @@ function AgendaApp() {
   const dayQueryPrefix = ['day', currentUserId ?? 'anon'] as const;
   const dayQueryKey = ['day', currentUserId ?? 'anon', todayDate] as const;
   const deanDayQueryKey = ['day', currentUserId ?? 'anon', deanSelectedDate] as const;
+  const dailyDayQueryKey = ['day', currentUserId ?? 'anon', dailySelectedDate] as const;
   const notesQueryKey = ['notes', currentUserId ?? 'anon'] as const;
   const noteReadStateQueryKey = ['note-read-state', currentUserId ?? 'anon'] as const;
   const adminAuditQueryKey = ['admin-audit-logs', currentUserId ?? 'anon'] as const;
 
-  // Today's tasks & logs query (user-scoped key)
+  const getRolloverRefetchInterval = (query: { state: { data?: DayDataResponse } }) => {
+    const d = query.state.data;
+    if (!d?.isToday) return false;
+    return d.rolloverPending?.dean || d.rolloverPending?.daily ? 8_000 : false;
+  };
+
+  // Today's tasks & logs query (user-scoped key; strictly today's work day for overall progress)
   const dayQuery = useQuery({
     queryKey: dayQueryKey,
     queryFn: () => api.getDay(todayDate),
     enabled: isReadyForData,
+    refetchInterval: getRolloverRefetchInterval,
   });
 
   // Dean tab selected day query (automatically shares cache with dayQuery when viewing today)
@@ -314,7 +358,35 @@ function AgendaApp() {
     queryKey: deanDayQueryKey,
     queryFn: () => api.getDay(deanSelectedDate),
     enabled: isReadyForData,
+    refetchInterval: getRolloverRefetchInterval,
   });
+
+  // Daily tab selected day query (automatically shares cache with dayQuery when viewing today)
+  const dailyDayQuery = useQuery({
+    queryKey: dailyDayQueryKey,
+    queryFn: () => api.getDay(dailySelectedDate),
+    enabled: isReadyForData,
+    refetchInterval: getRolloverRefetchInterval,
+  });
+
+  const isRolloverPending = Boolean(
+    dayQuery.data?.rolloverPending?.dean || dayQuery.data?.rolloverPending?.daily
+  );
+
+  // While today's server rollover is still pending, re-check once on focus/visibility return
+  useEffect(() => {
+    if (!isReadyForData || !isRolloverPending) return;
+    const handleRecheck = () => {
+      if (document.visibilityState === 'hidden') return;
+      void qc.invalidateQueries({ queryKey: ['day', currentUserId ?? 'anon', todayDate] });
+    };
+    window.addEventListener('focus', handleRecheck);
+    document.addEventListener('visibilitychange', handleRecheck);
+    return () => {
+      window.removeEventListener('focus', handleRecheck);
+      document.removeEventListener('visibilitychange', handleRecheck);
+    };
+  }, [isReadyForData, isRolloverPending, qc, currentUserId, todayDate]);
 
   // Persistent team chat notes query (user-scoped key)
   const notesQuery = useQuery({
@@ -331,7 +403,7 @@ function AgendaApp() {
   });
 
   const todayDeanTasks = dayQuery.data?.dean ?? [];
-  const dailyTasks = dayQuery.data?.daily ?? [];
+  const todayDailyTasks = dayQuery.data?.daily ?? [];
   const dayMembers = dayQuery.data?.members ?? [];
   const dayProfiles = dayQuery.data?.profiles ?? [];
 
@@ -341,12 +413,20 @@ function AgendaApp() {
   const deanDayProfiles = deanDayQuery.data?.profiles ?? dayProfiles;
   const deanDayIsPast = deanSelectedDate < todayDate;
 
+  const viewingDailyTasks = dailyDayQuery.data?.daily ?? [];
+  const dailyDayMembers = dailyDayQuery.data?.members ?? dayMembers;
+  const dailyDayProfiles = dailyDayQuery.data?.profiles ?? dayProfiles;
+  const dailyDayIsPast = dailySelectedDate < todayDate;
+
   const notes = notesQuery.data?.notes ?? [];
   const notesLastReadAt = noteReadStateQuery.data?.last_read_at ?? null;
 
-  const allTodayTasks = [...todayDeanTasks, ...dailyTasks];
-  const totalTodayCount = allTodayTasks.length;
-  const totalTodayDone = allTodayTasks.filter((t) => t.status === 'done').length;
+  // Overall progress ring counts ONLY today's work day, excluding cancelled tasks & future tasks
+  const allTodayActiveTasks = [...todayDeanTasks, ...todayDailyTasks].filter(
+    (t) => t.status !== 'cancelled'
+  );
+  const totalTodayCount = allTodayActiveTasks.length;
+  const totalTodayDone = allTodayActiveTasks.filter((t) => t.status === 'done').length;
 
   // Live Realtime cache sync (agenda tables + user's notifications & note_read_state)
   useRealtimeSync({
@@ -553,7 +633,9 @@ function AgendaApp() {
       return { previous, targetKey };
     },
     onSuccess: (_data, vars) => {
-      if (vars.status !== 'done' && reopenTarget?.item.task_id === vars.taskId) {
+      if (vars.status === 'cancelled') {
+        toast.info('تم إلغاء المهمة ولن تُرحَّل مجدداً.');
+      } else if (vars.status !== 'done' && reopenTarget?.item.task_id === vars.taskId) {
         toast.success(
           reopenTarget.isAdminOverride
             ? 'تمت إعادة فتح المهمة (تجاوز الإدارة) وتسجيل الإجراء في السجل.'
@@ -561,6 +643,7 @@ function AgendaApp() {
         );
         setReopenTarget(null);
       }
+      void qc.invalidateQueries({ queryKey: ['yesterday-report'] });
       void qc.invalidateQueries({ queryKey: adminAuditQueryKey });
     },
     onError: (err, _vars, ctx) => {
@@ -576,42 +659,108 @@ function AgendaApp() {
     },
   });
 
+  const saveReasonMutation = useMutation({
+    mutationFn: (vars: { taskId: string; logDate: string; reasonNote: string | null }) =>
+      api.updateLogReason(vars.taskId, vars.logDate, vars.reasonNote),
+    onSuccess: (_data, vars) => {
+      toast.success(vars.reasonNote ? 'تم حفظ سبب عدم الإنجاز.' : 'تم مسح السبب.');
+      void qc.invalidateQueries({ queryKey: dayQueryPrefix });
+      void qc.invalidateQueries({ queryKey: ['yesterday-report'] });
+      void qc.invalidateQueries({ queryKey: adminAuditQueryKey });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'تعذر حفظ سبب عدم الإنجاز.');
+    },
+  });
+
   const createTaskMutation = useMutation({
     mutationFn: (vars: {
       list: TaskListType;
       title: string;
       owner_id?: number | null;
+      task_type?: TaskType;
+      is_general?: boolean;
+      work_date?: string;
       remind_at?: string | null;
       log_date?: string;
     }) => api.createTask(vars),
-    onSuccess: () => {
+    onSuccess: (_created, vars) => {
       setTaskSheetOpen(false);
       setEditingTask(null);
       setEditingTaskIsOverride(false);
-      toast.success('تمت إضافة المهمة بنجاح.');
+      setConvertingNote(null);
+      const targetDate = vars.work_date || vars.log_date || todayDate;
+      if (targetDate > todayDate) {
+        toast.success(`تمت جدولة المهمة ليوم ${formatArabicShortDate(targetDate)}.`);
+      } else {
+        toast.success('تمت إضافة المهمة بنجاح.');
+      }
       void qc.invalidateQueries({ queryKey: dayQueryPrefix });
+      void qc.invalidateQueries({ queryKey: ['yesterday-report'] });
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : 'تعذر إضافة المهمة.');
     },
   });
 
-  const updateTaskMutation = useMutation({
+  const convertNoteMutation = useMutation({
     mutationFn: (vars: {
+      noteId: string;
+      list: TaskListType;
+      title: string;
+      task_type: TaskType;
+      is_general: boolean;
+      owner_id: number | null;
+      work_date: string;
+      remind_at: string | null;
+    }) => api.convertNoteToTask(vars),
+    onSuccess: (_res, vars) => {
+      setTaskSheetOpen(false);
+      setEditingTask(null);
+      setEditingTaskIsOverride(false);
+      setConvertingNote(null);
+      if (vars.work_date > todayDate) {
+        toast.success(
+          `تم تحويل الملاحظة إلى مهمة مجدولة ليوم ${formatArabicShortDate(vars.work_date)}.`
+        );
+      } else {
+        toast.success('تم تحويل الملاحظة إلى مهمة بنجاح.');
+      }
+      void qc.invalidateQueries({ queryKey: notesQueryKey });
+      void qc.invalidateQueries({ queryKey: dayQueryPrefix });
+      void qc.invalidateQueries({ queryKey: ['yesterday-report'] });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'تعذر تحويل الملاحظة إلى مهمة.');
+    },
+  });
+
+  const updateTaskMutation = useMutation({
+    mutationFn: async (vars: {
       taskId: string;
       list: TaskListType;
       title: string;
       owner_id: number | null;
+      task_type: TaskType;
+      is_general: boolean;
+      work_date: string;
       remind_at?: string | null;
       logDate?: string;
-    }) =>
-      api.updateTask(vars.taskId, {
+    }) => {
+      await api.updateTask(vars.taskId, {
         title: vars.title,
-        ...(vars.list === 'daily' && typeof vars.owner_id === 'number'
-          ? { owner_id: vars.owner_id }
-          : {}),
+        task_type: vars.task_type,
+        is_general: vars.list === 'dean' ? false : vars.is_general,
+        owner_id: vars.list === 'dean' || vars.is_general ? null : vars.owner_id,
+        work_date: vars.work_date,
         remind_at: vars.remind_at,
-      }),
+      });
+
+      if (isMaster && vars.logDate && vars.work_date && vars.work_date !== vars.logDate) {
+        await api.moveTaskLogDate(vars.taskId, vars.logDate, vars.work_date);
+      }
+      return { ok: true };
+    },
     onMutate: async (vars) => {
       const targetKey = ['day', currentUserId ?? 'anon', vars.logDate ?? todayDate] as const;
       await qc.cancelQueries({ queryKey: targetKey });
@@ -623,11 +772,17 @@ function AgendaApp() {
               ? {
                   ...t,
                   title_snapshot: vars.title,
+                  task_type: vars.task_type,
+                  is_general: vars.list === 'dean' ? false : vars.is_general,
                   owner_id:
-                    vars.list === 'daily' && typeof vars.owner_id === 'number'
-                      ? vars.owner_id
+                    vars.list === 'daily'
+                      ? vars.is_general
+                        ? null
+                        : vars.owner_id
                       : t.owner_id,
+                  work_date: vars.work_date,
                   remind_at: vars.remind_at !== undefined ? vars.remind_at : t.remind_at,
+                  due_at: vars.remind_at !== undefined ? vars.remind_at : t.due_at,
                 }
               : t
           );
@@ -644,6 +799,7 @@ function AgendaApp() {
       setEditingTask(null);
       setEditingTaskIsOverride(false);
       toast.success('تم حفظ التعديل.');
+      void qc.invalidateQueries({ queryKey: ['yesterday-report'] });
       void qc.invalidateQueries({ queryKey: adminAuditQueryKey });
     },
     onError: (err, _vars, ctx) => {
@@ -908,6 +1064,7 @@ function AgendaApp() {
   const openFabAction = () => {
     setEditingTask(null);
     setEditingTaskIsOverride(false);
+    setConvertingNote(null);
     setTaskSheetOpen(true);
   };
 
@@ -923,14 +1080,15 @@ function AgendaApp() {
       label: 'استقبال العميد',
       mobileLabel: 'استقبال العميد',
       icon: GraduationCap,
-      badge: deanTasks.filter((t) => t.status !== 'done').length,
+      badge: deanTasks.filter((t) => t.status !== 'done' && t.status !== 'cancelled').length,
     },
     {
       id: 'daily',
       label: 'المهام اليومية',
       mobileLabel: 'المهام اليومية',
       icon: CheckSquare,
-      badge: dailyTasks.filter((t) => t.status !== 'done').length,
+      badge: viewingDailyTasks.filter((t) => t.status !== 'done' && t.status !== 'cancelled')
+        .length,
     },
     {
       id: 'notes',
@@ -1024,7 +1182,20 @@ function AgendaApp() {
             );
           })}
 
-          <div className="pt-3 mt-3 border-t border-[var(--border-default)]">
+          <div className="pt-3 mt-3 border-t border-[var(--border-default)] space-y-1">
+            <button
+              type="button"
+              onClick={() => setActiveTab('report')}
+              className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 active:scale-[0.99] transition-all cursor-pointer ${
+                activeTab === 'report'
+                  ? 'bg-blue-600/10 dark:bg-blue-500/18 text-blue-700 dark:text-blue-300'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <ClipboardCheck className="w-[18px] h-[18px] shrink-0" />
+              <span className="whitespace-nowrap">تقرير أمس</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setActiveTab('history')}
@@ -1206,7 +1377,7 @@ function AgendaApp() {
                 onClick={() => setAuditSheetOpen(true)}
                 aria-label="سجل تدقيق الإدارة"
                 title="سجل تدقيق الإدارة (ماستر)"
-                className="min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-500/15 active:scale-95 transition-all cursor-pointer"
+                className="min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-500/15 active:scale-95 transition-all cursor-pointer"
               >
                 <ShieldCheck className="w-5 h-5" />
               </button>
@@ -1214,10 +1385,24 @@ function AgendaApp() {
 
             <button
               type="button"
+              onClick={() => setActiveTab(activeTab === 'report' ? 'dean' : 'report')}
+              aria-label="تقرير أمس"
+              title="تقرير أمس"
+              className={`min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl active:scale-95 transition-all cursor-pointer ${
+                activeTab === 'report'
+                  ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-500/15'
+                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]'
+              }`}
+            >
+              <ClipboardCheck className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab(activeTab === 'history' ? 'dean' : 'history')}
               aria-label="السجل والتصدير"
               title="السجل والتصدير"
-              className={`min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl active:scale-95 transition-all cursor-pointer ${
+              className={`min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl active:scale-95 transition-all cursor-pointer ${
                 activeTab === 'history'
                   ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-500/15'
                   : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]'
@@ -1231,7 +1416,7 @@ function AgendaApp() {
               onClick={() => setNotifSheetOpen(true)}
               aria-label="مركز الإشعارات والإعدادات"
               title="مركز الإشعارات والإعدادات"
-              className="relative min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer"
+              className="relative min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer"
             >
               {notifications.deviceSubscribed ? (
                 <BellRing className="w-5 h-5 text-blue-600 dark:text-blue-400" />
@@ -1252,7 +1437,7 @@ function AgendaApp() {
               onClick={toggleTheme}
               aria-label={theme === 'dark' ? 'الوضع الفاتح' : 'الوضع الداكن'}
               title={theme === 'dark' ? 'الوضع الفاتح' : 'الوضع الداكن'}
-              className="min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer"
+              className="min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer"
             >
               {theme === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
             </button>
@@ -1262,7 +1447,7 @@ function AgendaApp() {
               onClick={handleLogout}
               aria-label="تسجيل الخروج"
               title="تسجيل الخروج"
-              className="min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/12 active:scale-95 transition-all cursor-pointer"
+              className="min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/12 active:scale-95 transition-all cursor-pointer"
             >
               <LogOut className="w-5 h-5" />
             </button>
@@ -1277,7 +1462,9 @@ function AgendaApp() {
         className={
           activeTab === 'notes'
             ? 'flex-1 w-full min-w-0 p-0 pb-[calc(4rem+env(safe-area-inset-bottom))] lg:px-10 lg:py-6 flex flex-col'
-            : 'flex-1 w-full min-w-0 px-3.5 sm:px-6 lg:px-10 pt-4 sm:pt-7 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-12'
+            : activeTab === 'dean'
+              ? 'flex-1 w-full min-w-0 px-2.5 sm:px-6 lg:px-10 pt-1 sm:pt-3 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-12'
+              : 'flex-1 w-full min-w-0 px-3.5 sm:px-6 lg:px-10 pt-4 sm:pt-7 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-12'
         }
       >
         <div className={activeTab === 'notes' ? 'w-full max-w-4xl mx-auto flex-1 flex flex-col min-h-0' : 'w-full max-w-4xl mx-auto'}>
@@ -1288,14 +1475,21 @@ function AgendaApp() {
               <ChecklistView
                 list="dean"
                 title="استقبال العميد"
-                subtitle="تجهيزات ومهام الاستقبال — مسؤول واحد لكل يوم تنطبق عليه كل المهام تلقائياً، والمهام المنجزة تبقى مقفولة."
+                subtitle="تجهيزات ومهام الاستقبال — مسؤول واحد لكل يوم تنطبق عليه كل المهام تلقائياً، وتتجدد الروتينية عند ٢:٠٠ ص."
                 items={deanTasks}
                 members={deanDayMembers}
                 profiles={deanDayProfiles}
                 currentUserId={currentUserId}
+                boundMemberId={boundMemberId}
                 isMaster={isMaster}
                 isLoading={deanDayQuery.isLoading}
+                isPreparingDay={
+                  deanSelectedDate === todayDate && Boolean(deanDayQuery.data?.rolloverPending?.dean)
+                }
+                onRefreshDay={() => void deanDayQuery.refetch()}
                 readOnlyDay={deanDayIsPast}
+                viewingDate={deanSelectedDate}
+                todayDate={todayDate}
                 deanDayMemberId={deanAssignment?.member_id ?? null}
                 topSlot={
                   <DeanDayHeader
@@ -1327,128 +1521,204 @@ function AgendaApp() {
                     }
                   />
                 }
-                  onAddClick={() => {
-                    setEditingTask(null);
-                    setEditingTaskIsOverride(false);
-                    setTaskSheetOpen(true);
-                  }}
-                  onVoiceClick={() => setVoiceSheetContext('dean')}
-                  onEditClick={(item, isOverride) => {
-                    setEditingTask(item);
-                    setEditingTaskIsOverride(isOverride);
-                    setTaskSheetOpen(true);
-                  }}
-                  onDelete={(item, isOverride) => {
-                    if (isOverride) {
-                      setDeleteOverrideTarget(item);
-                    } else {
-                      deleteTaskMutation.mutate(item);
-                    }
-                  }}
-                  onStatusChange={(item, nextStatus) =>
-                    statusMutation.mutate({
-                      taskId: item.task_id,
-                      status: nextStatus,
-                      logDate: deanSelectedDate,
-                    })
+                onAddClick={() => {
+                  setEditingTask(null);
+                  setEditingTaskIsOverride(false);
+                  setConvertingNote(null);
+                  setTaskSheetOpen(true);
+                }}
+                onVoiceClick={() => setVoiceSheetContext('dean')}
+                onEditClick={(item, isOverride) => {
+                  setEditingTask(item);
+                  setEditingTaskIsOverride(isOverride);
+                  setConvertingNote(null);
+                  setTaskSheetOpen(true);
+                }}
+                onDelete={(item, isOverride) => {
+                  if (isOverride) {
+                    setDeleteOverrideTarget(item);
+                  } else {
+                    deleteTaskMutation.mutate(item);
                   }
-                  onRequestReopen={(item, isOverride) =>
-                    setReopenTarget({ item, isAdminOverride: isOverride })
-                  }
-                  onReorder={(orderedIds) =>
-                    reorderMutation.mutate({
-                      list: 'dean',
-                      orderedIds,
-                      logDate: deanSelectedDate,
-                    })
-                  }
-                />
-              )}
+                }}
+                onStatusChange={(item, nextStatus) =>
+                  statusMutation.mutate({
+                    taskId: item.task_id,
+                    status: nextStatus,
+                    logDate: deanSelectedDate,
+                  })
+                }
+                onRequestReopen={(item, isOverride) =>
+                  setReopenTarget({ item, isAdminOverride: isOverride })
+                }
+                onCancelTask={(item) =>
+                  statusMutation.mutate({
+                    taskId: item.task_id,
+                    status: 'cancelled',
+                    logDate: item.log_date,
+                  })
+                }
+                onSaveReason={(item, reasonNote) =>
+                  saveReasonMutation.mutate({
+                    taskId: item.task_id,
+                    logDate: item.log_date,
+                    reasonNote,
+                  })
+                }
+                onReorder={(orderedIds) =>
+                  reorderMutation.mutate({
+                    list: 'dean',
+                    orderedIds,
+                    logDate: deanSelectedDate,
+                  })
+                }
+              />
+            )}
 
-              {activeTab === 'daily' && (
-                <ChecklistView
-                  list="daily"
-                  title="المهام اليومية"
-                  subtitle="الروتين اليومي للفريق — المهام المفتوحة تتجدد يومياً والمنجزة تبقى مقفولة."
-                  items={dailyTasks}
-                  members={dayMembers}
-                  profiles={dayProfiles}
-                  currentUserId={currentUserId}
+            {activeTab === 'daily' && (
+              <ChecklistView
+                list="daily"
+                title="المهام اليومية"
+                subtitle="المهام الروتينية والمفاجئة والعامة للفريق — يبدأ يوم العمل الساعة ٢:٠٠ صباحاً بتوقيت القاهرة."
+                items={viewingDailyTasks}
+                members={dailyDayMembers}
+                profiles={dailyDayProfiles}
+                currentUserId={currentUserId}
+                boundMemberId={boundMemberId}
+                isMaster={isMaster}
+                isLoading={dailyDayQuery.isLoading}
+                isPreparingDay={
+                  dailySelectedDate === todayDate &&
+                  Boolean(dailyDayQuery.data?.rolloverPending?.daily)
+                }
+                onRefreshDay={() => void dailyDayQuery.refetch()}
+                readOnlyDay={dailyDayIsPast}
+                viewingDate={dailySelectedDate}
+                todayDate={todayDate}
+                topSlot={
+                  <DailyDayHeader
+                    selectedDate={dailySelectedDate}
+                    todayDate={todayDate}
+                    isMaster={isMaster}
+                    onSelectDate={(nextDate) => {
+                      if (isValidIsoDate(nextDate)) {
+                        setDailySelectedDate(nextDate);
+                      }
+                    }}
+                  />
+                }
+                onAddClick={() => {
+                  setEditingTask(null);
+                  setEditingTaskIsOverride(false);
+                  setConvertingNote(null);
+                  setTaskSheetOpen(true);
+                }}
+                onVoiceClick={() => setVoiceSheetContext('daily')}
+                onEditClick={(item, isOverride) => {
+                  setEditingTask(item);
+                  setEditingTaskIsOverride(isOverride);
+                  setConvertingNote(null);
+                  setTaskSheetOpen(true);
+                }}
+                onDelete={(item, isOverride) => {
+                  if (isOverride) {
+                    setDeleteOverrideTarget(item);
+                  } else {
+                    deleteTaskMutation.mutate(item);
+                  }
+                }}
+                onStatusChange={(item, nextStatus) =>
+                  statusMutation.mutate({
+                    taskId: item.task_id,
+                    status: nextStatus,
+                    logDate: dailySelectedDate,
+                  })
+                }
+                onRequestReopen={(item, isOverride) =>
+                  setReopenTarget({ item, isAdminOverride: isOverride })
+                }
+                onCancelTask={(item) =>
+                  statusMutation.mutate({
+                    taskId: item.task_id,
+                    status: 'cancelled',
+                    logDate: item.log_date,
+                  })
+                }
+                onSaveReason={(item, reasonNote) =>
+                  saveReasonMutation.mutate({
+                    taskId: item.task_id,
+                    logDate: item.log_date,
+                    reasonNote,
+                  })
+                }
+                onReorder={(orderedIds) =>
+                  reorderMutation.mutate({
+                    list: 'daily',
+                    orderedIds,
+                    logDate: dailySelectedDate,
+                  })
+                }
+              />
+            )}
+
+            {activeTab === 'notes' && (
+              <NotesView
+                notes={notes}
+                members={dayMembers.length > 0 ? dayMembers : authMembers}
+                profiles={dayProfiles}
+                currentUserId={currentUserId}
+                boundMemberId={boundMemberId}
+                isMaster={isMaster}
+                isLoading={notesQuery.isLoading}
+                sending={sendNoteMutation.isPending}
+                unreadCutoffAt={notesUnreadCutoff}
+                highlightedNoteId={highlightedNoteId}
+                onClearHighlight={() => setHighlightedNoteId(null)}
+                onSend={(payload) => sendNoteMutation.mutate(payload)}
+                onEdit={(noteId, body) => editNoteMutation.mutate({ noteId, body })}
+                onDelete={(note) => deleteNoteMutation.mutate(note)}
+                onConvertToTask={(note) => {
+                  setEditingTask(null);
+                  setEditingTaskIsOverride(false);
+                  setConvertingNote(note);
+                  setTaskSheetOpen(true);
+                }}
+                onSeenLatest={(latestCreatedAt) => {
+                  if (!notesLastReadAt || latestCreatedAt > notesLastReadAt) {
+                    markNotesReadMutation.mutate(latestCreatedAt);
+                  }
+                }}
+                onOpenVoice={() => setVoiceSheetContext('notes')}
+              />
+            )}
+
+            {activeTab === 'report' && (
+              <Suspense fallback={<SkeletonCards count={4} />}>
+                <YesterdayReportView
+                  todayDate={todayDate}
+                  userId={currentUserId}
                   isMaster={isMaster}
-                  isLoading={dayQuery.isLoading}
-                  onAddClick={() => {
-                    setEditingTask(null);
-                    setEditingTaskIsOverride(false);
-                    setTaskSheetOpen(true);
-                  }}
-                  onVoiceClick={() => setVoiceSheetContext('daily')}
-                  onEditClick={(item, isOverride) => {
-                    setEditingTask(item);
-                    setEditingTaskIsOverride(isOverride);
-                    setTaskSheetOpen(true);
-                  }}
-                  onDelete={(item, isOverride) => {
-                    if (isOverride) {
-                      setDeleteOverrideTarget(item);
-                    } else {
-                      deleteTaskMutation.mutate(item);
-                    }
-                  }}
-                  onStatusChange={(item, nextStatus) =>
-                    statusMutation.mutate({
-                      taskId: item.task_id,
-                      status: nextStatus,
-                    })
-                  }
-                  onRequestReopen={(item, isOverride) =>
-                    setReopenTarget({ item, isAdminOverride: isOverride })
-                  }
-                  onReorder={(orderedIds) =>
-                    reorderMutation.mutate({ list: 'daily', orderedIds })
-                  }
                 />
-              )}
+              </Suspense>
+            )}
 
-              {activeTab === 'notes' && (
-                <NotesView
-                  notes={notes}
-                  members={dayMembers.length > 0 ? dayMembers : authMembers}
-                  profiles={dayProfiles}
-                  currentUserId={currentUserId}
-                  boundMemberId={boundMemberId}
-                  isMaster={isMaster}
-                  isLoading={notesQuery.isLoading}
-                  sending={sendNoteMutation.isPending}
-                  unreadCutoffAt={notesUnreadCutoff}
-                  highlightedNoteId={highlightedNoteId}
-                  onClearHighlight={() => setHighlightedNoteId(null)}
-                  onSend={(payload) => sendNoteMutation.mutate(payload)}
-                  onEdit={(noteId, body) => editNoteMutation.mutate({ noteId, body })}
-                  onDelete={(note) => deleteNoteMutation.mutate(note)}
-                  onSeenLatest={(latestCreatedAt) => {
-                    if (!notesLastReadAt || latestCreatedAt > notesLastReadAt) {
-                      markNotesReadMutation.mutate(latestCreatedAt);
-                    }
-                  }}
-                  onOpenVoice={() => setVoiceSheetContext('notes')}
-                />
-              )}
-
-              {activeTab === 'history' && (
-                <Suspense fallback={<SkeletonCards count={3} />}>
-                  <HistoryExportView todayDate={todayDate} userId={currentUserId} />
-                </Suspense>
-              )}
+            {activeTab === 'history' && (
+              <Suspense fallback={<SkeletonCards count={3} />}>
+                <HistoryExportView todayDate={todayDate} userId={currentUserId} />
+              </Suspense>
+            )}
           </div>
         </div>
       </main>
 
       {/* =====================================================================
-          MOBILE FLOATING "+ إضافة" BUTTON (hidden on Notes chat, History, and past Dean day)
+          MOBILE FLOATING "+ إضافة" BUTTON (hidden on Notes, Report, History, and non-Master past days)
          ===================================================================== */}
       {activeTab !== 'history' &&
+        activeTab !== 'report' &&
         activeTab !== 'notes' &&
-        !(activeTab === 'dean' && deanDayIsPast) && (
+        !(activeTab === 'dean' && deanDayIsPast && !isMaster) &&
+        !(activeTab === 'daily' && dailyDayIsPast && !isMaster) && (
           <div className="sm:hidden fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] end-4 z-30 flex items-center gap-2 no-print">
             <button
               type="button"
@@ -1520,41 +1790,77 @@ function AgendaApp() {
          ===================================================================== */}
       <TaskFormSheet
         open={taskSheetOpen}
-        list={editingTask ? editingTask.list : currentTaskList}
+        list={editingTask ? editingTask.list : convertingNote ? 'daily' : currentTaskList}
         editingTask={editingTask}
+        initialTitle={convertingNote?.body}
+        convertingNote={Boolean(convertingNote)}
+        defaultWorkDate={
+          convertingNote
+            ? todayDate
+            : currentTaskList === 'dean'
+              ? deanSelectedDate
+              : dailySelectedDate
+        }
         deanDayOwnerId={deanAssignment?.member_id ?? null}
         deanDayLabel={formatArabicShortDate(deanSelectedDate)}
-        members={deanDayMembers}
+        members={deanDayMembers.length > 0 ? deanDayMembers : authMembers}
         isAdminOverride={editingTaskIsOverride}
-        submitting={createTaskMutation.isPending || updateTaskMutation.isPending}
+        submitting={
+          createTaskMutation.isPending ||
+          updateTaskMutation.isPending ||
+          convertNoteMutation.isPending
+        }
         onClose={() => {
           setTaskSheetOpen(false);
           setEditingTask(null);
           setEditingTaskIsOverride(false);
+          setConvertingNote(null);
         }}
-        onOpenVoice={() => {
-          setTaskSheetOpen(false);
-          setEditingTask(null);
-          setEditingTaskIsOverride(false);
-          setVoiceSheetContext(currentTaskList);
-        }}
+        onOpenVoice={
+          convertingNote
+            ? undefined
+            : () => {
+                setTaskSheetOpen(false);
+                setEditingTask(null);
+                setEditingTaskIsOverride(false);
+                setConvertingNote(null);
+                setVoiceSheetContext(currentTaskList);
+              }
+        }
         onSubmit={(values) => {
-          if (editingTask) {
+          if (convertingNote) {
+            convertNoteMutation.mutate({
+              noteId: convertingNote.id,
+              list: values.list,
+              title: values.title,
+              task_type: values.task_type,
+              is_general: values.is_general,
+              owner_id: values.owner_id,
+              work_date: values.work_date,
+              remind_at: values.remind_at,
+            });
+          } else if (editingTask) {
             updateTaskMutation.mutate({
               taskId: editingTask.task_id,
               list: editingTask.list,
               title: values.title,
               owner_id: values.owner_id,
+              task_type: values.task_type,
+              is_general: values.is_general,
+              work_date: values.work_date,
               remind_at: values.remind_at,
               logDate: editingTask.log_date,
             });
           } else {
             createTaskMutation.mutate({
-              list: currentTaskList,
+              list: values.list,
               title: values.title,
               owner_id: values.owner_id,
+              task_type: values.task_type,
+              is_general: values.is_general,
+              work_date: values.work_date,
               remind_at: values.remind_at,
-              log_date: currentTaskList === 'dean' ? deanSelectedDate : todayDate,
+              log_date: values.work_date,
             });
           }
         }}

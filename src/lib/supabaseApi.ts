@@ -15,8 +15,10 @@ import {
   type TaskLogItem,
   type TaskStatus,
   type TaskStatusLogRecord,
+  type TaskType,
   type UserProfile,
   type UserRole,
+  type YesterdayReportResponse,
 } from '../shared/types';
 import type { AuthStatusResponse } from './api';
 import { triggerServerNotificationEvent } from './pushClient';
@@ -126,6 +128,15 @@ export async function clearAllUserClientState(): Promise<void> {
 function translateSupabaseError(error: { message?: string; code?: string } | null): Error {
   const msg = error?.message || '';
   const lower = msg.toLowerCase();
+  if (msg.includes('NOTE_ALREADY_CONVERTED')) {
+    return new Error('تم تحويل هذه الملاحظة إلى مهمة بالفعل.');
+  }
+  if (msg.includes('PAST_DAY_READ_ONLY')) {
+    return new Error('الأيام السابقة للعرض فقط ولا يمكن تعديلها إلا بصلاحية الـ Master.');
+  }
+  if (msg.includes('REASON_NOT_ALLOWED')) {
+    return new Error('يمكن للمسؤول عن المهمة المتأخرة أو المرحّلة أو الـ Master فقط إضافة سبب.');
+  }
   if (msg.includes('MEMBER_ALREADY_LINKED') || error?.code === '23505') {
     return new Error('هذا الاسم مرتبط بالفعل بحساب آخر. يرجى اختيار اسمك أو التواصل مع المسؤول.');
   }
@@ -168,6 +179,9 @@ interface JoinedTaskMeta {
   completed_at?: string | null;
   reopened_by_admin_at?: string | null;
   reopened_by_admin_user_id?: string | null;
+  task_type?: TaskType;
+  is_general?: boolean;
+  work_date?: string | null;
 }
 
 interface JoinedTaskLogRow {
@@ -177,23 +191,50 @@ interface JoinedTaskLogRow {
   title_snapshot: string;
   owner_id: number | null;
   status: TaskStatus;
+  task_type?: TaskType;
+  is_general?: boolean;
+  carried_from?: string | null;
+  due_at?: string | null;
+  notified_assignee_at?: string | null;
+  notified_team_at?: string | null;
+  reason_note?: string | null;
+  reason_by?: string | null;
+  reason_at?: string | null;
   done_by: number | null;
   done_at: string | null;
   completed_by?: string | null;
+  completed_at?: string | null;
   tasks: JoinedTaskMeta | JoinedTaskMeta[] | null;
 }
 
+const FULL_TASK_LOG_SELECT =
+  'task_id, log_date, list, title_snapshot, owner_id, status, task_type, is_general, carried_from, due_at, notified_assignee_at, notified_team_at, reason_note, reason_by, reason_at, done_by, done_at, completed_by, completed_at, tasks(position, is_active, remind_at, reminder_sent_at, reopened_by_admin_at, reopened_by_admin_user_id, task_type, is_general, work_date)';
+
+const LEGACY_TASK_LOG_SELECT =
+  'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, completed_by, tasks(position, is_active, remind_at, reminder_sent_at, completed_by, completed_at, reopened_by_admin_at, reopened_by_admin_user_id)';
+
 function mapJoinedLog(row: JoinedTaskLogRow): TaskLogItem {
   const taskMeta = Array.isArray(row.tasks) ? row.tasks[0] : row.tasks;
-  const completedBy = row.completed_by ?? taskMeta?.completed_by ?? null;
-  const completedAt = row.done_at ?? taskMeta?.completed_at ?? null;
+  // Same-day lock: completion belongs strictly to this day's task_log row
+  const completedBy = row.status === 'done' ? (row.completed_by ?? null) : null;
+  const completedAt = row.status === 'done' ? (row.completed_at ?? row.done_at ?? null) : null;
   return {
     task_id: row.task_id,
     log_date: row.log_date,
     list: row.list,
     title_snapshot: row.title_snapshot,
-    owner_id: row.owner_id,
+    owner_id: row.is_general ? null : row.owner_id,
     status: row.status,
+    task_type: row.task_type ?? taskMeta?.task_type ?? 'routine',
+    is_general: Boolean(row.is_general ?? taskMeta?.is_general ?? false),
+    work_date: taskMeta?.work_date ?? null,
+    carried_from: row.carried_from ?? null,
+    due_at: row.due_at ?? taskMeta?.remind_at ?? null,
+    notified_assignee_at: row.notified_assignee_at ?? null,
+    notified_team_at: row.notified_team_at ?? null,
+    reason_note: row.reason_note ?? null,
+    reason_by: row.reason_by ?? null,
+    reason_at: row.reason_at ?? null,
     done_by: row.done_by,
     done_at: row.done_at,
     completed_by: completedBy,
@@ -202,7 +243,7 @@ function mapJoinedLog(row: JoinedTaskLogRow): TaskLogItem {
     reopened_by_admin_user_id: taskMeta?.reopened_by_admin_user_id ?? null,
     position: taskMeta?.position ?? 9999,
     is_active: taskMeta?.is_active ?? false,
-    remind_at: taskMeta?.remind_at ?? null,
+    remind_at: row.due_at ?? taskMeta?.remind_at ?? null,
     reminder_sent_at: taskMeta?.reminder_sent_at ?? null,
   };
 }
@@ -227,8 +268,6 @@ let verifiedUserInFlight: {
   promise: Promise<VerifiedUserRecord | null>;
 } | null = null;
 
-const ensuredDatesCache = new Set<string>();
-
 let membersCache: { userId: string; data: Member[]; expiresAt: number } | null = null;
 let profilesCache: { userId: string; data: UserProfile[]; expiresAt: number } | null = null;
 
@@ -240,7 +279,6 @@ export function invalidateMetadataCache(): void {
 export function clearSessionRuntimeCaches(): void {
   verifiedUserCache = null;
   verifiedUserInFlight = null;
-  ensuredDatesCache.clear();
   membersCache = null;
   profilesCache = null;
 }
@@ -538,21 +576,8 @@ export const supabaseApi = {
   },
 
   // ---------------------------------------------------------------------------
-  // Days & Tasks (with ensure_day_logs RPC + optional remind_at)
+  // Days & Tasks (Read-only fetch — server pg_cron owns daily rollover)
   // ---------------------------------------------------------------------------
-  async ensureDayLogs(date: string, force = false): Promise<{ date: string; inserted: number }> {
-    const uid = (await getVerifiedAuthUserId()) ?? 'anon';
-    const cacheKey = `${uid}:${date}`;
-    if (!force && ensuredDatesCache.has(cacheKey)) {
-      return { date, inserted: 0 };
-    }
-    const client = getClient();
-    const { data, error } = await client.rpc('ensure_day_logs', { p_date: date });
-    if (error) throw translateSupabaseError(error);
-    ensuredDatesCache.add(cacheKey);
-    return { date, inserted: typeof data === 'number' ? data : 0 };
-  },
-
   async getDay(date: string): Promise<DayDataResponse> {
     const client = getClient();
     const today = cairoToday();
@@ -561,19 +586,12 @@ export const supabaseApi = {
     const isTodayOrFuture = targetDate >= today;
     const uid = await getVerifiedAuthUserId();
 
-    // Run ensure_day_logs at most ONCE per date per session (avoids blocking write RPC on every refetch)
-    if (isTodayOrFuture) {
-      await supabaseApi.ensureDayLogs(targetDate);
-    }
-
     const [members, profiles, logsRes, deanAssignRes, prevDeanAssignRes] = await Promise.all([
       fetchMembers(uid),
       fetchProfiles(uid),
       client
         .from('task_logs')
-        .select(
-          'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, completed_by, tasks(position, is_active, remind_at, reminder_sent_at, completed_by, completed_at, reopened_by_admin_at, reopened_by_admin_user_id)'
-        )
+        .select(FULL_TASK_LOG_SELECT)
         .eq('log_date', targetDate),
       client
         .from('dean_day_assignments')
@@ -605,9 +623,7 @@ export const supabaseApi = {
     if (logsRes.error) {
       const fallbackRes = await client
         .from('task_logs')
-        .select(
-          'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, tasks(position, is_active, remind_at, reminder_sent_at)'
-        )
+        .select(LEGACY_TASK_LOG_SELECT)
         .eq('log_date', targetDate);
       if (fallbackRes.error) {
         const legacyRes = await client
@@ -625,9 +641,56 @@ export const supabaseApi = {
 
     let mapped = ((finalLogs ?? []) as JoinedTaskLogRow[]).map(mapJoinedLog);
     if (isTodayOrFuture) {
-      mapped = mapped.filter((item) => item.is_active);
+      mapped = mapped.filter(
+        (item) => item.is_active && (!item.work_date || item.work_date <= targetDate)
+      );
     }
     mapped.sort((a, b) => a.position - b.position || a.title_snapshot.localeCompare(b.title_snapshot, 'ar'));
+
+    const deanItems = mapped.filter((l) => l.list === 'dean');
+    const dailyItems = mapped.filter((l) => l.list === 'daily');
+
+    // If today's work day has started but one or both lists have 0 rows yet, check (read-only)
+    // whether active routine tasks or yesterday's open carry-over tasks are waiting for server rollover.
+    // NEVER generate routine tasks from the client as a fallback.
+    let pendingDean = false;
+    let pendingDaily = false;
+    if (isToday && (deanItems.length === 0 || dailyItems.length === 0)) {
+      const yesterday = shiftIsoDate(targetDate, -1);
+      const [routineCheck, carryCheck] = await Promise.all([
+        client
+          .from('tasks')
+          .select('list')
+          .eq('is_active', true)
+          .eq('task_type', 'routine')
+          .lte('work_date', targetDate)
+          .then(async (r) => {
+            if (!r.error) return (r.data ?? []) as Array<{ list: string }>;
+            const fallback = await client
+              .from('tasks')
+              .select('list')
+              .eq('is_active', true);
+            return fallback.error ? [] : ((fallback.data ?? []) as Array<{ list: string }>);
+          }),
+        client
+          .from('task_logs')
+          .select('list')
+          .eq('log_date', yesterday)
+          .in('status', ['todo', 'doing'])
+          .or('task_type.eq.sudden,is_general.eq.true')
+          .then(
+            (r) => (r.error ? [] : ((r.data ?? []) as Array<{ list: string }>)),
+            () => []
+          ),
+      ]);
+
+      const expectedLists = new Set<string>([
+        ...routineCheck.map((r) => r.list),
+        ...carryCheck.map((r) => r.list),
+      ]);
+      pendingDean = deanItems.length === 0 && expectedLists.has('dean');
+      pendingDaily = dailyItems.length === 0 && expectedLists.has('daily');
+    }
 
     const deanAssignment: DeanDayMeta = {
       day: targetDate,
@@ -646,8 +709,12 @@ export const supabaseApi = {
       members,
       profiles,
       deanAssignment,
-      dean: mapped.filter((l) => l.list === 'dean'),
-      daily: mapped.filter((l) => l.list === 'daily'),
+      dean: deanItems,
+      daily: dailyItems,
+      rolloverPending: {
+        dean: pendingDean,
+        daily: pendingDaily,
+      },
     };
   },
 
@@ -656,12 +723,6 @@ export const supabaseApi = {
     memberId: number | null
   ): Promise<{ ok: boolean; day: string; member_id: number | null }> {
     const client = getClient();
-
-    // Ensure logs exist for today/future day before propagating assignment
-    const today = cairoToday();
-    if (day >= today) {
-      await supabaseApi.ensureDayLogs(day).catch(() => {});
-    }
 
     // set_by & updated_at are enforced server-side by DB trigger; open Dean task_logs
     // are propagated automatically and changes are logged in public.admin_actions
@@ -704,14 +765,20 @@ export const supabaseApi = {
     owner_id?: number | null;
     remind_at?: string | null;
     log_date?: string;
+    task_type?: TaskType;
+    is_general?: boolean;
+    work_date?: string;
   }): Promise<TaskLogItem> {
     const client = getClient();
     const today = cairoToday();
-    const targetLogDate = payload.log_date || today;
+    const targetLogDate = payload.work_date || payload.log_date || today;
     const trimmed = payload.title.trim();
     const remindAt = payload.remind_at && payload.remind_at.trim() ? payload.remind_at.trim() : null;
-    // Dean list tasks have day-level ownership enforced server-side on task_logs (never per-task)
-    const taskOwnerId = payload.list === 'dean' ? null : (payload.owner_id ?? 1);
+    const taskType: TaskType = payload.task_type === 'sudden' ? 'sudden' : 'routine';
+    const isGeneral = payload.list === 'dean' ? false : Boolean(payload.is_general);
+    // Dean tasks and general tasks have NULL owner_id on public.tasks
+    const taskOwnerId =
+      payload.list === 'dean' || isGeneral ? null : (payload.owner_id ?? 1);
 
     const { data: posRows } = await client
       .from('tasks')
@@ -723,9 +790,8 @@ export const supabaseApi = {
 
     const nextPos = posRows && posRows.length > 0 ? Number(posRows[0].position) + 1 : 0;
 
-    // Note: created_by_user_id is enforced server-side to auth.uid() by DB trigger (migration 0007)
     let taskRow: { id: string } | null = null;
-    const insertWithReminder = await client
+    const fullInsert = await client
       .from('tasks')
       .insert({
         list: payload.list,
@@ -735,30 +801,38 @@ export const supabaseApi = {
         is_active: true,
         remind_at: remindAt,
         reminder_sent_at: null,
+        task_type: taskType,
+        is_general: isGeneral,
+        work_date: targetLogDate,
       })
       .select('id')
       .single();
 
-    if (insertWithReminder.error) {
-      const basicInsert = await client
+    if (fullInsert.error) {
+      // Graceful fallback if migration 0011 has not been applied yet
+      const fallbackInsert = await client
         .from('tasks')
         .insert({
           list: payload.list,
           title: trimmed,
-          owner_id: taskOwnerId,
+          owner_id: taskOwnerId ?? (payload.list === 'daily' ? 1 : null),
           position: nextPos,
           is_active: true,
+          remind_at: remindAt,
+          reminder_sent_at: null,
         })
         .select('id')
         .single();
-      if (basicInsert.error || !basicInsert.data) throw translateSupabaseError(basicInsert.error);
-      taskRow = basicInsert.data as { id: string };
+      if (fallbackInsert.error || !fallbackInsert.data) {
+        throw translateSupabaseError(fallbackInsert.error ?? fullInsert.error);
+      }
+      taskRow = fallbackInsert.data as { id: string };
     } else {
-      taskRow = insertWithReminder.data as { id: string };
+      taskRow = fullInsert.data as { id: string };
     }
 
-    // Create task_log for the active viewing date (DB trigger auto-assigns Dean day owner_id)
-    const { data: createdLog, error: logErr } = await client
+    // Create task_log strictly for targetLogDate (NEVER insert into today if scheduled for a future day!)
+    let createdLogRes = await client
       .from('task_logs')
       .upsert(
         {
@@ -768,36 +842,35 @@ export const supabaseApi = {
           title_snapshot: trimmed,
           owner_id: taskOwnerId,
           status: 'todo',
+          task_type: taskType,
+          is_general: isGeneral,
+          due_at: remindAt,
         },
         { onConflict: 'task_id,log_date', ignoreDuplicates: true }
       )
       .select('owner_id')
       .maybeSingle();
 
-    if (logErr) throw translateSupabaseError(logErr);
-
-    // If created while viewing a future Dean date, also ensure today's log exists cleanly
-    if (targetLogDate !== today) {
-      await client
+    if (createdLogRes.error && createdLogRes.error.code === '42703') {
+      createdLogRes = await client
         .from('task_logs')
         .upsert(
           {
             task_id: taskRow.id,
-            log_date: today,
+            log_date: targetLogDate,
             list: payload.list,
             title_snapshot: trimmed,
-            owner_id: taskOwnerId,
+            owner_id: taskOwnerId ?? (payload.list === 'daily' ? 1 : null),
             status: 'todo',
           },
           { onConflict: 'task_id,log_date', ignoreDuplicates: true }
         )
-        .then(
-          () => {},
-          () => {}
-        );
+        .select('owner_id')
+        .maybeSingle();
     }
 
-    // Await server-side targeted assignment (Daily only) & mention notifications
+    if (createdLogRes.error) throw translateSupabaseError(createdLogRes.error);
+
     await triggerServerNotificationEvent({
       entityType: 'task',
       entityId: taskRow.id,
@@ -805,15 +878,23 @@ export const supabaseApi = {
     });
 
     const resolvedOwnerId =
-      createdLog && createdLog.owner_id != null ? Number(createdLog.owner_id) : taskOwnerId;
+      createdLogRes.data && createdLogRes.data.owner_id != null
+        ? Number(createdLogRes.data.owner_id)
+        : taskOwnerId;
 
     return {
       task_id: taskRow.id,
       log_date: targetLogDate,
       list: payload.list,
       title_snapshot: trimmed,
-      owner_id: resolvedOwnerId,
+      owner_id: isGeneral ? null : resolvedOwnerId,
       status: 'todo',
+      task_type: taskType,
+      is_general: isGeneral,
+      work_date: targetLogDate,
+      carried_from: null,
+      due_at: remindAt,
+      reason_note: null,
       done_by: null,
       done_at: null,
       position: nextPos,
@@ -825,20 +906,38 @@ export const supabaseApi = {
 
   async updateTask(
     taskId: string,
-    payload: { title?: string; owner_id?: number | null; remind_at?: string | null }
+    payload: {
+      title?: string;
+      owner_id?: number | null;
+      remind_at?: string | null;
+      task_type?: TaskType;
+      is_general?: boolean;
+      work_date?: string;
+    }
   ): Promise<{ ok: boolean }> {
     const client = getClient();
     const { data: existing } = await client
       .from('tasks')
-      .select('id, list, title, owner_id')
+      .select('id, list, title, owner_id, work_date')
       .eq('id', taskId)
       .single();
 
     const isDeanTask = existing?.list === 'dean';
     const updateBody: Record<string, unknown> = {};
     if (payload.title !== undefined) updateBody.title = payload.title.trim();
-    // Dean list tasks never take per-task owner edits
-    if (!isDeanTask && payload.owner_id !== undefined) updateBody.owner_id = payload.owner_id;
+    if (payload.task_type !== undefined) updateBody.task_type = payload.task_type;
+    if (!isDeanTask && payload.is_general !== undefined) {
+      updateBody.is_general = payload.is_general;
+      if (payload.is_general) {
+        updateBody.owner_id = null;
+      }
+    }
+    if (!isDeanTask && payload.owner_id !== undefined && !payload.is_general) {
+      updateBody.owner_id = payload.owner_id;
+    }
+    if (payload.work_date !== undefined) {
+      updateBody.work_date = payload.work_date;
+    }
     if (payload.remind_at !== undefined) {
       updateBody.remind_at =
         payload.remind_at && payload.remind_at.trim() ? payload.remind_at.trim() : null;
@@ -852,9 +951,10 @@ export const supabaseApi = {
       .select('id, list, title, owner_id')
       .single();
 
-    if (error && payload.remind_at !== undefined) {
-      delete updateBody.remind_at;
-      delete updateBody.reminder_sent_at;
+    if (error && error.code === '42703') {
+      delete updateBody.task_type;
+      delete updateBody.is_general;
+      delete updateBody.work_date;
       const retry = await client
         .from('tasks')
         .update(updateBody)
@@ -901,27 +1001,28 @@ export const supabaseApi = {
     const client = getClient();
     const { error } = await client.from('tasks').update({ is_active: true }).eq('id', taskId);
     if (error) throw translateSupabaseError(error);
-    await supabaseApi.ensureDayLogs(cairoToday(), true);
     return { ok: true };
   },
 
   async updateLog(
     taskId: string,
-    payload: { log_date: string; status?: TaskStatus; done_by?: number | null }
+    payload: {
+      log_date: string;
+      status?: TaskStatus;
+      done_by?: number | null;
+      reason_note?: string | null;
+      owner_id?: number | null;
+      is_general?: boolean;
+      task_type?: TaskType;
+      title_snapshot?: string;
+    }
   ): Promise<TaskLogItem> {
     const client = getClient();
-    const today = cairoToday();
-    if (payload.log_date < today) {
-      throw new Error('الأيام السابقة للعرض فقط ولا يمكن تعديلها.');
-    }
-
     const actorUserId = await getVerifiedAuthUserId();
 
     let existingRes = await client
       .from('task_logs')
-      .select(
-        'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, completed_by, tasks(position, is_active, remind_at, reminder_sent_at, completed_by, completed_at, reopened_by_admin_at, reopened_by_admin_user_id)'
-      )
+      .select(FULL_TASK_LOG_SELECT)
       .eq('task_id', taskId)
       .eq('log_date', payload.log_date)
       .single();
@@ -929,9 +1030,7 @@ export const supabaseApi = {
     if (existingRes.error) {
       existingRes = (await client
         .from('task_logs')
-        .select(
-          'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, tasks(position, is_active)'
-        )
+        .select(LEGACY_TASK_LOG_SELECT)
         .eq('task_id', taskId)
         .eq('log_date', payload.log_date)
         .single()) as typeof existingRes;
@@ -943,17 +1042,33 @@ export const supabaseApi = {
     const current = mapJoinedLog(existingRes.data as unknown as JoinedTaskLogRow);
     const nextStatus: TaskStatus = payload.status ?? current.status;
 
-    // IMPORTANT: Never send completed_by or done_at from the client.
-    // The PostgreSQL trigger sets completed_by = auth.uid() & done_at = now()
-    // automatically and rejects any unauthorized or forged client mutation.
+    const patchBody: Record<string, unknown> = {};
+    if (payload.status !== undefined) patchBody.status = nextStatus;
+    if (payload.reason_note !== undefined) {
+      patchBody.reason_note = payload.reason_note ? payload.reason_note.trim() : null;
+    }
+    if (payload.title_snapshot !== undefined) {
+      patchBody.title_snapshot = payload.title_snapshot.trim();
+    }
+    if (payload.task_type !== undefined) {
+      patchBody.task_type = payload.task_type;
+    }
+    if (payload.is_general !== undefined) {
+      patchBody.is_general = payload.is_general;
+      if (payload.is_general) patchBody.owner_id = null;
+    }
+    if (payload.owner_id !== undefined && !payload.is_general) {
+      patchBody.owner_id = payload.owner_id;
+    }
+
+    // IMPORTANT: Never send completed_by, completed_at, done_at, reason_by, or reason_at.
+    // PostgreSQL triggers enforce ownership, Master permissions, and server timestamps.
     let updatedRes = await client
       .from('task_logs')
-      .update({ status: nextStatus })
+      .update(patchBody)
       .eq('task_id', taskId)
       .eq('log_date', payload.log_date)
-      .select(
-        'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, completed_by, tasks(position, is_active, remind_at, reminder_sent_at, completed_by, completed_at, reopened_by_admin_at, reopened_by_admin_user_id)'
-      )
+      .select(FULL_TASK_LOG_SELECT)
       .single();
 
     if (
@@ -966,7 +1081,7 @@ export const supabaseApi = {
         .update({ status: nextStatus })
         .eq('task_id', taskId)
         .eq('log_date', payload.log_date)
-        .select('task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, tasks(position, is_active)')
+        .select(LEGACY_TASK_LOG_SELECT)
         .single()) as typeof updatedRes;
     }
 
@@ -1009,6 +1124,122 @@ export const supabaseApi = {
     return mappedUpdated;
   },
 
+  async updateLogReason(
+    taskId: string,
+    logDate: string,
+    reasonNote: string | null
+  ): Promise<TaskLogItem> {
+    return supabaseApi.updateLog(taskId, {
+      log_date: logDate,
+      reason_note: reasonNote,
+    });
+  },
+
+  async moveTaskLogDate(
+    taskId: string,
+    fromDate: string,
+    toDate: string
+  ): Promise<{ ok: boolean }> {
+    const client = getClient();
+    const { error } = await client.rpc('move_task_log_date', {
+      p_task_id: taskId,
+      p_from_date: fromDate,
+      p_to_date: toDate,
+    });
+    if (error) throw translateSupabaseError(error);
+    return { ok: true };
+  },
+
+  async convertNoteToTask(payload: {
+    noteId: string;
+    list: TaskListType;
+    title: string;
+    task_type: TaskType;
+    is_general: boolean;
+    owner_id: number | null;
+    work_date: string;
+    remind_at: string | null;
+  }): Promise<{ task_id: string; log_date: string }> {
+    const client = getClient();
+    const { data, error } = await client.rpc('convert_note_to_task', {
+      p_note_id: payload.noteId,
+      p_list: payload.list,
+      p_title: payload.title.trim(),
+      p_task_type: payload.task_type,
+      p_is_general: payload.list === 'dean' ? false : payload.is_general,
+      p_owner_id:
+        payload.list === 'dean' || payload.is_general ? null : (payload.owner_id ?? 1),
+      p_work_date: payload.work_date,
+      p_due_at: payload.remind_at || null,
+    });
+    if (error) throw translateSupabaseError(error);
+
+    const row = Array.isArray(data) ? data[0] : data;
+    const taskId = String(row?.task_id ?? '');
+    const logDate = String(row?.log_date ?? payload.work_date);
+
+    if (taskId) {
+      await triggerServerNotificationEvent({
+        entityType: 'task',
+        entityId: taskId,
+        action: 'created',
+      });
+    }
+
+    return { task_id: taskId, log_date: logDate };
+  },
+
+  async getYesterdayReport(date: string): Promise<YesterdayReportResponse> {
+    const client = getClient();
+    const uid = await getVerifiedAuthUserId();
+    const nextDate = shiftIsoDate(date, 1);
+
+    const [members, profiles, logsRes, nextDayCarriedRes] = await Promise.all([
+      fetchMembers(uid),
+      fetchProfiles(uid),
+      client
+        .from('task_logs')
+        .select(FULL_TASK_LOG_SELECT)
+        .eq('log_date', date),
+      client
+        .from('task_logs')
+        .select('task_id')
+        .eq('log_date', nextDate)
+        .not('carried_from', 'is', null)
+        .then(
+          (r) => (r.error ? [] : ((r.data ?? []) as Array<{ task_id: string }>)),
+          () => []
+        ),
+    ]);
+
+    let rows: unknown[] = logsRes.data ?? [];
+    if (logsRes.error) {
+      const fallback = await client
+        .from('task_logs')
+        .select(LEGACY_TASK_LOG_SELECT)
+        .eq('log_date', date);
+      if (fallback.error) throw translateSupabaseError(fallback.error);
+      rows = fallback.data ?? [];
+    }
+
+    const items = (rows as JoinedTaskLogRow[])
+      .map(mapJoinedLog)
+      .sort(
+        (a, b) =>
+          a.list.localeCompare(b.list) ||
+          a.position - b.position ||
+          a.title_snapshot.localeCompare(b.title_snapshot, 'ar')
+      );
+
+    return {
+      date,
+      members,
+      profiles,
+      items,
+      carriedOverTaskIds: nextDayCarriedRes.map((r) => r.task_id),
+    };
+  },
+
   // ---------------------------------------------------------------------------
   // Team Notes Chat Feed (No assignee, newest at bottom, author/master RLS)
   // ---------------------------------------------------------------------------
@@ -1017,7 +1248,7 @@ export const supabaseApi = {
     const res = await client
       .from('notes')
       .select(
-        'id, body, type, note_date, is_done, done_at, created_by, created_by_user_id, created_at, edited_at, archived_at'
+        'id, body, type, note_date, is_done, done_at, created_by, created_by_user_id, created_at, edited_at, archived_at, converted_task_id'
       )
       .is('archived_at', null)
       .order('created_at', { ascending: true });
@@ -1026,11 +1257,11 @@ export const supabaseApi = {
       return { notes: (res.data ?? []) as NoteItem[] };
     }
 
-    // Graceful fallback if migration 0009 (edited_at) has not been applied yet
+    // Graceful fallback if migration 0011 (converted_task_id) has not been applied yet
     const fallback = await client
       .from('notes')
       .select(
-        'id, body, type, note_date, is_done, done_at, created_by, created_by_user_id, created_at, archived_at'
+        'id, body, type, note_date, is_done, done_at, created_by, created_by_user_id, created_at, edited_at, archived_at'
       )
       .is('archived_at', null)
       .order('created_at', { ascending: true });
@@ -1202,9 +1433,6 @@ export const supabaseApi = {
   async getHistory(date: string): Promise<HistoryResponse> {
     const client = getClient();
     const today = cairoToday();
-    if (date === today) {
-      await supabaseApi.ensureDayLogs(today);
-    }
 
     const [logsRes, datesRes] = await Promise.all([
       client
@@ -1242,10 +1470,6 @@ export const supabaseApi = {
 
   async getExportData(from: string, to: string): Promise<ExportDataResponse> {
     const client = getClient();
-    const today = cairoToday();
-    if (today >= from && today <= to) {
-      await supabaseApi.ensureDayLogs(today);
-    }
 
     const [members, logsRes, notesRes] = await Promise.all([
       fetchMembers(),

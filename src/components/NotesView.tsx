@@ -4,8 +4,10 @@ import {
   BellOff,
   BellRing,
   Check,
+  CheckSquare,
   MessageSquare,
   Mic,
+  MoreHorizontal,
   Pencil,
   Search,
   Send,
@@ -21,6 +23,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type PointerEvent,
 } from 'react';
 import {
   cairoDateOffset,
@@ -36,6 +39,7 @@ import {
   type NoteItem,
   type UserProfile,
 } from '../shared/types';
+import { BottomSheet } from './BottomSheet';
 import { RichArabicText } from './RichArabicText';
 import { CompactListSkeleton } from './SkeletonCards';
 
@@ -54,6 +58,7 @@ interface NotesViewProps {
   onSend: (payload: { body: string; notifyEveryone: boolean }) => void;
   onEdit: (noteId: string, body: string) => void;
   onDelete: (note: NoteItem) => void;
+  onConvertToTask?: (note: NoteItem) => void;
   onSeenLatest: (latestCreatedAt: string) => void;
   onOpenVoice?: () => void;
 }
@@ -95,6 +100,7 @@ export function NotesView({
   onSend,
   onEdit,
   onDelete,
+  onConvertToTask,
   onSeenLatest,
   onOpenVoice,
 }: NotesViewProps) {
@@ -103,10 +109,60 @@ export function NotesView({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Inline edit & inline delete confirmation state
+  // Inline edit, inline delete confirmation, and note action menu state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [menuNote, setMenuNote] = useState<NoteItem | null>(null);
+
+  // Safe long-press tracking (does not interfere with text selection or scrolling)
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+
+  const clearLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  }, []);
+
+  useEffect(() => clearLongPress, [clearLongPress]);
+
+  const handleNotePointerDown = useCallback(
+    (e: PointerEvent<HTMLElement>, note: NoteItem) => {
+      if (note._optimistic || editingId === note.id) return;
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, a, textarea, input')) return;
+
+      clearLongPress();
+      longPressOriginRef.current = { x: e.clientX, y: e.clientY };
+      longPressTimerRef.current = window.setTimeout(() => {
+        // Respect active text selection so long-press never breaks copying text
+        const selectionText = window.getSelection?.()?.toString().trim() ?? '';
+        if (selectionText.length > 0) {
+          clearLongPress();
+          return;
+        }
+        setMenuNote(note);
+        clearLongPress();
+      }, 520);
+    },
+    [clearLongPress, editingId]
+  );
+
+  const handleNotePointerMove = useCallback(
+    (e: PointerEvent<HTMLElement>) => {
+      if (!longPressOriginRef.current) return;
+      const dx = Math.abs(e.clientX - longPressOriginRef.current.x);
+      const dy = Math.abs(e.clientY - longPressOriginRef.current.y);
+      if (dx > 8 || dy > 8) {
+        clearLongPress();
+      }
+    },
+    [clearLongPress]
+  );
 
   // Scroll tracking & "jump to latest" button state
   const feedRef = useRef<HTMLDivElement | null>(null);
@@ -478,8 +534,6 @@ export function NotesView({
                   note.created_by_user_id &&
                   note.created_by_user_id === currentUserId
               );
-              const canEdit = isAuthor && !note._optimistic;
-              const canDelete = (isAuthor || isMaster) && !note._optimistic;
               const isMasterDeletingOther = !isAuthor && isMaster;
 
               const isEditingThis = editingId === note.id;
@@ -528,6 +582,10 @@ export function NotesView({
                       else noteElementRefs.current.delete(note.id);
                     }}
                     data-note-id={note.id}
+                    onPointerDown={(e) => handleNotePointerDown(e, note)}
+                    onPointerMove={handleNotePointerMove}
+                    onPointerUp={clearLongPress}
+                    onPointerCancel={clearLongPress}
                     className={`group flex items-start gap-2.5 sm:gap-3 rounded-2xl p-3 sm:p-3.5 border transition-all ${
                       note._optimistic ? 'opacity-70' : ''
                     } ${
@@ -552,9 +610,9 @@ export function NotesView({
 
                     {/* Message Content Column */}
                     <div className="flex-1 min-w-0">
-                      {/* Header Row: Author Name, Time, Edited tag, Action icons */}
+                      {/* Header Row: Author Name, Time, Edited/Converted tags, Visible ⋯ Menu */}
                       <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 min-w-0">
+                        <div className="flex items-center flex-wrap gap-x-2 gap-y-1 min-w-0">
                           <span className="text-xs sm:text-sm font-bold text-[var(--text-primary)] truncate">
                             {author.displayName}
                           </span>
@@ -566,47 +624,25 @@ export function NotesView({
                               • معدّلة
                             </span>
                           )}
+                          {note.converted_task_id && !note._optimistic && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/35 shrink-0">
+                              <CheckSquare className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              <span>تحولت لمهمة</span>
+                            </span>
+                          )}
                         </div>
 
-                        {/* Author Edit / Delete or Master Delete */}
-                        {(canEdit || canDelete) && !isEditingThis && !isConfirmingDelete && (
-                          <div className="flex items-center gap-0.5 shrink-0 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
-                            {canEdit && (
-                              <button
-                                type="button"
-                                onClick={() => startEditing(note)}
-                                aria-label="تعديل الملاحظة"
-                                title="تعديل"
-                                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/15 transition-colors cursor-pointer"
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            {canDelete && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingId(null);
-                                  setConfirmDeleteId(note.id);
-                                }}
-                                aria-label={
-                                  isMasterDeletingOther
-                                    ? 'حذف الملاحظة بصلاحية الإدارة'
-                                    : 'حذف الملاحظة'
-                                }
-                                title={
-                                  isMasterDeletingOther ? 'حذف بصلاحية الإدارة (ماستر)' : 'حذف'
-                                }
-                                className={`min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
-                                  isMasterDeletingOther
-                                    ? 'text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/15'
-                                    : 'text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/15'
-                                }`}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
+                        {/* Visible ⋯ Action Menu Button (>=40px touch target) */}
+                        {!note._optimistic && !isEditingThis && !isConfirmingDelete && (
+                          <button
+                            type="button"
+                            onClick={() => setMenuNote(note)}
+                            aria-label="خيارات الملاحظة"
+                            title="خيارات الملاحظة"
+                            className="min-h-[40px] min-w-[40px] -my-1 -me-1 inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer shrink-0"
+                          >
+                            <MoreHorizontal className="w-4 h-4" />
+                          </button>
                         )}
                       </div>
 
@@ -811,6 +847,89 @@ export function NotesView({
           </button>
         </div>
       </div>
+
+      {/* Note Action Menu Sheet (triggered by visible ⋯ button or safe long-press) */}
+      <BottomSheet
+        open={Boolean(menuNote)}
+        onClose={() => setMenuNote(null)}
+        title="خيارات الملاحظة"
+        subtitle={menuNote?.body.slice(0, 80)}
+      >
+        {menuNote && (() => {
+          const isMenuAuthor = Boolean(
+            currentUserId &&
+              menuNote.created_by_user_id &&
+              menuNote.created_by_user_id === currentUserId
+          );
+          const canEditMenuNote = isMenuAuthor || isMaster;
+          const canDeleteMenuNote = isMenuAuthor || isMaster;
+          const alreadyConverted = Boolean(menuNote.converted_task_id);
+
+          return (
+            <div className="space-y-2">
+              {onConvertToTask && (
+                <button
+                  type="button"
+                  disabled={alreadyConverted}
+                  onClick={() => {
+                    const target = menuNote;
+                    setMenuNote(null);
+                    onConvertToTask(target);
+                  }}
+                  className={`w-full min-h-[48px] px-4 rounded-2xl border text-sm font-bold flex items-center justify-between gap-3 transition-all ${
+                    alreadyConverted
+                      ? 'bg-emerald-50/60 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 opacity-75 cursor-not-allowed'
+                      : 'bg-blue-50/75 dark:bg-blue-500/15 border-blue-200 dark:border-blue-500/35 text-blue-700 dark:text-blue-200 hover:bg-blue-100/80 dark:hover:bg-blue-500/25 active:scale-[0.99] cursor-pointer'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <CheckSquare className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      {alreadyConverted ? 'تحولت لمهمة بالفعل' : 'تحويل إلى مهمة'}
+                    </span>
+                  </span>
+                  {alreadyConverted && (
+                    <span className="text-[11px] font-semibold">تم</span>
+                  )}
+                </button>
+              )}
+
+              {canEditMenuNote && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = menuNote;
+                    setMenuNote(null);
+                    startEditing(target);
+                  }}
+                  className="w-full min-h-[48px] px-4 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 hover:bg-[var(--bg-subtle)] text-sm font-bold text-[var(--text-primary)] flex items-center gap-2.5 active:scale-[0.99] transition-all cursor-pointer"
+                >
+                  <Pencil className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+                  <span>تعديل الملاحظة</span>
+                </button>
+              )}
+
+              {canDeleteMenuNote && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = menuNote;
+                    setMenuNote(null);
+                    setEditingId(null);
+                    setConfirmDeleteId(target.id);
+                  }}
+                  className="w-full min-h-[48px] px-4 rounded-2xl border border-red-200/80 dark:border-red-500/30 bg-red-50/60 dark:bg-red-500/10 hover:bg-red-100/80 dark:hover:bg-red-500/20 text-sm font-bold text-red-700 dark:text-red-300 flex items-center gap-2.5 active:scale-[0.99] transition-all cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4 shrink-0" />
+                  <span>
+                    {!isMenuAuthor && isMaster ? 'حذف الملاحظة (صلاحية Master)' : 'حذف الملاحظة'}
+                  </span>
+                </button>
+              )}
+            </div>
+          );
+        })()}
+      </BottomSheet>
     </section>
   );
 }

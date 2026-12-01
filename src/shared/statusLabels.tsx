@@ -38,6 +38,10 @@ export const STATUS_DISPLAY_LABELS: Record<
     en: 'Done',
     ar: 'تم الإنجاز',
   },
+  cancelled: {
+    en: 'Cancelled',
+    ar: 'ملغية',
+  },
   overdue: {
     en: 'Overdue',
     ar: 'متأخر',
@@ -46,7 +50,7 @@ export const STATUS_DISPLAY_LABELS: Record<
 
 /**
  * Semantic badge styling tokens aligned with Clean Bright Slate & Royal Blue.
- * To Do: neutral gray | In Progress: royal blue | Done: emerald green | Overdue: orange-red.
+ * To Do: neutral gray | In Progress: royal blue | Done: emerald green | Cancelled: muted zinc | Overdue: orange-red.
  */
 export const STATUS_BADGE_TOKENS: Record<
   DisplayStatusKey,
@@ -75,6 +79,12 @@ export const STATUS_BADGE_TOKENS: Record<
     border: 'border-emerald-200 dark:border-emerald-500/35',
     dot: '#10B981',
   },
+  cancelled: {
+    bg: 'bg-zinc-100 dark:bg-zinc-800/80',
+    text: 'text-zinc-600 dark:text-zinc-400',
+    border: 'border-zinc-200 dark:border-zinc-700',
+    dot: '#71717A',
+  },
   overdue: {
     bg: 'bg-orange-50 dark:bg-orange-500/15',
     text: 'text-orange-700 dark:text-orange-300',
@@ -92,14 +102,16 @@ export function getStatusDisplayLabel(
 
 /**
  * Pure presentation helper: returns true when an open task has a scheduled
- * reminder time in the past. Does not mutate or store any status.
+ * due/reminder time in the past. Does not mutate or store any status.
  */
 export function isTaskOverdue(
-  item: Pick<TaskLogItem, 'status' | 'remind_at'>,
+  item: Pick<TaskLogItem, 'status' | 'remind_at' | 'due_at'>,
   nowMs: number = Date.now()
 ): boolean {
-  if (item.status === 'done' || !item.remind_at) return false;
-  const ts = Date.parse(item.remind_at);
+  if (item.status === 'done' || item.status === 'cancelled') return false;
+  const dueStr = item.due_at ?? item.remind_at;
+  if (!dueStr) return false;
+  const ts = Date.parse(dueStr);
   return !Number.isNaN(ts) && ts < nowMs;
 }
 
