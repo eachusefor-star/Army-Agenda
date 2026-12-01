@@ -6,6 +6,7 @@ import {
   ChevronDown,
   GripVertical,
   Lock,
+  Mic,
   Pencil,
   Plus,
   RotateCcw,
@@ -58,6 +59,7 @@ interface ChecklistViewProps {
   isMaster: boolean;
   isLoading: boolean;
   onAddClick: () => void;
+  onVoiceClick?: () => void;
   onEditClick: (item: TaskLogItem, isAdminOverride: boolean) => void;
   onDelete: (item: TaskLogItem, isAdminOverride: boolean) => void;
   onStatusChange: (item: TaskLogItem, nextStatus: TaskStatus) => void;
@@ -89,6 +91,7 @@ export function ChecklistView({
   isMaster,
   isLoading,
   onAddClick,
+  onVoiceClick,
   onEditClick,
   onDelete,
   onStatusChange,
@@ -289,16 +292,29 @@ export function ChecklistView({
             </div>
           </div>
 
-          {/* Desktop primary add action */}
+          {/* Desktop primary add + voice actions */}
           {!readOnlyDay && (
-            <button
-              type="button"
-              onClick={onAddClick}
-              className="hidden sm:inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm shadow-sm shadow-blue-600/20 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              <span>مهمة جديدة</span>
-            </button>
+            <div className="hidden sm:flex items-center gap-2 shrink-0">
+              {onVoiceClick && (
+                <button
+                  type="button"
+                  onClick={onVoiceClick}
+                  aria-label="إضافة مهمة بالصوت"
+                  title="إضافة بالصوت"
+                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/80 hover:bg-blue-50 dark:hover:bg-blue-500/15 text-[var(--text-secondary)] hover:text-blue-600 dark:hover:text-blue-400 active:scale-95 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                >
+                  <Mic className="w-4 h-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onAddClick}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm shadow-sm shadow-blue-600/20 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>مهمة جديدة</span>
+              </button>
+            </div>
           )}
         </div>
       </div>

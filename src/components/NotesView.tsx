@@ -5,6 +5,7 @@ import {
   BellRing,
   Check,
   MessageSquare,
+  Mic,
   Pencil,
   Search,
   Send,
@@ -54,6 +55,7 @@ interface NotesViewProps {
   onEdit: (noteId: string, body: string) => void;
   onDelete: (note: NoteItem) => void;
   onSeenLatest: (latestCreatedAt: string) => void;
+  onOpenVoice?: () => void;
 }
 
 function normalizeArabic(text: string): string {
@@ -94,6 +96,7 @@ export function NotesView({
   onEdit,
   onDelete,
   onSeenLatest,
+  onOpenVoice,
 }: NotesViewProps) {
   const [composerText, setComposerText] = useState('');
   const [notifyEveryone, setNotifyEveryone] = useState(true);
@@ -783,6 +786,18 @@ export function NotesView({
             aria-label="كتابة ملاحظة جديدة للفريق"
             className="flex-1 min-h-[44px] max-h-[128px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-slate-400 dark:placeholder:text-slate-500 leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-500/35 focus:border-blue-500 resize-none"
           />
+
+          {onOpenVoice && (
+            <button
+              type="button"
+              onClick={onOpenVoice}
+              aria-label="إدخال ملاحظة بالصوت"
+              title="تسجيل صوتي"
+              className="min-h-[44px] min-w-[44px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/80 hover:bg-blue-50 dark:hover:bg-blue-500/15 text-[var(--text-secondary)] hover:text-blue-600 dark:hover:text-blue-400 inline-flex items-center justify-center active:scale-95 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 shrink-0"
+            >
+              <Mic className="w-4 h-4" />
+            </button>
+          )}
 
           <button
             type="button"

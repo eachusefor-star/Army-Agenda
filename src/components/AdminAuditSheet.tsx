@@ -1,8 +1,16 @@
 import { useQuery } from '@tanstack/react-query';
-import { History, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
+import {
+  AlertTriangle,
+  History,
+  Mic,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+} from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../lib/api';
-import { formatArabicDate, formatCairoDateTime } from '../shared/cairoTime';
+import { fetchVoiceDiagnostics } from '../lib/voiceClient';
+import { formatArabicDate, formatCairoDateTime, toArabicNumber } from '../shared/cairoTime';
 import {
   getMemberName,
   resolveUserDisplayName,
@@ -43,12 +51,19 @@ const ACTION_LABELS: Record<AdminActionType, { label: string; tone: string }> = 
 };
 
 export function AdminAuditSheet({ open, onClose, isMaster, userId }: AdminAuditSheetProps) {
-  const [tab, setTab] = useState<'admin' | 'status'>('admin');
+  const [tab, setTab] = useState<'admin' | 'status' | 'voice'>('admin');
 
   const auditQuery = useQuery({
     queryKey: ['admin-audit-logs', userId ?? 'anon'],
     queryFn: () => api.getAdminAuditLogs(),
     enabled: open && isMaster && Boolean(userId),
+    staleTime: 10_000,
+  });
+
+  const voiceDiagQuery = useQuery({
+    queryKey: ['voice-diagnostics', userId ?? 'anon'],
+    queryFn: () => fetchVoiceDiagnostics(),
+    enabled: open && isMaster && Boolean(userId) && tab === 'voice',
     staleTime: 10_000,
   });
 
@@ -58,55 +73,193 @@ export function AdminAuditSheet({ open, onClose, isMaster, userId }: AdminAuditS
   const statusLogs = auditQuery.data?.statusLogs ?? [];
   const profiles = auditQuery.data?.profiles ?? [];
   const members = auditQuery.data?.members ?? [];
+  const voiceDiag = voiceDiagQuery.data;
+
+  const isRefreshing = tab === 'voice' ? voiceDiagQuery.isFetching : auditQuery.isFetching;
 
   return (
     <BottomSheet
       open={open}
       onClose={onClose}
       title="سجل تدقيق الإدارة"
-      subtitle="سجل غير قابل للتعديل لجميع تجاوزات الماستر وتغييرات حالة المهام (مسجّل تلقائياً من قاعدة البيانات)."
+      subtitle="سجل غير قابل للتعديل لتجاوزات الماستر وتغييرات الحالة وتشخيص الإدخال الصوتي."
     >
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-2">
-          <div className="inline-flex rounded-xl bg-[var(--bg-subtle)] p-1 gap-1 border border-[var(--border-default)]">
+          <div className="inline-flex flex-wrap rounded-xl bg-[var(--bg-subtle)] p-1 gap-1 border border-[var(--border-default)]">
             <button
               type="button"
               onClick={() => setTab('admin')}
-              className={`min-h-[40px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+              className={`min-h-[40px] px-2.5 sm:px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
                 tab === 'admin'
                   ? 'bg-[var(--bg-surface)] text-blue-700 dark:text-blue-300 shadow-xs'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
-              <ShieldAlert className="w-3.5 h-3.5" />
-              <span>تجاوزات الإدارة ({actions.length})</span>
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+              <span>التجاوزات ({toArabicNumber(actions.length)})</span>
             </button>
             <button
               type="button"
               onClick={() => setTab('status')}
-              className={`min-h-[40px] px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+              className={`min-h-[40px] px-2.5 sm:px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
                 tab === 'status'
                   ? 'bg-[var(--bg-surface)] text-blue-700 dark:text-blue-300 shadow-xs'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
-              <History className="w-3.5 h-3.5" />
-              <span>تغييرات الحالة ({statusLogs.length})</span>
+              <History className="w-3.5 h-3.5 shrink-0" />
+              <span>الحالات ({toArabicNumber(statusLogs.length)})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('voice')}
+              className={`min-h-[40px] px-2.5 sm:px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                tab === 'voice'
+                  ? 'bg-[var(--bg-surface)] text-blue-700 dark:text-blue-300 shadow-xs'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Mic className="w-3.5 h-3.5 shrink-0" />
+              <span>التشخيص الصوتي</span>
             </button>
           </div>
 
           <button
             type="button"
-            onClick={() => void auditQuery.refetch()}
-            disabled={auditQuery.isFetching}
+            onClick={() => {
+              if (tab === 'voice') void voiceDiagQuery.refetch();
+              else void auditQuery.refetch();
+            }}
+            disabled={isRefreshing}
             aria-label="تحديث السجل"
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-[var(--border-default)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-[var(--border-default)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer disabled:opacity-50 shrink-0"
           >
-            <RefreshCw className={`w-4 h-4 ${auditQuery.isFetching ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
           </button>
         </div>
 
-        {auditQuery.isLoading ? (
+        {tab === 'voice' ? (
+          voiceDiagQuery.isLoading ? (
+            <CompactListSkeleton count={4} />
+          ) : voiceDiagQuery.isError ? (
+            <div className="rounded-2xl border border-red-200 dark:border-red-500/35 bg-red-50/70 dark:bg-red-500/12 p-4 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>
+                {voiceDiagQuery.error instanceof Error
+                  ? voiceDiagQuery.error.message
+                  : 'تعذر تحميل بيانات تشخيص الإدخال الصوتي.'}
+              </span>
+            </div>
+          ) : voiceDiag?.migrationMissing ? (
+            <div className="rounded-2xl border border-amber-300 dark:border-amber-500/35 bg-amber-50 dark:bg-amber-500/12 p-4 space-y-1.5 text-xs text-amber-900 dark:text-amber-200">
+              <p className="font-bold">جدول سجلات الإدخال الصوتي غير مُنشأ بعد</p>
+              <p className="leading-relaxed">
+                نفّذ ملف الهجرة{' '}
+                <code className="font-mono text-[11px]">0010_voice_input_logs_and_idempotency.sql</code>{' '}
+                في Supabase لتفعيل إحصاءات النجاح والكمون وسجل الأخطاء.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {/* Aggregate KPI Summary */}
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 p-3">
+                  <div className="text-[11px] text-[var(--text-muted)]">نسبة النجاح</div>
+                  <div className="text-lg font-bold text-[var(--text-primary)] tabular-nums mt-0.5">
+                    {toArabicNumber(voiceDiag?.successRatePct ?? 0)}٪
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)] tabular-nums mt-0.5">
+                    {toArabicNumber(voiceDiag?.successCount ?? 0)} / {toArabicNumber(voiceDiag?.totalRequests ?? 0)}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 p-3">
+                  <div className="text-[11px] text-[var(--text-muted)]">متوسط الكمون</div>
+                  <div className="text-lg font-bold text-[var(--text-primary)] tabular-nums mt-0.5" dir="ltr">
+                    {voiceDiag?.avgLatencyMs ?? 0} ms
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)] mt-0.5">آخر ٥٠٠ طلب</div>
+                </div>
+
+                <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 p-3">
+                  <div className="text-[11px] text-[var(--text-muted)]">الأخطاء</div>
+                  <div className="text-lg font-bold text-[var(--text-primary)] tabular-nums mt-0.5">
+                    {toArabicNumber(voiceDiag?.failureCount ?? 0)}
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)] mt-0.5">إجمالي الإخفاقات</div>
+                </div>
+              </div>
+
+              {/* Per-step breakdown (Clean unboxed metadata) */}
+              {voiceDiag && (
+                <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+                  <span className="tabular-nums">
+                    تفريغ الصوت: {toArabicNumber(voiceDiag.byStep.transcribe.success)}/
+                    {toArabicNumber(voiceDiag.byStep.transcribe.total)} · متوسط{' '}
+                    <bdi dir="ltr">{voiceDiag.byStep.transcribe.avgLatencyMs}ms</bdi>
+                  </span>
+                  <span className="tabular-nums">
+                    تحليل النص: {toArabicNumber(voiceDiag.byStep.understand.success)}/
+                    {toArabicNumber(voiceDiag.byStep.understand.total)} · متوسط{' '}
+                    <bdi dir="ltr">{voiceDiag.byStep.understand.avgLatencyMs}ms</bdi>
+                  </span>
+                </div>
+              )}
+
+              {/* Last 20 Errors */}
+              <div className="space-y-2">
+                <h3 className="text-xs font-bold text-[var(--text-secondary)]">
+                  آخر ٢٠ خطأ (بدون صوت أو نصوص)
+                </h3>
+                {!voiceDiag || voiceDiag.recentErrors.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-[var(--border-strong)] p-6 text-center text-xs text-[var(--text-muted)]">
+                    لا توجد أخطاء مسجّلة في الإدخال الصوتي حتى الآن.
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-[38vh] overflow-y-auto pe-1">
+                    {voiceDiag.recentErrors.map((errItem) => (
+                      <div
+                        key={errItem.id}
+                        className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 dark:bg-slate-900/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex items-center flex-wrap gap-2">
+                            <span className="font-bold text-red-700 dark:text-red-300 font-mono text-[11px]">
+                              {errItem.error_code || 'unknown_error'}
+                            </span>
+                            <span className="text-[11px] text-[var(--text-muted)]">
+                              · {errItem.step === 'transcribe' ? 'تفريغ الصوت' : 'تحليل النص'}
+                            </span>
+                            <span className="text-[11px] text-[var(--text-secondary)] font-semibold">
+                              · {errItem.user_label}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                            {errItem.latency_ms != null ? (
+                              <span dir="ltr">{errItem.latency_ms} ms</span>
+                            ) : (
+                              '—'
+                            )}
+                            {errItem.duration_ms != null && (
+                              <span>
+                                {' '}
+                                · مدة الصوت: {toArabicNumber(Math.round(errItem.duration_ms / 1000))} ث
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <span className="text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">
+                          {formatCairoDateTime(errItem.created_at)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )
+        ) : auditQuery.isLoading ? (
           <CompactListSkeleton count={4} />
         ) : tab === 'admin' ? (
           actions.length === 0 ? (

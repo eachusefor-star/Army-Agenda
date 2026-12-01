@@ -2,5 +2,7 @@
   "name": "أجندة اليوم",
   "description": "أجندة يومية تشاركية باللغة العربية لفريق العمل مع تجديد تلقائي منتصف الليل بتوقيت القاهرة، سجل تاريخي، طباعة PDF، وتصدير Excel.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

@@ -10,12 +10,21 @@ import pushSendHandler from './api/push/send.ts';
 import pushSubscribeHandler from './api/push/subscribe.ts';
 import pushTestHandler from './api/push/test.ts';
 import vapidPublicKeyHandler from './api/push/vapid-public-key.ts';
+import voiceDiagnosticsHandler from './api/voice/diagnostics.ts';
+import voiceTranscribeHandler from './api/voice/transcribe.ts';
+import voiceUnderstandHandler from './api/voice/understand.ts';
 
 dotenv.config();
 
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
 app.set('trust proxy', 1);
+
+// Mount audio transcription route BEFORE global 1mb JSON parser so raw audio uploads up to 4MB stream directly
+app.all('/api/voice/transcribe', (req, res) => {
+  void voiceTranscribeHandler(req, res);
+});
+
 app.use(express.json({ limit: '1mb' }));
 
 // Mount the exact same Supabase-authenticated serverless API handlers used in production.
@@ -51,6 +60,14 @@ app.all('/api/notifications/events', (req, res) => {
 
 app.all('/api/cron/reminders', (req, res) => {
   void cronRemindersHandler(req, res);
+});
+
+app.all('/api/voice/understand', (req, res) => {
+  void voiceUnderstandHandler(req, res);
+});
+
+app.all('/api/voice/diagnostics', (req, res) => {
+  void voiceDiagnosticsHandler(req, res);
 });
 
 // Explicitly reject any stale legacy shared-login endpoints with 410 Gone

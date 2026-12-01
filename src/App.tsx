@@ -13,6 +13,7 @@ import {
   GraduationCap,
   Languages,
   LogOut,
+  Mic,
   Moon,
   Plus,
   RotateCcw,
@@ -62,6 +63,8 @@ import {
   type TaskStatus,
 } from './shared/types';
 
+import type { VoiceSourceContext } from './shared/voiceSchema';
+
 // Lazy-load secondary heavy views to keep initial mobile load fast
 const HistoryExportView = lazy(() =>
   import('./components/HistoryExportView').then((m) => ({ default: m.HistoryExportView }))
@@ -71,6 +74,9 @@ const NotificationSheet = lazy(() =>
 );
 const AdminAuditSheet = lazy(() =>
   import('./components/AdminAuditSheet').then((m) => ({ default: m.AdminAuditSheet }))
+);
+const VoiceInputSheet = lazy(() =>
+  import('./components/VoiceInputSheet').then((m) => ({ default: m.VoiceInputSheet }))
 );
 
 type ActiveTab = 'dean' | 'daily' | 'notes' | 'history';
@@ -164,6 +170,7 @@ function AgendaApp() {
   const [deleteOverrideTarget, setDeleteOverrideTarget] = useState<TaskLogItem | null>(null);
   const [notifSheetOpen, setNotifSheetOpen] = useState(false);
   const [auditSheetOpen, setAuditSheetOpen] = useState(false);
+  const [voiceSheetContext, setVoiceSheetContext] = useState<VoiceSourceContext | null>(null);
 
   // Auth status query — live-verified via getUser() and cleared strictly on login/logout/user switch
   const authQuery = useQuery({
@@ -186,6 +193,7 @@ function AgendaApp() {
     setDeleteOverrideTarget(null);
     setNotifSheetOpen(false);
     setAuditSheetOpen(false);
+    setVoiceSheetContext(null);
     setHighlightedNoteId(null);
     setNotesUnreadCutoff(null);
     hasCapturedNotesCutoffRef.current = false;
@@ -1324,6 +1332,7 @@ function AgendaApp() {
                     setEditingTaskIsOverride(false);
                     setTaskSheetOpen(true);
                   }}
+                  onVoiceClick={() => setVoiceSheetContext('dean')}
                   onEditClick={(item, isOverride) => {
                     setEditingTask(item);
                     setEditingTaskIsOverride(isOverride);
@@ -1372,6 +1381,7 @@ function AgendaApp() {
                     setEditingTaskIsOverride(false);
                     setTaskSheetOpen(true);
                   }}
+                  onVoiceClick={() => setVoiceSheetContext('daily')}
                   onEditClick={(item, isOverride) => {
                     setEditingTask(item);
                     setEditingTaskIsOverride(isOverride);
@@ -1420,6 +1430,7 @@ function AgendaApp() {
                       markNotesReadMutation.mutate(latestCreatedAt);
                     }
                   }}
+                  onOpenVoice={() => setVoiceSheetContext('notes')}
                 />
               )}
 
@@ -1438,16 +1449,27 @@ function AgendaApp() {
       {activeTab !== 'history' &&
         activeTab !== 'notes' &&
         !(activeTab === 'dean' && deanDayIsPast) && (
-          <button
-            type="button"
-            onClick={openFabAction}
-            aria-label="إضافة مهمة جديدة"
-            style={{ boxShadow: 'var(--shadow-fab)' }}
-            className="sm:hidden fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] end-4 z-30 min-h-[48px] px-5 rounded-full bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm inline-flex items-center gap-2 active:scale-95 transition-transform cursor-pointer no-print"
-          >
-            <Plus className="w-5 h-5" />
-            <span>إضافة</span>
-          </button>
+          <div className="sm:hidden fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] end-4 z-30 flex items-center gap-2 no-print">
+            <button
+              type="button"
+              onClick={() => setVoiceSheetContext(currentTaskList)}
+              aria-label="إضافة مهمة بالصوت"
+              style={{ boxShadow: 'var(--shadow-fab)' }}
+              className="min-h-[48px] min-w-[48px] rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] text-blue-600 dark:text-blue-400 inline-flex items-center justify-center active:scale-95 transition-transform cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              <Mic className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={openFabAction}
+              aria-label="إضافة مهمة جديدة"
+              style={{ boxShadow: 'var(--shadow-fab)' }}
+              className="min-h-[48px] px-5 rounded-full bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm inline-flex items-center gap-2 active:scale-95 transition-transform cursor-pointer"
+            >
+              <Plus className="w-5 h-5" />
+              <span>إضافة</span>
+            </button>
+          </div>
         )}
 
       {/* =====================================================================
@@ -1510,6 +1532,12 @@ function AgendaApp() {
           setEditingTask(null);
           setEditingTaskIsOverride(false);
         }}
+        onOpenVoice={() => {
+          setTaskSheetOpen(false);
+          setEditingTask(null);
+          setEditingTaskIsOverride(false);
+          setVoiceSheetContext(currentTaskList);
+        }}
         onSubmit={(values) => {
           if (editingTask) {
             updateTaskMutation.mutate({
@@ -1531,6 +1559,35 @@ function AgendaApp() {
           }
         }}
       />
+
+      {/* Voice Input & Editable Review Sheet (Lazy-loaded, create-only) */}
+      {voiceSheetContext && (
+        <Suspense fallback={null}>
+          <VoiceInputSheet
+            open={Boolean(voiceSheetContext)}
+            sourceContext={voiceSheetContext}
+            members={dayMembers.length > 0 ? dayMembers : authMembers}
+            currentUserId={currentUserId}
+            boundMemberId={boundMemberId}
+            activeDeanDate={deanSelectedDate}
+            activeDeanOwnerId={deanAssignment?.member_id ?? null}
+            onClose={() => setVoiceSheetContext(null)}
+            onConfirmNote={async (payload) => {
+              const created = await api.createNote(payload);
+              void qc.invalidateQueries({ queryKey: notesQueryKey });
+              markNotesReadMutation.mutate(created.created_at);
+              toast.success('تم إرسال الملاحظة بنجاح.');
+              return { id: created.id };
+            }}
+            onConfirmTask={async (payload) => {
+              const created = await api.createTask(payload);
+              void qc.invalidateQueries({ queryKey: dayQueryPrefix });
+              toast.success('تمت إضافة المهمة بنجاح.');
+              return { task_id: created.task_id };
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Reopen Confirmation Sheet (Normal Completer & Master Admin Override) */}
       <BottomSheet
