@@ -1,10 +1,9 @@
 import { GoogleGenAI } from '@google/genai';
 import type { IncomingMessage } from 'http';
 import { getSupabaseConfig } from './_pushUtils.js';
-import type { Member } from '../src/shared/types.js';
-import type { VoiceErrorCode, VoiceStep } from '../src/shared/voiceSchema.js';
+import type { ServerMemberRow, VoiceErrorCode, VoiceStep } from './_voiceShared.js';
 
-export const VOICE_MAX_AUDIO_BYTES = 4 * 1024 * 1024; // 4 MB (safely under Vercel 4.5 MB limit)
+export const VOICE_MAX_AUDIO_BYTES = 4 * 1024 * 1024; // 4 MB
 export const VOICE_MAX_DURATION_MS = 62_000; // 60s user cap + 2s encoder rounding buffer
 export const VOICE_MIN_AUDIO_BYTES = 256;
 export const VOICE_HOURLY_LIMIT = 20;
@@ -23,22 +22,87 @@ const ALLOWED_AUDIO_MIME_PREFIXES = [
   'audio/x-wav',
   'audio/mpeg',
   'audio/mp3',
-  'video/webm', // Some Chromium builds label MediaRecorder webm blobs as video/webm
+  'video/webm',
+  'video/mp4',
 ];
 
-// In-memory rate-limit fallback (used if voice_usage_logs migration hasn't been run yet)
 const memoryRateBuckets = new Map<string, number[]>();
 
 export function normalizeAudioMimeType(rawMime: string | null | undefined): string | null {
   if (!rawMime) return null;
   const base = rawMime.split(';')[0]?.trim().toLowerCase() ?? '';
   if (!ALLOWED_AUDIO_MIME_PREFIXES.includes(base)) return null;
-  // Normalize aliases that Gemini expects
-  if (base === 'audio/m4a' || base === 'audio/x-m4a') return 'audio/mp4';
+  if (base === 'audio/m4a' || base === 'audio/x-m4a' || base === 'video/mp4') return 'audio/mp4';
   if (base === 'audio/x-wav' || base === 'audio/wave') return 'audio/wav';
   if (base === 'audio/mp3') return 'audio/mpeg';
   if (base === 'video/webm') return 'audio/webm';
   return base;
+}
+
+/**
+ * Classifies Gemini SDK/HTTP errors into safe, actionable error codes & Arabic messages.
+ * Never exposes API keys or raw internal stack traces.
+ */
+export function classifyGeminiError(
+  err: unknown,
+  defaultCode: 'transcription_failed' | 'understanding_failed'
+): { code: VoiceErrorCode; status: number; userMessage: string; safeSummary: string } {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const httpStatus =
+    typeof err === 'object' && err !== null && 'status' in err
+      ? Number((err as { status?: unknown }).status)
+      : NaN;
+
+  if (msg === 'VOICE_PROVIDER_TIMEOUT' || /timeout|ETIMEDOUT|AbortError/i.test(msg)) {
+    return {
+      code: 'provider_timeout',
+      status: 504,
+      userMessage: 'استغرق الاتصال بخدمة Gemini وقتاً أطول من المعتاد. يرجى المحاولة مرة أخرى.',
+      safeSummary: 'timeout',
+    };
+  }
+
+  if (
+    httpStatus === 401 ||
+    httpStatus === 403 ||
+    /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|UNAUTHENTICATED/i.test(msg)
+  ) {
+    return {
+      code: 'invalid_api_key',
+      status: 503,
+      userMessage:
+        'مفتاح Gemini API على الخادم غير صالح أو لا يملك صلاحية الوصول. يرجى مراجعة GEMINI_API_KEY في إعدادات الاستضافة.',
+      safeSummary: `auth_${Number.isFinite(httpStatus) ? httpStatus : '403'}`,
+    };
+  }
+
+  if (httpStatus === 429 || /RESOURCE_EXHAUSTED|quota|rate limit/i.test(msg)) {
+    return {
+      code: 'quota_exceeded',
+      status: 429,
+      userMessage: 'تم تجاوز حصة Gemini API المؤقتة. حاول مرة أخرى بعد دقيقة.',
+      safeSummary: 'quota_429',
+    };
+  }
+
+  if (httpStatus === 404 || /NOT_FOUND|is not found for API version/i.test(msg)) {
+    return {
+      code: 'model_not_found',
+      status: 502,
+      userMessage: 'نموذج التفريغ الصوتي غير متاح حالياً لهذا المفتاح. يرجى تحديث الإعدادات أو المحاولة مجدداً.',
+      safeSummary: 'model_404',
+    };
+  }
+
+  return {
+    code: defaultCode,
+    status: 502,
+    userMessage:
+      defaultCode === 'transcription_failed'
+        ? 'تعذر تفريغ التسجيل الصوتي حالياً. حاول مرة أخرى بعد قليل.'
+        : 'تعذر تحليل النص الصوتي حالياً. يمكنك إعادة المحاولة أو الحفظ كملاحظة عادية.',
+    safeSummary: `${defaultCode}_${Number.isFinite(httpStatus) ? httpStatus : 'err'}`,
+  };
 }
 
 /**
@@ -90,13 +154,12 @@ function getServiceRoleHeaders(): { origin: string; headers: Record<string, stri
   };
 }
 
-/**
- * Enforces per-user rate limits (20/hour, 100/day) backed by `public.voice_usage_logs`
- * with an automatic in-memory fallback when the table is not yet provisioned.
- */
 export async function checkVoiceRateLimit(
   userId: string
-): Promise<{ allowed: true } | { allowed: false; code: 'rate_limited_hour' | 'rate_limited_day'; retryAfterSec: number }> {
+): Promise<
+  | { allowed: true }
+  | { allowed: false; code: 'rate_limited_hour' | 'rate_limited_day'; retryAfterSec: number }
+> {
   const now = Date.now();
   const oneHourAgoIso = new Date(now - 60 * 60 * 1000).toISOString();
   const oneDayAgoIso = new Date(now - 24 * 60 * 60 * 1000).toISOString();
@@ -144,7 +207,6 @@ export async function checkVoiceRateLimit(
     }
   }
 
-  // In-memory sliding window fallback
   const existing = (memoryRateBuckets.get(userId) ?? []).filter((ts) => now - ts < 24 * 60 * 60 * 1000);
   const hourHits = existing.filter((ts) => now - ts < 60 * 60 * 1000).length;
   if (hourHits >= VOICE_HOURLY_LIMIT) {
@@ -158,10 +220,6 @@ export async function checkVoiceRateLimit(
   return { allowed: true };
 }
 
-/**
- * Records a metadata-only operational log row in `public.voice_usage_logs`.
- * NEVER stores audio bytes or transcript text.
- */
 export async function logVoiceUsage(entry: {
   userId: string;
   step: VoiceStep;
@@ -201,10 +259,7 @@ export async function logVoiceUsage(entry: {
   }
 }
 
-/**
- * Loads the authoritative team member directory from `public.members`.
- */
-export async function loadTeamMembersServer(userToken: string): Promise<Member[]> {
+export async function loadTeamMembersServer(userToken: string): Promise<ServerMemberRow[]> {
   const cfg = getSupabaseConfig();
   if (!cfg) return [];
 
@@ -234,9 +289,6 @@ export async function loadTeamMembersServer(userToken: string): Promise<Member[]
   }
 }
 
-/**
- * Verifies server-side whether a Supabase user holds the `master` role.
- */
 export async function verifyMasterRoleServer(userId: string): Promise<boolean> {
   const sr = getServiceRoleHeaders();
   if (!sr) return false;
@@ -253,15 +305,19 @@ export async function verifyMasterRoleServer(userId: string): Promise<boolean> {
   }
 }
 
-/**
- * Reads a bounded request body (up to maxBytes) for binary or larger JSON uploads
- * safely across both Vercel Serverless and Express dev server.
- */
 export async function readBoundedJsonBody(
   req: IncomingMessage & { body?: unknown },
   maxBytes: number
 ): Promise<{ ok: true; data: unknown } | { ok: false; code: 'audio_too_large' | 'invalid_json' }> {
   if (req.body !== undefined) {
+    if (Buffer.isBuffer(req.body)) {
+      if (req.body.length > maxBytes) return { ok: false, code: 'audio_too_large' };
+      try {
+        return { ok: true, data: JSON.parse(req.body.toString('utf-8')) };
+      } catch {
+        return { ok: false, code: 'invalid_json' };
+      }
+    }
     if (typeof req.body === 'string') {
       if (Buffer.byteLength(req.body, 'utf-8') > maxBytes) {
         return { ok: false, code: 'audio_too_large' };
@@ -272,7 +328,9 @@ export async function readBoundedJsonBody(
         return { ok: false, code: 'invalid_json' };
       }
     }
-    return { ok: true, data: req.body };
+    if (typeof req.body === 'object' && req.body !== null) {
+      return { ok: true, data: req.body };
+    }
   }
 
   return new Promise((resolve) => {
@@ -308,9 +366,6 @@ export async function readBoundedJsonBody(
   });
 }
 
-/**
- * Reads raw audio binary body (when sent as `Content-Type: audio/*`) with strict byte cap.
- */
 export async function readRawAudioBuffer(
   req: IncomingMessage & { body?: unknown },
   maxBytes = VOICE_MAX_AUDIO_BYTES
@@ -319,6 +374,11 @@ export async function readRawAudioBuffer(
     if (req.body.length > maxBytes) return { ok: false, code: 'audio_too_large' };
     if (req.body.length === 0) return { ok: false, code: 'audio_missing' };
     return { ok: true, buffer: req.body };
+  }
+  if (typeof req.body === 'string' && req.body.length > 0) {
+    const buf = Buffer.from(req.body, 'binary');
+    if (buf.length > maxBytes) return { ok: false, code: 'audio_too_large' };
+    return { ok: true, buffer: buf };
   }
 
   return new Promise((resolve) => {

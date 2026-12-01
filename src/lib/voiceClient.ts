@@ -84,8 +84,21 @@ async function fetchWithTimeout(
   }
 }
 
+async function blobToBase64(blob: Blob): Promise<string> {
+  const buffer = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
 /**
- * Step 1: Uploads recorded audio blob directly to `/api/voice/transcribe` (server-side Gemini).
+ * Step 1: Sends recorded audio (base64 JSON) to `/api/voice/transcribe` (server-side Gemini).
+ * Base64 JSON avoids binary body-stream incompatibilities across Vercel @vercel/node & proxies.
  */
 export async function transcribeVoiceAudio(opts: {
   blob: Blob;
@@ -95,6 +108,7 @@ export async function transcribeVoiceAudio(opts: {
 }): Promise<{ transcript: string; latencyMs: number }> {
   const token = await getAccessToken();
   const baseMime = (opts.mimeType || opts.blob.type || 'audio/webm').split(';')[0] || 'audio/webm';
+  const audioBase64 = await blobToBase64(opts.blob);
 
   const res = await fetchWithTimeout(
     '/api/voice/transcribe',
@@ -102,10 +116,13 @@ export async function transcribeVoiceAudio(opts: {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
-        'Content-Type': baseMime,
-        'X-Audio-Duration-Ms': String(Math.round(opts.durationMs)),
+        'Content-Type': 'application/json',
       },
-      body: opts.blob,
+      body: JSON.stringify({
+        audioBase64,
+        mimeType: baseMime,
+        durationMs: Math.round(opts.durationMs),
+      }),
     },
     opts.signal
   );
@@ -128,11 +145,18 @@ export async function transcribeVoiceAudio(opts: {
           : res.status === 401
             ? 'unauthorized'
             : 'transcription_failed');
+    const fallbackMessage =
+      res.status >= 500
+        ? `تعذر تفريغ التسجيل الصوتي (خطأ خادم ${res.status}). يرجى التأكد من تفعيل خدمة التفريغ الصوتي على الخادم والمحاولة مرة أخرى.`
+        : 'تعذر تفريغ التسجيل الصوتي. حاول مرة أخرى.';
     throw new VoiceApiError(
-      data?.error || 'تعذر تفريغ التسجيل الصوتي. حاول مرة أخرى.',
+      data?.error || fallbackMessage,
       code,
       res.status,
-      code !== 'rate_limited_hour' && code !== 'rate_limited_day' && code !== 'missing_gemini_key'
+      code !== 'rate_limited_hour' &&
+        code !== 'rate_limited_day' &&
+        code !== 'missing_gemini_key' &&
+        code !== 'invalid_api_key'
     );
   }
 
@@ -174,11 +198,18 @@ export async function understandVoiceTranscript(opts: {
 
   if (!res.ok || !data?.ok || !data.proposal) {
     const code: VoiceErrorCode = data?.errorCode || 'understanding_failed';
+    const fallbackMessage =
+      res.status >= 500
+        ? `تعذر تحليل النص الصوتي (خطأ خادم ${res.status}). حاول مرة أخرى.`
+        : 'تعذر تحليل النص الصوتي حالياً.';
     throw new VoiceApiError(
-      data?.error || 'تعذر تحليل النص الصوتي حالياً.',
+      data?.error || fallbackMessage,
       code,
       res.status,
-      code !== 'rate_limited_hour' && code !== 'rate_limited_day' && code !== 'missing_gemini_key'
+      code !== 'rate_limited_hour' &&
+        code !== 'rate_limited_day' &&
+        code !== 'missing_gemini_key' &&
+        code !== 'invalid_api_key'
     );
   }
 

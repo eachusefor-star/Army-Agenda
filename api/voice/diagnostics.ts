@@ -1,8 +1,12 @@
 import type { IncomingMessage } from 'http';
 import { getSupabaseConfig, sendJson, verifySupabaseBearer, type VercelResponse } from '../_pushUtils.js';
+import {
+  resolveServerUserDisplayName,
+  type ServerMemberRow,
+  type ServerProfileRow,
+  type VoiceStep,
+} from '../_voiceShared.js';
 import { verifyMasterRoleServer } from '../_voiceUtils.js';
-import { resolveUserDisplayName, type Member, type UserProfile } from '../../src/shared/types.js';
-import type { VoiceDiagnosticsResponse, VoiceStep } from '../../src/shared/voiceSchema.js';
 
 interface VoiceLogRow {
   id: string;
@@ -16,10 +20,7 @@ interface VoiceLogRow {
 }
 
 /**
- * Master-only Voice Diagnostics API:
- * - Verifies live Supabase JWT AND confirms caller holds `master` role in `public.user_roles`
- * - Returns success rate, average latency, per-step breakdown, and last 20 errors
- * - Never exposes audio or transcripts (only operational metadata exists in voice_usage_logs)
+ * Master-only Voice Diagnostics API (self-contained inside `/api`).
  */
 export default async function handler(
   req: IncomingMessage & { body?: unknown },
@@ -76,7 +77,7 @@ export default async function handler(
         errText.includes('42P01') ||
         errText.includes('PGRST205');
       if (missingTable) {
-        const empty: VoiceDiagnosticsResponse = {
+        sendJson(res, 200, {
           ok: true,
           migrationMissing: true,
           totalRequests: 0,
@@ -89,8 +90,7 @@ export default async function handler(
             understand: { total: 0, success: 0, avgLatencyMs: 0 },
           },
           recentErrors: [],
-        };
-        sendJson(res, 200, empty);
+        });
         return;
       }
       sendJson(res, 500, { ok: false, error: 'Failed to load voice diagnostics.' });
@@ -98,11 +98,11 @@ export default async function handler(
     }
 
     const logs = (await logsRes.json()) as VoiceLogRow[];
-    const members: Member[] =
-      membersRes && membersRes.ok ? ((await membersRes.json().catch(() => [])) as Member[]) : [];
-    const profiles: UserProfile[] =
+    const members: ServerMemberRow[] =
+      membersRes && membersRes.ok ? ((await membersRes.json().catch(() => [])) as ServerMemberRow[]) : [];
+    const profiles: ServerProfileRow[] =
       profilesRes && profilesRes.ok
-        ? ((await profilesRes.json().catch(() => [])) as UserProfile[])
+        ? ((await profilesRes.json().catch(() => [])) as ServerProfileRow[])
         : [];
 
     const totalRequests = logs.length;
@@ -141,10 +141,10 @@ export default async function handler(
         duration_ms: r.duration_ms,
         latency_ms: r.latency_ms,
         user_id: r.user_id,
-        user_label: resolveUserDisplayName(r.user_id, profiles, members),
+        user_label: resolveServerUserDisplayName(r.user_id, profiles, members),
       }));
 
-    const responseBody: VoiceDiagnosticsResponse = {
+    sendJson(res, 200, {
       ok: true,
       totalRequests,
       successCount,
@@ -156,9 +156,7 @@ export default async function handler(
         understand: summarizeStep('understand'),
       },
       recentErrors,
-    };
-
-    sendJson(res, 200, responseBody);
+    });
   } catch (err) {
     console.error('[voice/diagnostics] error:', err instanceof Error ? err.message : err);
     sendJson(res, 500, { ok: false, error: 'Unexpected diagnostics error.' });

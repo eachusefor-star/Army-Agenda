@@ -1,10 +1,12 @@
 import type { IncomingMessage } from 'http';
 import { sendJson, verifySupabaseBearer, type VercelResponse } from '../_pushUtils.js';
+import { buildServerCustomVocabulary } from '../_voiceShared.js';
 import {
   VOICE_MAX_AUDIO_BYTES,
   VOICE_MAX_DURATION_MS,
   VOICE_MIN_AUDIO_BYTES,
   checkVoiceRateLimit,
+  classifyGeminiError,
   getGeminiServerClient,
   loadTeamMembersServer,
   logVoiceUsage,
@@ -13,15 +15,9 @@ import {
   readRawAudioBuffer,
   withServerTimeout,
 } from '../_voiceUtils.js';
-import { buildCustomVocabulary } from '../../src/shared/voiceSchema.js';
 
-export const config = {
-  api: {
-    bodyParser: false,
-  },
-};
-
-const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
+const PRIMARY_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
+const FALLBACK_TRANSCRIBE_MODEL = 'gemini-2.5-flash';
 
 function isNoiseOrEmptyTranscript(text: string): boolean {
   const cleaned = text
@@ -33,12 +29,12 @@ function isNoiseOrEmptyTranscript(text: string): boolean {
 
 /**
  * Step 1 (Server-Only): Audio Transcription via `gemini-3.5-transcribe`.
+ * - Self-contained inside `/api` for 100% Vercel `@vercel/node` + Express compatibility
  * - Verifies live Supabase session (/auth/v1/user)
- * - Enforces per-user hourly/daily rate limits
- * - Enforces max audio size (4MB) and duration (60s)
- * - Uses `languageCodes: ['ar-EG']` (auto-detect fallback for English words) + dynamic `customVocabulary` (<100 terms)
- * - Does NOT enable wordTimestamp or diarization (incompatible with customVocabulary)
- * - Discards audio buffer immediately from memory; logs ONLY metadata (never audio or transcript)
+ * - Enforces per-user rate limits (20/hr, 100/day), max size (4MB), max length (60s)
+ * - Sends `languageCodes: ['ar-EG']` + dynamic `customVocabulary` (<100 terms), NO wordTimestamp/diarization
+ * - Falls back safely if an upstream API key does not expose `audioTranscriptionConfig` or `gemini-3.5-transcribe`
+ * - Immediately zeros and releases audio buffers from memory; logs ONLY metadata
  */
 export default async function handler(
   req: IncomingMessage & { body?: unknown },
@@ -100,16 +96,15 @@ export default async function handler(
       sendJson(res, 503, {
         ok: false,
         errorCode: 'missing_gemini_key',
-        error: 'خدمة التفريغ الصوتي غير مفعّلة على الخادم حالياً (مفتاح Gemini غير مضبوط).',
+        error: 'خدمة التفريغ الصوتي غير مفعّلة على الخادم حالياً (مفتاح GEMINI_API_KEY غير مضبوط).',
       });
       return;
     }
 
-    // Parse audio either as raw binary (`audio/*`) or JSON `{ audioBase64, mimeType, durationMs }`
     const contentType = String(req.headers['content-type'] || '').toLowerCase();
     let mimeType: string | null = null;
 
-    if (contentType.startsWith('application/json')) {
+    if (contentType.includes('application/json')) {
       const jsonLimit = Math.ceil(VOICE_MAX_AUDIO_BYTES * 1.45);
       const parsed = await readBoundedJsonBody(req, jsonLimit);
       if (!parsed.ok) {
@@ -242,12 +237,10 @@ export default async function handler(
       return;
     }
 
-    // Build dynamic custom vocabulary (<100 terms) from public.members + domain terms
     const members = await loadTeamMembersServer(auth.token);
-    const customVocabulary = buildCustomVocabulary(members);
+    const customVocabulary = buildServerCustomVocabulary(members);
 
     base64Audio = audioBuffer.toString('base64');
-    // Release raw binary buffer immediately once encoded
     audioBuffer.fill(0);
     audioBuffer = null;
 
@@ -260,14 +253,14 @@ export default async function handler(
 
     const transcriptionPrompt =
       'فرّغ هذا التسجيل الصوتي بدقة إلى نص مكتوب فقط دون أي إضافات أو شرح. اللهجة الأساسية مصرية عربية (ar-EG) مع الحفاظ على الكلمات الإنجليزية كما نُطقت.';
+    const promptWithHints = `${transcriptionPrompt}\nأسماء ومصطلحات متوقعة (استخدمها عند السماع فقط): ${customVocabulary.slice(0, 45).join('، ')}`;
 
     let response;
     try {
-      // Call gemini-3.5-transcribe with languageCodes ["ar-EG"] and dynamic customVocabulary.
-      // Intentionally omit wordTimestamp and diarization (incompatible with customVocabulary).
+      // Attempt 1: Primary `gemini-3.5-transcribe` with `audioTranscriptionConfig` (ar-EG + customVocabulary, NO timestamps/diarization)
       response = await withServerTimeout(
         ai.models.generateContent({
-          model: TRANSCRIBE_MODEL,
+          model: PRIMARY_TRANSCRIBE_MODEL,
           contents: {
             parts: [audioPart, { text: transcriptionPrompt }],
           },
@@ -281,33 +274,79 @@ export default async function handler(
       );
     } catch (primaryErr) {
       const errMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
-      if (errMsg === 'VOICE_PROVIDER_TIMEOUT') {
+      const errStatus =
+        typeof primaryErr === 'object' && primaryErr !== null && 'status' in primaryErr
+          ? Number((primaryErr as { status?: unknown }).status)
+          : NaN;
+
+      if (
+        errMsg === 'VOICE_PROVIDER_TIMEOUT' ||
+        /API_KEY_INVALID|API key not valid|UNAUTHENTICATED/i.test(errMsg)
+      ) {
         throw primaryErr;
       }
-      // If an upstream endpoint rejects customVocabulary/audioTranscriptionConfig fields with 400,
-      // retry cleanly with vocabulary hints in the transcription prompt (still no timestamps/diarization)
-      const isBadRequest = /\b400\b|INVALID_ARGUMENT|audioTranscriptionConfig|custom_vocabulary/i.test(
-        errMsg
-      );
-      if (!isBadRequest) {
-        throw primaryErr;
-      }
-      response = await withServerTimeout(
-        ai.models.generateContent({
-          model: TRANSCRIBE_MODEL,
-          contents: {
-            parts: [
-              audioPart,
-              {
-                text: `${transcriptionPrompt}\nأسماء ومصطلحات متوقعة: ${customVocabulary.slice(0, 40).join('، ')}`,
+
+      const isModelUnavailable =
+        errStatus === 404 ||
+        /NOT_FOUND|is not found for API version|does not exist|not supported for generateContent/i.test(errMsg);
+      const isConfigRejected =
+        errStatus === 400 ||
+        /INVALID_ARGUMENT|audioTranscriptionConfig|custom_vocabulary|customVocabulary|language_codes/i.test(
+          errMsg
+        );
+
+      if (isConfigRejected) {
+        // Attempt 2a: Retry `gemini-3.5-transcribe` with vocabulary hints in prompt
+        try {
+          response = await withServerTimeout(
+            ai.models.generateContent({
+              model: PRIMARY_TRANSCRIBE_MODEL,
+              contents: {
+                parts: [audioPart, { text: promptWithHints }],
               },
-            ],
-          },
-        })
-      );
+            })
+          );
+        } catch (secondErr) {
+          const secondMsg = secondErr instanceof Error ? secondErr.message : String(secondErr);
+          const secondStatus =
+            typeof secondErr === 'object' && secondErr !== null && 'status' in secondErr
+              ? Number((secondErr as { status?: unknown }).status)
+              : NaN;
+          if (
+            secondMsg !== 'VOICE_PROVIDER_TIMEOUT' &&
+            !/API_KEY_INVALID|API key not valid|UNAUTHENTICATED/i.test(secondMsg) &&
+            (secondStatus === 404 ||
+              secondStatus === 400 ||
+              /NOT_FOUND|INVALID_ARGUMENT|is not found/i.test(secondMsg))
+          ) {
+            response = await withServerTimeout(
+              ai.models.generateContent({
+                model: FALLBACK_TRANSCRIBE_MODEL,
+                contents: {
+                  parts: [audioPart, { text: promptWithHints }],
+                },
+              })
+            );
+          } else {
+            throw secondErr;
+          }
+        }
+      } else if (isModelUnavailable) {
+        // Attempt 2b: Public API keys without `gemini-3.5-transcribe` alias fall back cleanly to `gemini-2.5-flash`
+        response = await withServerTimeout(
+          ai.models.generateContent({
+            model: FALLBACK_TRANSCRIBE_MODEL,
+            contents: {
+              parts: [audioPart, { text: promptWithHints }],
+            },
+          })
+        );
+      } else {
+        throw primaryErr;
+      }
     } finally {
-      // Clear base64 audio string from memory immediately after provider call
       base64Audio = '';
+      audioPart.inlineData.data = '';
     }
 
     const transcript = (response.text || '').trim();
@@ -345,18 +384,16 @@ export default async function handler(
       latencyMs,
     });
   } catch (err) {
-    // Always scrub audio buffers on error path as well
     if (audioBuffer) {
       audioBuffer.fill(0);
       audioBuffer = null;
     }
     base64Audio = '';
 
-    const isTimeout = err instanceof Error && err.message === 'VOICE_PROVIDER_TIMEOUT';
-    const errorCode = isTimeout ? 'provider_timeout' : 'transcription_failed';
+    const classified = classifyGeminiError(err, 'transcription_failed');
     const latencyMs = Date.now() - startedAt;
 
-    console.error('[voice/transcribe] failed:', errorCode);
+    console.error('[voice/transcribe] failed:', classified.safeSummary);
     if (userId) {
       await logVoiceUsage({
         userId,
@@ -364,16 +401,14 @@ export default async function handler(
         success: false,
         durationMs,
         latencyMs,
-        errorCode,
+        errorCode: classified.code,
       });
     }
 
-    sendJson(res, isTimeout ? 504 : 502, {
+    sendJson(res, classified.status, {
       ok: false,
-      errorCode,
-      error: isTimeout
-        ? 'استغرق تفريغ الصوت وقتاً أطول من المعتاد. يرجى المحاولة مرة أخرى.'
-        : 'تعذر تفريغ التسجيل الصوتي حالياً. حاول مرة أخرى بعد قليل.',
+      errorCode: classified.code,
+      error: classified.userMessage,
     });
   }
 }

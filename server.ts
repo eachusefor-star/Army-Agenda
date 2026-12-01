@@ -20,8 +20,8 @@ const PORT = Number(process.env.PORT) || 3000;
 const app = express();
 app.set('trust proxy', 1);
 
-// Mount audio transcription route BEFORE global 1mb JSON parser so raw audio uploads up to 4MB stream directly
-app.all('/api/voice/transcribe', (req, res) => {
+// Mount audio transcription route BEFORE global 1mb JSON parser so audio uploads up to 4MB (raw or base64 JSON) work cleanly
+app.all('/api/voice/transcribe', express.json({ limit: '6mb' }), (req, res) => {
   void voiceTranscribeHandler(req, res);
 });
 

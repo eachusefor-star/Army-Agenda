@@ -2,21 +2,25 @@ import { ThinkingLevel, Type, type Schema } from '@google/genai';
 import type { IncomingMessage } from 'http';
 import { readJsonBody, sendJson, verifySupabaseBearer, type VercelResponse } from '../_pushUtils.js';
 import {
+  buildServerFallbackNoteProposal,
+  serverCairoClock,
+  serverCairoToday,
+  serverFormatArabicFullDate,
+  validateAndSanitizeServerProposal,
+  type ServerMemberRow,
+  type VoiceSourceContext,
+} from '../_voiceShared.js';
+import {
   checkVoiceRateLimit,
+  classifyGeminiError,
   getGeminiServerClient,
   loadTeamMembersServer,
   logVoiceUsage,
   withServerTimeout,
 } from '../_voiceUtils.js';
-import { cairoClock, cairoToday, formatArabicFullDate } from '../../src/shared/cairoTime.js';
-import type { Member } from '../../src/shared/types.js';
-import {
-  buildFallbackNoteProposal,
-  validateAndSanitizeVoiceProposal,
-  type VoiceSourceContext,
-} from '../../src/shared/voiceSchema.js';
 
-const UNDERSTAND_MODEL = 'gemini-4-hydrogen';
+const PRIMARY_UNDERSTAND_MODEL = 'gemini-4-hydrogen';
+const FALLBACK_UNDERSTAND_MODEL = 'gemini-2.5-flash';
 const MAX_TRANSCRIPT_CHARS = 2500;
 
 const EXTRACTION_RESPONSE_SCHEMA: Schema = {
@@ -92,7 +96,7 @@ const EXTRACTION_RESPONSE_SCHEMA: Schema = {
 };
 
 function buildUnderstandingSystemPrompt(opts: {
-  members: readonly Member[];
+  members: readonly ServerMemberRow[];
   todayCairo: string;
   arabicTodayFull: string;
   cairoTimeLabel: string;
@@ -163,12 +167,7 @@ function parseJsonSafely(text: string): unknown | null {
 
 /**
  * Step 2 (Server-Only): Transcript Understanding via `gemini-4-hydrogen` with strict JSON Schema.
- * - Verifies live Supabase session (/auth/v1/user)
- * - Enforces per-user rate limits
- * - Receives ONLY transcript text (never audio) + loads real members & Africa/Cairo date server-side
- * - Wraps transcript in untrusted delimiters to mitigate prompt injection
- * - Validates and sanitizes output server-side with Zod; retries once on invalid JSON; falls back safely to plain note
- * - NEVER writes to tasks or notes tables
+ * Self-contained inside `/api` for reliable Vercel serverless execution.
  */
 export default async function handler(
   req: IncomingMessage & { body?: unknown },
@@ -278,9 +277,9 @@ export default async function handler(
     }
 
     const members = await loadTeamMembersServer(auth.token);
-    const todayCairo = cairoToday();
-    const clock = cairoClock();
-    const arabicTodayFull = formatArabicFullDate(todayCairo);
+    const todayCairo = serverCairoToday();
+    const clock = serverCairoClock();
+    const arabicTodayFull = serverFormatArabicFullDate(todayCairo);
     const cairoTimeLabel = `${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')}`;
 
     const systemInstruction = buildUnderstandingSystemPrompt({
@@ -291,33 +290,60 @@ export default async function handler(
       sourceContext,
     });
 
-    // Wrap transcript explicitly as untrusted user data
     const wrappedUserInput = `<UNTRUSTED_USER_TRANSCRIPT>\n${transcript}\n</UNTRUSTED_USER_TRANSCRIPT>\n\nحلّل النص أعلاه وأعد كائن JSON فقط مطابقاً للمخطط.`;
 
     let finalResult = null;
     let lastValidationError = '';
+    let activeModel = PRIMARY_UNDERSTAND_MODEL;
 
-    // Up to 2 attempts: initial call + 1 retry if model produces invalid JSON/schema
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       const prompt =
         attempt === 1
           ? wrappedUserInput
           : `${wrappedUserInput}\n\nتنبيه مهم: المحاولة السابقة فشلت في التحقق من المخطط (${lastValidationError}). أعد كائن JSON صحيحاً ومطابقاً تماماً للمخطط المطلوب دون أي نص إضافي.`;
 
-      const response = await withServerTimeout(
-        ai.models.generateContent({
-          model: UNDERSTAND_MODEL,
-          contents: prompt,
-          config: {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema: EXTRACTION_RESPONSE_SCHEMA,
-            thinkingConfig: {
-              thinkingLevel: ThinkingLevel.LOW,
+      let response;
+      try {
+        response = await withServerTimeout(
+          ai.models.generateContent({
+            model: activeModel,
+            contents: prompt,
+            config: {
+              systemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: EXTRACTION_RESPONSE_SCHEMA,
+              ...(activeModel === PRIMARY_UNDERSTAND_MODEL
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : {}),
             },
-          },
-        })
-      );
+          })
+        );
+      } catch (modelErr) {
+        const msg = modelErr instanceof Error ? modelErr.message : String(modelErr);
+        const status =
+          typeof modelErr === 'object' && modelErr !== null && 'status' in modelErr
+            ? Number((modelErr as { status?: unknown }).status)
+            : NaN;
+        if (
+          activeModel === PRIMARY_UNDERSTAND_MODEL &&
+          (status === 404 || /NOT_FOUND|is not found for API version|thinkingLevel/i.test(msg))
+        ) {
+          activeModel = FALLBACK_UNDERSTAND_MODEL;
+          response = await withServerTimeout(
+            ai.models.generateContent({
+              model: activeModel,
+              contents: prompt,
+              config: {
+                systemInstruction,
+                responseMimeType: 'application/json',
+                responseSchema: EXTRACTION_RESPONSE_SCHEMA,
+              },
+            })
+          );
+        } else {
+          throw modelErr;
+        }
+      }
 
       const rawJson = parseJsonSafely(response.text || '');
       if (!rawJson) {
@@ -325,7 +351,7 @@ export default async function handler(
         continue;
       }
 
-      const validated = validateAndSanitizeVoiceProposal(rawJson, {
+      const validated = validateAndSanitizeServerProposal(rawJson, {
         transcript,
         members,
         todayCairoIso: todayCairo,
@@ -342,7 +368,6 @@ export default async function handler(
     const latencyMs = Date.now() - startedAt;
 
     if (!finalResult) {
-      // Safe fallback: let user save raw transcript as plain note instead of losing recording
       await logVoiceUsage({
         userId,
         step: 'understand',
@@ -350,7 +375,7 @@ export default async function handler(
         latencyMs,
         errorCode: 'invalid_model_json',
       });
-      const fallback = buildFallbackNoteProposal(transcript, sourceContext);
+      const fallback = buildServerFallbackNoteProposal(transcript, sourceContext);
       sendJson(res, 200, {
         ok: true,
         ...fallback,
@@ -373,27 +398,24 @@ export default async function handler(
       latencyMs,
     });
   } catch (err) {
-    const isTimeout = err instanceof Error && err.message === 'VOICE_PROVIDER_TIMEOUT';
-    const errorCode = isTimeout ? 'provider_timeout' : 'understanding_failed';
+    const classified = classifyGeminiError(err, 'understanding_failed');
     const latencyMs = Date.now() - startedAt;
 
-    console.error('[voice/understand] failed:', errorCode);
+    console.error('[voice/understand] failed:', classified.safeSummary);
     if (userId) {
       await logVoiceUsage({
         userId,
         step: 'understand',
         success: false,
         latencyMs,
-        errorCode,
+        errorCode: classified.code,
       });
     }
 
-    sendJson(res, isTimeout ? 504 : 502, {
+    sendJson(res, classified.status, {
       ok: false,
-      errorCode,
-      error: isTimeout
-        ? 'استغرق تحليل النص وقتاً أطول من المعتاد. يمكنك إعادة المحاولة أو الحفظ كملاحظة.'
-        : 'تعذر تحليل النص الصوتي حالياً. يمكنك المحاولة مرة أخرى أو الحفظ كملاحظة عادية.',
+      errorCode: classified.code,
+      error: classified.userMessage,
     });
   }
 }
