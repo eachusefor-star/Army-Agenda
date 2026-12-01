@@ -7,7 +7,11 @@ import {
   VOICE_MIN_AUDIO_BYTES,
   checkVoiceRateLimit,
   classifyGeminiError,
+  discoverCompatibleGeminiModels,
+  extractGeminiErrorInfo,
   getGeminiServerClient,
+  isAuthOrQuotaOrTimeoutError,
+  isModelNotFoundError,
   loadTeamMembersServer,
   logVoiceUsage,
   normalizeAudioMimeType,
@@ -17,7 +21,11 @@ import {
 } from '../_voiceUtils.js';
 
 const PRIMARY_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
-const FALLBACK_TRANSCRIBE_MODEL = 'gemini-2.5-flash';
+const STATIC_FALLBACK_TRANSCRIBE_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash',
+] as const;
 
 function isNoiseOrEmptyTranscript(text: string): boolean {
   const cleaned = text
@@ -255,94 +263,112 @@ export default async function handler(
       'فرّغ هذا التسجيل الصوتي بدقة إلى نص مكتوب فقط دون أي إضافات أو شرح. اللهجة الأساسية مصرية عربية (ar-EG) مع الحفاظ على الكلمات الإنجليزية كما نُطقت.';
     const promptWithHints = `${transcriptionPrompt}\nأسماء ومصطلحات متوقعة (استخدمها عند السماع فقط): ${customVocabulary.slice(0, 45).join('، ')}`;
 
-    let response;
-    try {
-      // Attempt 1: Primary `gemini-3.5-transcribe` with `audioTranscriptionConfig` (ar-EG + customVocabulary, NO timestamps/diarization)
-      response = await withServerTimeout(
-        ai.models.generateContent({
-          model: PRIMARY_TRANSCRIBE_MODEL,
-          contents: {
-            parts: [audioPart, { text: transcriptionPrompt }],
-          },
-          config: {
-            audioTranscriptionConfig: {
-              languageCodes: ['ar-EG'],
-              customVocabulary,
-            },
-          },
-        })
-      );
-    } catch (primaryErr) {
-      const errMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
-      const errStatus =
-        typeof primaryErr === 'object' && primaryErr !== null && 'status' in primaryErr
-          ? Number((primaryErr as { status?: unknown }).status)
-          : NaN;
+    let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+    const envOverride = (process.env.GEMINI_TRANSCRIBE_MODEL || '').trim();
+    const staticCandidates = Array.from(
+      new Set<string>([
+        ...(envOverride ? [envOverride] : []),
+        PRIMARY_TRANSCRIBE_MODEL,
+        ...STATIC_FALLBACK_TRANSCRIBE_MODELS,
+      ])
+    );
+    const triedModels: string[] = [];
+    let lastError: unknown = null;
 
-      if (
-        errMsg === 'VOICE_PROVIDER_TIMEOUT' ||
-        /API_KEY_INVALID|API key not valid|UNAUTHENTICATED/i.test(errMsg)
-      ) {
-        throw primaryErr;
-      }
-
-      const isModelUnavailable =
-        errStatus === 404 ||
-        /NOT_FOUND|is not found for API version|does not exist|not supported for generateContent/i.test(errMsg);
-      const isConfigRejected =
-        errStatus === 400 ||
-        /INVALID_ARGUMENT|audioTranscriptionConfig|custom_vocabulary|customVocabulary|language_codes/i.test(
-          errMsg
-        );
-
-      if (isConfigRejected) {
-        // Attempt 2a: Retry `gemini-3.5-transcribe` with vocabulary hints in prompt
+    const tryTranscribeModel = async (
+      model: string
+    ): Promise<Awaited<ReturnType<typeof ai.models.generateContent>>> => {
+      const isTranscribeSpecialist = model.toLowerCase().includes('transcribe');
+      if (isTranscribeSpecialist) {
         try {
-          response = await withServerTimeout(
+          // Primary spec: `gemini-3.5-transcribe` with `audioTranscriptionConfig` (ar-EG + customVocabulary, NO timestamps/diarization)
+          return await withServerTimeout(
             ai.models.generateContent({
-              model: PRIMARY_TRANSCRIBE_MODEL,
+              model,
+              contents: {
+                parts: [audioPart, { text: transcriptionPrompt }],
+              },
+              config: {
+                audioTranscriptionConfig: {
+                  languageCodes: ['ar-EG'],
+                  customVocabulary,
+                },
+              },
+            })
+          );
+        } catch (primaryErr) {
+          if (isAuthOrQuotaOrTimeoutError(primaryErr) || isModelNotFoundError(primaryErr)) {
+            throw primaryErr;
+          }
+          const { message, status } = extractGeminiErrorInfo(primaryErr);
+          const isConfigRejected =
+            status === 400 ||
+            /INVALID_ARGUMENT|audioTranscriptionConfig|custom_vocabulary|customVocabulary|language_codes/i.test(
+              message
+            );
+          if (!isConfigRejected) {
+            throw primaryErr;
+          }
+          // Retry specialist model without audioTranscriptionConfig using vocabulary hints in prompt
+          return await withServerTimeout(
+            ai.models.generateContent({
+              model,
               contents: {
                 parts: [audioPart, { text: promptWithHints }],
               },
             })
           );
-        } catch (secondErr) {
-          const secondMsg = secondErr instanceof Error ? secondErr.message : String(secondErr);
-          const secondStatus =
-            typeof secondErr === 'object' && secondErr !== null && 'status' in secondErr
-              ? Number((secondErr as { status?: unknown }).status)
-              : NaN;
-          if (
-            secondMsg !== 'VOICE_PROVIDER_TIMEOUT' &&
-            !/API_KEY_INVALID|API key not valid|UNAUTHENTICATED/i.test(secondMsg) &&
-            (secondStatus === 404 ||
-              secondStatus === 400 ||
-              /NOT_FOUND|INVALID_ARGUMENT|is not found/i.test(secondMsg))
-          ) {
-            response = await withServerTimeout(
-              ai.models.generateContent({
-                model: FALLBACK_TRANSCRIBE_MODEL,
-                contents: {
-                  parts: [audioPart, { text: promptWithHints }],
-                },
-              })
-            );
-          } else {
-            throw secondErr;
+        }
+      }
+
+      // Multimodal Gemini fallback models accept inline audio + prompt hints directly
+      return await withServerTimeout(
+        ai.models.generateContent({
+          model,
+          contents: {
+            parts: [audioPart, { text: promptWithHints }],
+          },
+        })
+      );
+    };
+
+    try {
+      const tryCandidateList = async (
+        models: readonly string[]
+      ): Promise<Awaited<ReturnType<typeof ai.models.generateContent>> | null> => {
+        for (const model of models) {
+          triedModels.push(model);
+          try {
+            return await tryTranscribeModel(model);
+          } catch (err) {
+            lastError = err;
+            if (isAuthOrQuotaOrTimeoutError(err)) {
+              throw err;
+            }
+            const { message, status } = extractGeminiErrorInfo(err);
+            const canCascade =
+              isModelNotFoundError(err) ||
+              (model.toLowerCase().includes('transcribe') &&
+                (status === 400 || /INVALID_ARGUMENT/i.test(message)));
+            if (!canCascade) {
+              throw err;
+            }
           }
         }
-      } else if (isModelUnavailable) {
-        // Attempt 2b: Public API keys without `gemini-3.5-transcribe` alias fall back cleanly to `gemini-2.5-flash`
-        response = await withServerTimeout(
-          ai.models.generateContent({
-            model: FALLBACK_TRANSCRIBE_MODEL,
-            contents: {
-              parts: [audioPart, { text: promptWithHints }],
-            },
-          })
-        );
-      } else {
-        throw primaryErr;
+        return null;
+      };
+
+      response = await tryCandidateList(staticCandidates);
+      if (!response) {
+        const discovered = await discoverCompatibleGeminiModels(ai, 'transcribe', triedModels);
+        if (discovered.length > 0) {
+          response = await tryCandidateList(discovered);
+        }
+      }
+
+      if (!response) {
+        console.error('[voice/transcribe] no compatible model found after trying:', triedModels.join(', '));
+        throw lastError ?? new Error('NOT_FOUND: no compatible Gemini transcription model available');
       }
     } finally {
       base64Audio = '';

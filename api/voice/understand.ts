@@ -13,14 +13,21 @@ import {
 import {
   checkVoiceRateLimit,
   classifyGeminiError,
+  discoverCompatibleGeminiModels,
+  extractGeminiErrorInfo,
   getGeminiServerClient,
+  isAuthOrQuotaOrTimeoutError,
+  isModelNotFoundError,
   loadTeamMembersServer,
   logVoiceUsage,
   withServerTimeout,
 } from '../_voiceUtils.js';
 
 const PRIMARY_UNDERSTAND_MODEL = 'gemini-4-hydrogen';
-const FALLBACK_UNDERSTAND_MODEL = 'gemini-2.5-flash';
+const STATIC_FALLBACK_UNDERSTAND_MODELS = [
+  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash',
+] as const;
 const MAX_TRANSCRIPT_CHARS = 2500;
 
 const EXTRACTION_RESPONSE_SCHEMA: Schema = {
@@ -294,7 +301,69 @@ export default async function handler(
 
     let finalResult = null;
     let lastValidationError = '';
-    let activeModel = PRIMARY_UNDERSTAND_MODEL;
+
+    const envOverride = (process.env.GEMINI_UNDERSTAND_MODEL || '').trim();
+    const candidateModels: string[] = Array.from(
+      new Set<string>([
+        ...(envOverride ? [envOverride] : []),
+        PRIMARY_UNDERSTAND_MODEL,
+        ...STATIC_FALLBACK_UNDERSTAND_MODELS,
+      ])
+    );
+    let candidateIndex = 0;
+    let didDiscover = false;
+
+    const callUnderstandModel = async (
+      prompt: string
+    ): Promise<Awaited<ReturnType<typeof ai.models.generateContent>>> => {
+      let lastErr: unknown = null;
+
+      while (true) {
+        if (candidateIndex >= candidateModels.length) {
+          if (didDiscover) {
+            console.error('[voice/understand] no compatible model found after trying:', candidateModels.join(', '));
+            throw lastErr ?? new Error('NOT_FOUND: no compatible Gemini model available');
+          }
+          didDiscover = true;
+          const discovered = await discoverCompatibleGeminiModels(ai, 'understand', candidateModels);
+          if (discovered.length === 0) {
+            console.error('[voice/understand] no compatible model found after trying:', candidateModels.join(', '));
+            throw lastErr ?? new Error('NOT_FOUND: no compatible Gemini model available');
+          }
+          candidateModels.push(...discovered);
+        }
+
+        const model = candidateModels[candidateIndex];
+        const useThinkingLow = model === PRIMARY_UNDERSTAND_MODEL;
+
+        try {
+          return await withServerTimeout(
+            ai.models.generateContent({
+              model,
+              contents: prompt,
+              config: {
+                systemInstruction,
+                responseMimeType: 'application/json',
+                responseSchema: EXTRACTION_RESPONSE_SCHEMA,
+                ...(useThinkingLow ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+              },
+            })
+          );
+        } catch (modelErr) {
+          lastErr = modelErr;
+          if (isAuthOrQuotaOrTimeoutError(modelErr)) {
+            throw modelErr;
+          }
+          const { message } = extractGeminiErrorInfo(modelErr);
+          const isThinkingUnsupported = useThinkingLow && /thinkingLevel|thinkingConfig/i.test(message);
+          if (isModelNotFoundError(modelErr) || isThinkingUnsupported) {
+            candidateIndex += 1;
+            continue;
+          }
+          throw modelErr;
+        }
+      }
+    };
 
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       const prompt =
@@ -302,48 +371,7 @@ export default async function handler(
           ? wrappedUserInput
           : `${wrappedUserInput}\n\nتنبيه مهم: المحاولة السابقة فشلت في التحقق من المخطط (${lastValidationError}). أعد كائن JSON صحيحاً ومطابقاً تماماً للمخطط المطلوب دون أي نص إضافي.`;
 
-      let response;
-      try {
-        response = await withServerTimeout(
-          ai.models.generateContent({
-            model: activeModel,
-            contents: prompt,
-            config: {
-              systemInstruction,
-              responseMimeType: 'application/json',
-              responseSchema: EXTRACTION_RESPONSE_SCHEMA,
-              ...(activeModel === PRIMARY_UNDERSTAND_MODEL
-                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                : {}),
-            },
-          })
-        );
-      } catch (modelErr) {
-        const msg = modelErr instanceof Error ? modelErr.message : String(modelErr);
-        const status =
-          typeof modelErr === 'object' && modelErr !== null && 'status' in modelErr
-            ? Number((modelErr as { status?: unknown }).status)
-            : NaN;
-        if (
-          activeModel === PRIMARY_UNDERSTAND_MODEL &&
-          (status === 404 || /NOT_FOUND|is not found for API version|thinkingLevel/i.test(msg))
-        ) {
-          activeModel = FALLBACK_UNDERSTAND_MODEL;
-          response = await withServerTimeout(
-            ai.models.generateContent({
-              model: activeModel,
-              contents: prompt,
-              config: {
-                systemInstruction,
-                responseMimeType: 'application/json',
-                responseSchema: EXTRACTION_RESPONSE_SCHEMA,
-              },
-            })
-          );
-        } else {
-          throw modelErr;
-        }
-      }
+      const response = await callUnderstandModel(prompt);
 
       const rawJson = parseJsonSafely(response.text || '');
       if (!rawJson) {

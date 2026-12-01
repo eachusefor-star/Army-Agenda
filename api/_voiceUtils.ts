@@ -85,11 +85,14 @@ export function classifyGeminiError(
     };
   }
 
-  if (httpStatus === 404 || /NOT_FOUND|is not found for API version/i.test(msg)) {
+  if (httpStatus === 404 || /NOT_FOUND|is not found for API version|not supported for generateContent/i.test(msg)) {
     return {
       code: 'model_not_found',
       status: 502,
-      userMessage: 'نموذج التفريغ الصوتي غير متاح حالياً لهذا المفتاح. يرجى تحديث الإعدادات أو المحاولة مجدداً.',
+      userMessage:
+        defaultCode === 'transcription_failed'
+          ? 'نموذج التفريغ الصوتي غير متاح حالياً لهذا المفتاح. يرجى التحقق من صلاحيات مفتاح Gemini API والمحاولة مجدداً.'
+          : 'نموذج تحليل النص غير متاح حالياً لهذا المفتاح. يرجى التحقق من صلاحيات مفتاح Gemini API والمحاولة مجدداً.',
       safeSummary: 'model_404',
     };
   }
@@ -103,6 +106,117 @@ export function classifyGeminiError(
         : 'تعذر تحليل النص الصوتي حالياً. يمكنك إعادة المحاولة أو الحفظ كملاحظة عادية.',
     safeSummary: `${defaultCode}_${Number.isFinite(httpStatus) ? httpStatus : 'err'}`,
   };
+}
+
+export function extractGeminiErrorInfo(err: unknown): { message: string; status: number } {
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  const status =
+    typeof err === 'object' && err !== null && 'status' in err
+      ? Number((err as { status?: unknown }).status)
+      : NaN;
+  return { message, status };
+}
+
+export function isAuthOrQuotaOrTimeoutError(err: unknown): boolean {
+  const { message, status } = extractGeminiErrorInfo(err);
+  if (message === 'VOICE_PROVIDER_TIMEOUT' || /timeout|ETIMEDOUT|AbortError/i.test(message)) {
+    return true;
+  }
+  if (
+    status === 401 ||
+    status === 403 ||
+    status === 429 ||
+    /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|UNAUTHENTICATED|RESOURCE_EXHAUSTED|quota/i.test(
+      message
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isModelNotFoundError(err: unknown): boolean {
+  if (isAuthOrQuotaOrTimeoutError(err)) return false;
+  const { message, status } = extractGeminiErrorInfo(err);
+  return (
+    status === 404 ||
+    /NOT_FOUND|is not found for API version|does not exist|not supported for generateContent|model .* not available/i.test(
+      message
+    )
+  );
+}
+
+const DEPRECATED_MODEL_RE = /^(?:gemini-1\.0|gemini-1\.5|gemini-2\.0|gemini-pro(?:$|[-_]))/i;
+const SPECIALIZED_EXCLUDED_RE =
+  /(?:embedding|imagen|image|tts|veo|lyria|live|aqa|bisection|robotics|computer-use|decision|translate|genie|gemma|learnlm)/i;
+
+let cachedDiscoveredModels: { expiresAt: number; models: string[] } | null = null;
+
+function scoreDiscoveredModel(modelName: string, purpose: 'transcribe' | 'understand'): number {
+  const lower = modelName.toLowerCase();
+  if (purpose === 'transcribe' && lower.includes('transcribe')) return 120;
+  if (lower.includes('4-hydrogen')) return 100;
+  if (lower.includes('3.1-flash-lite')) return 92;
+  if (lower.includes('3.5-flash') || lower.includes('3.1-flash') || lower.includes('3-flash')) return 88;
+  if (lower.includes('2.5-flash')) return 82;
+  if (lower.includes('flash-lite')) return 74;
+  if (lower.includes('flash')) return 70;
+  if (lower.includes('4-neon') || lower.includes('3.1-pro') || lower.includes('2.5-pro')) return 50;
+  return 30;
+}
+
+/**
+ * Dynamically inspects models available on the configured GEMINI_API_KEY when static model aliases return 404.
+ * Cached in memory for 10 minutes per server instance; excludes all deprecated and non-multimodal models.
+ */
+export async function discoverCompatibleGeminiModels(
+  ai: GoogleGenAI,
+  purpose: 'transcribe' | 'understand',
+  exclude: readonly string[] = []
+): Promise<string[]> {
+  const excludedSet = new Set(exclude.map((m) => m.toLowerCase()));
+  let allModels: string[] = [];
+
+  if (cachedDiscoveredModels && cachedDiscoveredModels.expiresAt > Date.now()) {
+    allModels = cachedDiscoveredModels.models;
+  } else {
+    try {
+      const pager = await withServerTimeout(ai.models.list({ config: { pageSize: 100 } }), 8_000);
+      const discovered: string[] = [];
+      for await (const m of pager) {
+        const rawName = (m.name || '').replace(/^models\//, '').trim();
+        if (!rawName || !rawName.toLowerCase().startsWith('gemini-')) continue;
+        if (DEPRECATED_MODEL_RE.test(rawName)) continue;
+        if (SPECIALIZED_EXCLUDED_RE.test(rawName)) continue;
+        if (
+          Array.isArray(m.supportedActions) &&
+          m.supportedActions.length > 0 &&
+          !m.supportedActions.includes('generateContent')
+        ) {
+          continue;
+        }
+        discovered.push(rawName);
+        if (discovered.length >= 60) break;
+      }
+      cachedDiscoveredModels = {
+        expiresAt: Date.now() + 10 * 60 * 1000,
+        models: discovered,
+      };
+      allModels = discovered;
+    } catch {
+      return [];
+    }
+  }
+
+  return allModels
+    .filter((name) => {
+      const lower = name.toLowerCase();
+      if (excludedSet.has(lower)) return false;
+      if (purpose === 'understand' && lower.includes('transcribe')) return false;
+      return true;
+    })
+    .sort((a, b) => scoreDiscoveredModel(b, purpose) - scoreDiscoveredModel(a, purpose))
+    .slice(0, 3);
 }
 
 /**
