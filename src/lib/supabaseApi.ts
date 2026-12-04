@@ -18,6 +18,7 @@ import {
   type TaskType,
   type UserProfile,
   type UserRole,
+  type WeeklyCommitment,
   type YesterdayReportResponse,
 } from '../shared/types';
 import type { AuthStatusResponse } from './api';
@@ -28,6 +29,7 @@ import { isSupabaseEnabled, supabase } from './supabase';
 const PRESERVED_UI_STORAGE_KEYS = new Set([
   'agenda-theme-preference',
   'agenda-status-label-locale',
+  'agenda-daily-sort-v1',
 ]);
 
 const LEGACY_SELECTED_MEMBER_KEY = 'agenda-selected-member-id-v1';
@@ -284,9 +286,43 @@ export function clearSessionRuntimeCaches(): void {
 }
 
 /**
+ * Primes the short-lived per-token verified user cache immediately after a live
+ * Supabase Auth sign-in/sign-up response so the post-login `getAuthStatus()`
+ * call doesn't wait on or race with a redundant `getUser()` roundtrip.
+ */
+export function primeVerifiedSession(
+  accessToken: string | null | undefined,
+  user: { id: string; email?: string | null } | null | undefined
+): void {
+  if (!accessToken || !user?.id) return;
+  verifiedUserInFlight = null;
+  verifiedUserCache = {
+    accessToken,
+    user: { id: user.id, email: user.email ?? null },
+    expiresAt: Date.now() + 15_000,
+  };
+}
+
+function isRetryableAuthError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as { name?: string; status?: number; message?: string };
+  if (err.name === 'AuthRetryableFetchError') return true;
+  if (typeof err.status === 'number' && (err.status === 0 || err.status >= 500)) return true;
+  const msg = (err.message ?? '').toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('load failed') ||
+    msg.includes('timeout')
+  );
+}
+
+/**
  * Always resolves the current user by verifying the JWT with Supabase Auth (`getUser()`),
  * NEVER trusting unverified cached sessions. Deduplicates concurrent calls and caches the
  * live verification result strictly keyed by the exact `access_token` for 15 seconds.
+ * Throws on transient network/server errors instead of silently logging the user out.
  */
 async function getVerifiedAuthUser(forceFresh = false): Promise<VerifiedUserRecord | null> {
   const client = getClient();
@@ -315,7 +351,14 @@ async function getVerifiedAuthUser(forceFresh = false): Promise<VerifiedUserReco
   const promise = client.auth
     .getUser()
     .then(({ data, error }) => {
-      if (error || !data.user) {
+      if (error) {
+        if (isRetryableAuthError(error)) {
+          throw translateSupabaseError(error);
+        }
+        verifiedUserCache = null;
+        return null;
+      }
+      if (!data.user) {
         verifiedUserCache = null;
         return null;
       }
@@ -345,7 +388,21 @@ async function getVerifiedAuthUserId(): Promise<string | null> {
   return user?.id ?? null;
 }
 
-async function fetchMembers(userId?: string | null): Promise<Member[]> {
+/**
+ * Fast local session user id lookup for scoping in-memory metadata caches
+ * on read-only queries (Postgres RLS still verifies the JWT server-side,
+ * and `getAuthStatus()` runs live `getUser()` verification in parallel).
+ */
+async function getLocalSessionUserId(): Promise<string | null> {
+  const client = getClient();
+  const { data } = await client.auth.getSession();
+  return data.session?.user?.id ?? null;
+}
+
+async function fetchMembers(
+  userId?: string | null,
+  options?: { throwOnError?: boolean }
+): Promise<Member[]> {
   const uid = userId ?? (await getVerifiedAuthUserId()) ?? 'anon';
   const now = Date.now();
   if (membersCache && membersCache.userId === uid && membersCache.expiresAt > now) {
@@ -362,8 +419,16 @@ async function fetchMembers(userId?: string | null): Promise<Member[]> {
     membersCache = { userId: uid, data: result, expiresAt: Date.now() + 60_000 };
     return result;
   }
+
+  if (options?.throwOnError && error) {
+    throw translateSupabaseError(error);
+  }
+
   const fallback = await client.from('members').select('id, name').order('id', { ascending: true });
   if (fallback.error || !fallback.data || fallback.data.length === 0) {
+    if (options?.throwOnError && fallback.error) {
+      throw translateSupabaseError(fallback.error);
+    }
     return [...TEAM_MEMBERS];
   }
   const result = fallback.data as Member[];
@@ -425,6 +490,7 @@ export const supabaseApi = {
         userId: null,
         email: null,
         displayName: null,
+        profileName: null,
         boundMemberId: null,
         members: [],
         role: 'member',
@@ -448,6 +514,7 @@ export const supabaseApi = {
         userId: null,
         email: null,
         displayName: null,
+        profileName: null,
         boundMemberId: null,
         members: [],
         role: 'member',
@@ -470,19 +537,21 @@ export const supabaseApi = {
           (r) => r.data as { display_name?: string | null; member_id?: number | null } | null,
           () => null
         ),
-      fetchMembers(uid),
+      fetchMembers(uid, { throwOnError: true }),
     ]);
 
     const linkedMember = members.find((m) => m.auth_user_id === uid) ?? null;
     const boundMemberId = linkedMember ? Number(linkedMember.id) : null;
     const emailPrefix = email && email.includes('@') ? email.split('@')[0] : null;
-    const displayName = linkedMember?.name || profileRes?.display_name || emailPrefix;
+    const profileName = linkedMember?.name?.trim() || profileRes?.display_name?.trim() || null;
+    const displayName = profileName || emailPrefix;
 
     return {
       authenticated: true,
       userId: uid,
       email,
       displayName,
+      profileName,
       boundMemberId,
       members,
       role,
@@ -501,7 +570,12 @@ export const supabaseApi = {
     const client = getClient();
     purgeLegacyLocalIdentityKey();
     clearSessionRuntimeCaches();
-    await client.auth.signOut({ scope: 'local' }).catch(() => {});
+
+    // Only clear a prior local session if one actually exists (avoids spurious SIGNED_OUT events)
+    const { data: existingSession } = await client.auth.getSession();
+    if (existingSession.session) {
+      await client.auth.signOut({ scope: 'local' }).catch(() => {});
+    }
 
     const cleanedEmail = payload.email.trim();
     const fallbackName =
@@ -521,6 +595,10 @@ export const supabaseApi = {
     });
     if (error) {
       throw translateSupabaseError(error);
+    }
+
+    if (data.session && data.user) {
+      primeVerifiedSession(data.session.access_token, data.user);
     }
 
     if (data.session && payload.memberId) {
@@ -545,8 +623,12 @@ export const supabaseApi = {
     const client = getClient();
     purgeLegacyLocalIdentityKey();
     clearSessionRuntimeCaches();
-    // Always clear any prior local session before signing into a new account
-    await client.auth.signOut({ scope: 'local' }).catch(() => {});
+
+    // Only sign out if a previous local session is actually present (prevents spurious SIGNED_OUT event on fresh login)
+    const { data: existingSession } = await client.auth.getSession();
+    if (existingSession.session) {
+      await client.auth.signOut({ scope: 'local' }).catch(() => {});
+    }
 
     const { data, error } = await client.auth.signInWithPassword({
       email: email.trim(),
@@ -555,6 +637,9 @@ export const supabaseApi = {
     if (error || !data.session || !data.user) {
       throw translateSupabaseError(error);
     }
+
+    primeVerifiedSession(data.session.access_token, data.user);
+
     return {
       ok: true,
       userId: data.user.id,
@@ -584,7 +669,7 @@ export const supabaseApi = {
     const targetDate = date === 'today' ? today : date;
     const isToday = targetDate === today;
     const isTodayOrFuture = targetDate >= today;
-    const uid = await getVerifiedAuthUserId();
+    const uid = await getLocalSessionUserId();
 
     const [members, profiles, logsRes, deanAssignRes, prevDeanAssignRes] = await Promise.all([
       fetchMembers(uid),
@@ -1191,7 +1276,7 @@ export const supabaseApi = {
 
   async getYesterdayReport(date: string): Promise<YesterdayReportResponse> {
     const client = getClient();
-    const uid = await getVerifiedAuthUserId();
+    const uid = await getLocalSessionUserId();
     const nextDate = shiftIsoDate(date, 1);
 
     const [members, profiles, logsRes, nextDayCarriedRes] = await Promise.all([
@@ -1722,5 +1807,105 @@ export const supabaseApi = {
       profiles,
       members,
     };
+  },
+
+  // ---------------------------------------------------------------------------
+  // Weekly Commitments Schedule (جدول الالتزامات الأسبوعية — real calendar dates)
+  // ---------------------------------------------------------------------------
+  async getWeeklyCommitments(fromDate: string, toDate: string): Promise<WeeklyCommitment[]> {
+    const client = getClient();
+    const { data, error } = await client
+      .from('weekly_commitments')
+      .select('id, commitment_date, commitment_time, title, created_by, created_at, updated_by, updated_at')
+      .gte('commitment_date', fromDate)
+      .lte('commitment_date', toDate)
+      .order('commitment_date', { ascending: true })
+      .order('commitment_time', { ascending: true, nullsFirst: false })
+      .order('created_at', { ascending: true });
+
+    if (error) {
+      throw translateSupabaseError(error);
+    }
+    return (data ?? []) as WeeklyCommitment[];
+  },
+
+  async createWeeklyCommitment(payload: {
+    commitment_date: string;
+    commitment_time: string | null;
+    title: string;
+  }): Promise<WeeklyCommitment> {
+    const client = getClient();
+    const userId = await getVerifiedAuthUserId();
+    if (!userId) throw new Error('يرجى تسجيل الدخول أولاً.');
+
+    const trimmedTitle = payload.title.trim();
+    if (!trimmedTitle) {
+      throw new Error('يرجى كتابة نص الالتزام.');
+    }
+
+    const { data, error } = await client
+      .from('weekly_commitments')
+      .insert({
+        commitment_date: payload.commitment_date,
+        commitment_time: payload.commitment_time || null,
+        title: trimmedTitle,
+        created_by: userId,
+        updated_by: userId,
+      })
+      .select('id, commitment_date, commitment_time, title, created_by, created_at, updated_by, updated_at')
+      .single();
+
+    if (error || !data) {
+      throw translateSupabaseError(error);
+    }
+    return data as WeeklyCommitment;
+  },
+
+  async updateWeeklyCommitment(
+    id: string,
+    patch: {
+      commitment_date: string;
+      commitment_time: string | null;
+      title: string;
+    }
+  ): Promise<WeeklyCommitment> {
+    const client = getClient();
+    const userId = await getVerifiedAuthUserId();
+    if (!userId) throw new Error('يرجى تسجيل الدخول أولاً.');
+
+    const trimmedTitle = patch.title.trim();
+    if (!trimmedTitle) {
+      throw new Error('يرجى كتابة نص الالتزام.');
+    }
+
+    const { data, error } = await client
+      .from('weekly_commitments')
+      .update({
+        commitment_date: patch.commitment_date,
+        commitment_time: patch.commitment_time || null,
+        title: trimmedTitle,
+        updated_by: userId,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', id)
+      .select('id, commitment_date, commitment_time, title, created_by, created_at, updated_by, updated_at')
+      .single();
+
+    if (error || !data) {
+      throw translateSupabaseError(error);
+    }
+    return data as WeeklyCommitment;
+  },
+
+  async deleteWeeklyCommitment(id: string): Promise<{ ok: boolean }> {
+    const client = getClient();
+    const userId = await getVerifiedAuthUserId();
+    if (!userId) throw new Error('يرجى تسجيل الدخول أولاً.');
+
+    const { error } = await client.from('weekly_commitments').delete().eq('id', id);
+    if (error) {
+      throw translateSupabaseError(error);
+    }
+    return { ok: true };
   },
 };

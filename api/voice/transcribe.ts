@@ -8,10 +8,9 @@ import {
   checkVoiceRateLimit,
   classifyGeminiError,
   discoverCompatibleGeminiModels,
-  extractGeminiErrorInfo,
   getGeminiServerClient,
   isAuthOrQuotaOrTimeoutError,
-  isModelNotFoundError,
+  isCascadeableGeminiError,
   loadTeamMembersServer,
   logVoiceUsage,
   normalizeAudioMimeType,
@@ -26,6 +25,8 @@ const STATIC_FALLBACK_TRANSCRIBE_MODELS = [
   'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
 ] as const;
+const TRANSCRIBE_PER_ATTEMPT_TIMEOUT_MS = 14_000;
+const TRANSCRIBE_TOTAL_BUDGET_MS = 26_000;
 
 function isNoiseOrEmptyTranscript(text: string): boolean {
   const cleaned = text
@@ -40,8 +41,8 @@ function isNoiseOrEmptyTranscript(text: string): boolean {
  * - Self-contained inside `/api` for 100% Vercel `@vercel/node` + Express compatibility
  * - Verifies live Supabase session (/auth/v1/user)
  * - Enforces per-user rate limits (20/hr, 100/day), max size (4MB), max length (60s)
- * - Sends `languageCodes: ['ar-EG']` + dynamic `customVocabulary` (<100 terms), NO wordTimestamp/diarization
- * - Falls back safely if an upstream API key does not expose `audioTranscriptionConfig` or `gemini-3.5-transcribe`
+ * - Uses clean multimodal inlineData per `@google/genai` speech_and_audio spec with Egyptian Arabic & team vocabulary hints
+ * - Cascades safely across models and v1/v1beta on 404, 400, and 500/503 transient errors
  * - Immediately zeros and releases audio buffers from memory; logs ONLY metadata
  */
 export default async function handler(
@@ -93,7 +94,8 @@ export default async function handler(
     }
 
     const ai = getGeminiServerClient();
-    if (!ai) {
+    const aiBeta = getGeminiServerClient('v1beta');
+    if (!ai || !aiBeta) {
       await logVoiceUsage({
         userId,
         step: 'transcribe',
@@ -272,102 +274,89 @@ export default async function handler(
         ...STATIC_FALLBACK_TRANSCRIBE_MODELS,
       ])
     );
-    const triedModels: string[] = [];
+    const triedAttempts: string[] = [];
     let lastError: unknown = null;
+    const deadlineAt = startedAt + TRANSCRIBE_TOTAL_BUDGET_MS;
 
-    const tryTranscribeModel = async (
-      model: string
-    ): Promise<Awaited<ReturnType<typeof ai.models.generateContent>>> => {
-      const isTranscribeSpecialist = model.toLowerCase().includes('transcribe');
-      if (isTranscribeSpecialist) {
+    const tryWithClient = async (
+      client: typeof ai,
+      versionLabel: 'v1' | 'v1beta',
+      models: readonly string[]
+    ): Promise<Awaited<ReturnType<typeof ai.models.generateContent>> | null> => {
+      for (const model of models) {
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs < 2_500) {
+          throw lastError ?? new Error('VOICE_PROVIDER_TIMEOUT');
+        }
+        const attemptTimeout = Math.min(TRANSCRIBE_PER_ATTEMPT_TIMEOUT_MS, remainingMs);
+        triedAttempts.push(`${versionLabel}:${model}`);
         try {
-          // Primary spec: `gemini-3.5-transcribe` with `audioTranscriptionConfig` (ar-EG + customVocabulary, NO timestamps/diarization)
           return await withServerTimeout(
-            ai.models.generateContent({
-              model,
-              contents: {
-                parts: [audioPart, { text: transcriptionPrompt }],
-              },
-              config: {
-                audioTranscriptionConfig: {
-                  languageCodes: ['ar-EG'],
-                  customVocabulary,
-                },
-              },
-            })
-          );
-        } catch (primaryErr) {
-          if (isAuthOrQuotaOrTimeoutError(primaryErr) || isModelNotFoundError(primaryErr)) {
-            throw primaryErr;
-          }
-          const { message, status } = extractGeminiErrorInfo(primaryErr);
-          const isConfigRejected =
-            status === 400 ||
-            /INVALID_ARGUMENT|audioTranscriptionConfig|custom_vocabulary|customVocabulary|language_codes/i.test(
-              message
-            );
-          if (!isConfigRejected) {
-            throw primaryErr;
-          }
-          // Retry specialist model without audioTranscriptionConfig using vocabulary hints in prompt
-          return await withServerTimeout(
-            ai.models.generateContent({
+            client.models.generateContent({
               model,
               contents: {
                 parts: [audioPart, { text: promptWithHints }],
               },
-            })
+            }),
+            attemptTimeout
           );
+        } catch (err) {
+          lastError = err;
+          if (isAuthOrQuotaOrTimeoutError(err)) {
+            // If a single model timed out but we still have budget, try next model instead of failing immediately
+            const isSingleTimeout =
+              err instanceof Error && err.message === 'VOICE_PROVIDER_TIMEOUT';
+            if (isSingleTimeout && deadlineAt - Date.now() >= 4_000) {
+              continue;
+            }
+            throw err;
+          }
+          if (!isCascadeableGeminiError(err)) {
+            throw err;
+          }
         }
       }
-
-      // Multimodal Gemini fallback models accept inline audio + prompt hints directly
-      return await withServerTimeout(
-        ai.models.generateContent({
-          model,
-          contents: {
-            parts: [audioPart, { text: promptWithHints }],
-          },
-        })
-      );
+      return null;
     };
 
     try {
-      const tryCandidateList = async (
-        models: readonly string[]
-      ): Promise<Awaited<ReturnType<typeof ai.models.generateContent>> | null> => {
-        for (const model of models) {
-          triedModels.push(model);
-          try {
-            return await tryTranscribeModel(model);
-          } catch (err) {
-            lastError = err;
-            if (isAuthOrQuotaOrTimeoutError(err)) {
-              throw err;
-            }
-            const { message, status } = extractGeminiErrorInfo(err);
-            const canCascade =
-              isModelNotFoundError(err) ||
-              (model.toLowerCase().includes('transcribe') &&
-                (status === 400 || /INVALID_ARGUMENT/i.test(message)));
-            if (!canCascade) {
-              throw err;
-            }
-          }
-        }
-        return null;
-      };
+      // Pass 1: Default SDK client (v1) across active models
+      response = await tryWithClient(ai, 'v1', staticCandidates);
 
-      response = await tryCandidateList(staticCandidates);
+      // Pass 2: v1beta client (required on many standard Gemini API keys for newer/preview models)
       if (!response) {
-        const discovered = await discoverCompatibleGeminiModels(ai, 'transcribe', triedModels);
-        if (discovered.length > 0) {
-          response = await tryCandidateList(discovered);
+        response = await tryWithClient(aiBeta, 'v1beta', staticCandidates);
+      }
+
+      // Pass 3: Dynamically discover available non-deprecated models on v1beta, then v1
+      if (!response) {
+        const discoveredBeta = await discoverCompatibleGeminiModels(
+          aiBeta,
+          'transcribe',
+          staticCandidates,
+          'v1beta'
+        );
+        if (discoveredBeta.length > 0) {
+          response = await tryWithClient(aiBeta, 'v1beta', discoveredBeta);
+        }
+      }
+      if (!response) {
+        const discoveredV1 = await discoverCompatibleGeminiModels(
+          ai,
+          'transcribe',
+          staticCandidates,
+          'v1'
+        );
+        if (discoveredV1.length > 0) {
+          response = await tryWithClient(ai, 'v1', discoveredV1);
         }
       }
 
       if (!response) {
-        console.error('[voice/transcribe] no compatible model found after trying:', triedModels.join(', '));
+        console.error(
+          '[voice/transcribe] no compatible model succeeded after trying:',
+          triedAttempts.join(', ')
+        );
         throw lastError ?? new Error('NOT_FOUND: no compatible Gemini transcription model available');
       }
     } finally {

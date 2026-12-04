@@ -280,24 +280,193 @@
 }
 
 /* ============================================================================
-   Dedicated Single-Day Arabic Print / PDF Stylesheet
+   Dedicated Single-Day & Weekly Commitments Arabic Print / PDF Stylesheet
    Renders native Arabic typography & RTL tables cleanly without jsPDF issues
    ============================================================================ */
 .print-only {
   display: none;
 }
 
+/* Weekly Commitments A4 Portrait Sheet (shared by Preview, Capacity Measurer & Print) */
+.weekly-a4-paper {
+  width: 210mm;
+  height: 297mm;
+  padding: 10mm;
+  box-sizing: border-box;
+  background-color: #FFFFFF;
+  color: #0F172A;
+  direction: rtl;
+  font-family: "IBM Plex Sans Arabic", system-ui, sans-serif;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+.weekly-a4-inner {
+  width: 100%;
+  height: 275mm;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.weekly-a4-header {
+  flex: 0 0 auto;
+  text-align: center;
+  padding-bottom: 2.8mm;
+  margin-bottom: 3.5mm;
+  border-bottom: 1.5px solid #1E3A5F;
+}
+
+.weekly-a4-title {
+  margin: 0;
+  font-size: 24pt;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #1E3A5F;
+  letter-spacing: -0.01em;
+}
+
+.weekly-a4-period {
+  margin: 1.2mm 0 0 0;
+  font-size: 15pt;
+  font-weight: 600;
+  line-height: 1.3;
+  color: #334155;
+  font-variant-numeric: tabular-nums;
+}
+
+.weekly-a4-table-wrap {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.weekly-a4-table {
+  width: 100%;
+  height: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 19pt;
+  line-height: 1.32;
+  color: #0F172A;
+  border: 1px solid #CBD5E1;
+}
+
+.weekly-a4-table--measure {
+  height: auto !important;
+}
+
+.weekly-a4-table thead th {
+  height: 13.5mm;
+  background-color: #EEF2F6;
+  color: #1E3A5F;
+  font-size: 19pt;
+  font-weight: 700;
+  padding: 1.8mm 3mm;
+  vertical-align: middle;
+  border-bottom: 1.5px solid #94A3B8;
+  border-inline-end: 1px solid #CBD5E1;
+}
+
+.weekly-a4-table thead th:last-child {
+  border-inline-end: none;
+}
+
+.weekly-a4-table tbody td {
+  font-size: 19pt;
+  line-height: 1.32;
+  vertical-align: middle;
+  padding: 1.8mm 3.4mm;
+  border-inline-end: 1px solid #CBD5E1;
+  box-sizing: border-box;
+}
+
+.weekly-a4-table tbody td:last-child {
+  border-inline-end: none;
+}
+
+.weekly-a4-row-day-start td {
+  border-top: 1px solid #CBD5E1;
+}
+
+.weekly-a4-row-day-cont td {
+  border-top: 0.75px solid #E2E8F0;
+}
+
+.weekly-a4-table tbody tr:first-child td {
+  border-top: none;
+}
+
+.weekly-a4-band-even {
+  background-color: #FFFFFF;
+}
+
+.weekly-a4-band-odd {
+  background-color: #F8FAFC;
+}
+
+.weekly-a4-day-cell {
+  text-align: center;
+  padding: 1.8mm 2mm !important;
+}
+
+.weekly-a4-day-name {
+  font-size: 20pt;
+  font-weight: 700;
+  color: #0F172A;
+  line-height: 1.22;
+}
+
+.weekly-a4-day-date {
+  font-size: 15pt;
+  font-weight: 600;
+  color: #334155;
+  margin-top: 1mm;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.weekly-a4-title-cell {
+  text-align: right;
+  color: #0F172A;
+  font-size: 19pt;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.weekly-a4-time-cell {
+  text-align: center;
+  font-size: 20pt;
+  font-weight: 700;
+  color: #0F172A;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 @media print {
   @page {
     size: A4 portrait;
-    margin: 14mm 14mm 16mm 14mm;
+    margin: 10mm;
   }
 
   html,
-  body {
+  body,
+  #root {
     direction: rtl !important;
     background: #FFFFFF !important;
     color: #0F172A !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
     font-family: "IBM Plex Sans Arabic", sans-serif !important;
     font-size: 11pt !important;
     line-height: 1.55 !important;
@@ -305,12 +474,53 @@
     print-color-adjust: exact !important;
   }
 
+  /* When weekly schedule is mounted, hide the entire app root so ONLY the portaled A4 sheet prints */
+  body[data-print-mode="weekly"] #root {
+    display: none !important;
+  }
+
   .no-print {
     display: none !important;
   }
 
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+  }
+
+  main > div {
+    max-width: none !important;
+    width: 100% !important;
+    margin: 0 !important;
+  }
+
   .print-only {
     display: block !important;
+  }
+
+  .weekly-print-portal {
+    display: block !important;
+    width: 100% !important;
+    height: 275mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: hidden !important;
+    background: #FFFFFF !important;
+    page-break-after: avoid !important;
+    break-after: avoid !important;
+  }
+
+  .weekly-print-portal .weekly-a4-paper {
+    width: 100% !important;
+    height: 275mm !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+  }
+
+  .weekly-print-portal .weekly-a4-inner {
+    height: 275mm !important;
   }
 
   .print-table {

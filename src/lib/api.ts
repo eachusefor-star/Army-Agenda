@@ -6,6 +6,7 @@ export interface AuthStatusResponse {
   userId: string | null;
   email: string | null;
   displayName: string | null;
+  profileName?: string | null;
   boundMemberId: number | null;
   members?: Member[];
   role: UserRole;

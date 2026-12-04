@@ -8,7 +8,7 @@ import { MEMBER_STYLES, TEAM_MEMBERS } from '../shared/types';
 
 interface AuthGateProps {
   status: AuthStatusResponse;
-  onAuthenticated: () => void;
+  onAuthenticated: (mode: 'login' | 'signup') => Promise<void> | void;
 }
 
 export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
@@ -41,11 +41,10 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
           return;
         }
         toast.success('تم إنشاء حسابك الشخصي بنجاح — اختر اسمك في الفريق للمتابعة.');
-        onAuthenticated();
+        await onAuthenticated('signup');
       } else {
         await api.login(email.trim(), password);
-        toast.success('أهلاً بك في أجندة اليوم.');
-        onAuthenticated();
+        await onAuthenticated('login');
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'تعذر تسجيل الدخول.';

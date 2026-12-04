@@ -39,6 +39,16 @@ export function normalizeAudioMimeType(rawMime: string | null | undefined): stri
   return base;
 }
 
+function redactSafeDiagnostic(raw: string): string {
+  return raw
+    .replace(/AIza[0-9A-Za-z_-]{15,}/g, '[REDACTED_KEY]')
+    .replace(/key=[0-9A-Za-z_-]+/gi, 'key=[REDACTED]')
+    .replace(/Bearer\s+[0-9A-Za-z._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
+}
+
 /**
  * Classifies Gemini SDK/HTTP errors into safe, actionable error codes & Arabic messages.
  * Never exposes API keys or raw internal stack traces.
@@ -52,6 +62,7 @@ export function classifyGeminiError(
     typeof err === 'object' && err !== null && 'status' in err
       ? Number((err as { status?: unknown }).status)
       : NaN;
+  const safeSnippet = redactSafeDiagnostic(msg);
 
   if (msg === 'VOICE_PROVIDER_TIMEOUT' || /timeout|ETIMEDOUT|AbortError/i.test(msg)) {
     return {
@@ -72,7 +83,19 @@ export function classifyGeminiError(
       status: 503,
       userMessage:
         'مفتاح Gemini API على الخادم غير صالح أو لا يملك صلاحية الوصول. يرجى مراجعة GEMINI_API_KEY في إعدادات الاستضافة.',
-      safeSummary: `auth_${Number.isFinite(httpStatus) ? httpStatus : '403'}`,
+      safeSummary: `auth_${Number.isFinite(httpStatus) ? httpStatus : '403'}: ${safeSnippet}`,
+    };
+  }
+
+  if (
+    /FAILED_PRECONDITION|User location is not supported|billing|free tier is not available/i.test(msg)
+  ) {
+    return {
+      code: 'region_or_billing_blocked',
+      status: 503,
+      userMessage:
+        'خدمة Gemini غير متاحة حالياً لهذا الحساب أو المنطقة الجغرافية. راجع إعدادات مفتاح GEMINI_API_KEY أو تفعيل الفوترة.',
+      safeSummary: `precondition_${Number.isFinite(httpStatus) ? httpStatus : '400'}: ${safeSnippet}`,
     };
   }
 
@@ -81,7 +104,19 @@ export function classifyGeminiError(
       code: 'quota_exceeded',
       status: 429,
       userMessage: 'تم تجاوز حصة Gemini API المؤقتة. حاول مرة أخرى بعد دقيقة.',
-      safeSummary: 'quota_429',
+      safeSummary: `quota_429: ${safeSnippet}`,
+    };
+  }
+
+  if (
+    httpStatus === 503 ||
+    /UNAVAILABLE|overloaded|high demand|temporarily unavailable/i.test(msg)
+  ) {
+    return {
+      code: 'provider_overloaded',
+      status: 503,
+      userMessage: 'خادم التفريغ الصوتي مزدحم مؤقتاً. اضغط إعادة المحاولة بعد لحظات.',
+      safeSummary: `overloaded_${Number.isFinite(httpStatus) ? httpStatus : '503'}: ${safeSnippet}`,
     };
   }
 
@@ -93,7 +128,20 @@ export function classifyGeminiError(
         defaultCode === 'transcription_failed'
           ? 'نموذج التفريغ الصوتي غير متاح حالياً لهذا المفتاح. يرجى التحقق من صلاحيات مفتاح Gemini API والمحاولة مجدداً.'
           : 'نموذج تحليل النص غير متاح حالياً لهذا المفتاح. يرجى التحقق من صلاحيات مفتاح Gemini API والمحاولة مجدداً.',
-      safeSummary: 'model_404',
+      safeSummary: `model_404: ${safeSnippet}`,
+    };
+  }
+
+  if (
+    defaultCode === 'transcription_failed' &&
+    (httpStatus === 400 || /INVALID_ARGUMENT|unable to decode|unsupported mime|invalid audio/i.test(msg))
+  ) {
+    return {
+      code: 'invalid_audio_payload',
+      status: 400,
+      userMessage:
+        'تعذر قراءة التسجيل الصوتي الحالي. جرّب التسجيل مرة أخرى وتحدث بوضوح لثانيتين على الأقل.',
+      safeSummary: `invalid_audio_${Number.isFinite(httpStatus) ? httpStatus : '400'}: ${safeSnippet}`,
     };
   }
 
@@ -104,7 +152,7 @@ export function classifyGeminiError(
       defaultCode === 'transcription_failed'
         ? 'تعذر تفريغ التسجيل الصوتي حالياً. حاول مرة أخرى بعد قليل.'
         : 'تعذر تحليل النص الصوتي حالياً. يمكنك إعادة المحاولة أو الحفظ كملاحظة عادية.',
-    safeSummary: `${defaultCode}_${Number.isFinite(httpStatus) ? httpStatus : 'err'}`,
+    safeSummary: `${defaultCode}_${Number.isFinite(httpStatus) ? httpStatus : 'err'}: ${safeSnippet}`,
   };
 }
 
@@ -126,7 +174,7 @@ export function isAuthOrQuotaOrTimeoutError(err: unknown): boolean {
     status === 401 ||
     status === 403 ||
     status === 429 ||
-    /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|UNAUTHENTICATED|RESOURCE_EXHAUSTED|quota/i.test(
+    /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|UNAUTHENTICATED|RESOURCE_EXHAUSTED|quota|FAILED_PRECONDITION|User location is not supported/i.test(
       message
     )
   ) {
@@ -146,11 +194,31 @@ export function isModelNotFoundError(err: unknown): boolean {
   );
 }
 
+/**
+ * Returns true when an upstream Gemini failure should cascade to another compatible model
+ * or API version (e.g., 404 model not found, 400 invalid argument/schema mismatch, 500/503 transient overload).
+ */
+export function isCascadeableGeminiError(err: unknown): boolean {
+  if (isAuthOrQuotaOrTimeoutError(err)) return false;
+  if (isModelNotFoundError(err)) return true;
+  const { message, status } = extractGeminiErrorInfo(err);
+  return (
+    status === 400 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    /INVALID_ARGUMENT|UNAVAILABLE|INTERNAL|overloaded|high demand|Unknown name|not supported/i.test(
+      message
+    )
+  );
+}
+
 const DEPRECATED_MODEL_RE = /^(?:gemini-1\.0|gemini-1\.5|gemini-2\.0|gemini-pro(?:$|[-_]))/i;
 const SPECIALIZED_EXCLUDED_RE =
   /(?:embedding|imagen|image|tts|veo|lyria|live|aqa|bisection|robotics|computer-use|decision|translate|genie|gemma|learnlm)/i;
 
-let cachedDiscoveredModels: { expiresAt: number; models: string[] } | null = null;
+const cachedDiscoveredModelsByVersion = new Map<string, { expiresAt: number; models: string[] }>();
 
 function scoreDiscoveredModel(modelName: string, purpose: 'transcribe' | 'understand'): number {
   const lower = modelName.toLowerCase();
@@ -167,21 +235,23 @@ function scoreDiscoveredModel(modelName: string, purpose: 'transcribe' | 'unders
 
 /**
  * Dynamically inspects models available on the configured GEMINI_API_KEY when static model aliases return 404.
- * Cached in memory for 10 minutes per server instance; excludes all deprecated and non-multimodal models.
+ * Cached in memory for 10 minutes per server instance & API version; excludes all deprecated and non-multimodal models.
  */
 export async function discoverCompatibleGeminiModels(
   ai: GoogleGenAI,
   purpose: 'transcribe' | 'understand',
-  exclude: readonly string[] = []
+  exclude: readonly string[] = [],
+  cacheKey = 'v1'
 ): Promise<string[]> {
   const excludedSet = new Set(exclude.map((m) => m.toLowerCase()));
   let allModels: string[] = [];
 
-  if (cachedDiscoveredModels && cachedDiscoveredModels.expiresAt > Date.now()) {
-    allModels = cachedDiscoveredModels.models;
+  const cached = cachedDiscoveredModelsByVersion.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    allModels = cached.models;
   } else {
     try {
-      const pager = await withServerTimeout(ai.models.list({ config: { pageSize: 100 } }), 8_000);
+      const pager = await withServerTimeout(ai.models.list({ config: { pageSize: 100 } }), 6_000);
       const discovered: string[] = [];
       for await (const m of pager) {
         const rawName = (m.name || '').replace(/^models\//, '').trim();
@@ -198,10 +268,10 @@ export async function discoverCompatibleGeminiModels(
         discovered.push(rawName);
         if (discovered.length >= 60) break;
       }
-      cachedDiscoveredModels = {
+      cachedDiscoveredModelsByVersion.set(cacheKey, {
         expiresAt: Date.now() + 10 * 60 * 1000,
         models: discovered,
-      };
+      });
       allModels = discovered;
     } catch {
       return [];
@@ -222,12 +292,14 @@ export async function discoverCompatibleGeminiModels(
 /**
  * Returns a server-only GoogleGenAI client.
  * GEMINI_API_KEY is NEVER logged, serialized, or sent to the client.
+ * Defaults to SDK v1; pass `'v1beta'` when preview models or beta schema fields require v1beta.
  */
-export function getGeminiServerClient(): GoogleGenAI | null {
+export function getGeminiServerClient(apiVersion?: 'v1' | 'v1beta'): GoogleGenAI | null {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) return null;
   return new GoogleGenAI({
     apiKey,
+    ...(apiVersion ? { apiVersion } : {}),
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',

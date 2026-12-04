@@ -6,9 +6,11 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 import {
+  AlertCircle,
   Bell,
   BellRing,
   CalendarClock,
+  CalendarRange,
   CheckSquare,
   ClipboardCheck,
   GraduationCap,
@@ -17,6 +19,7 @@ import {
   Mic,
   Moon,
   Plus,
+  RefreshCw,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -38,13 +41,29 @@ import { ProgressRing } from './components/ProgressRing';
 import { AppShellSkeleton, SkeletonCards } from './components/SkeletonCards';
 import { StatusLabelText } from './components/StatusBadge';
 import { TaskFormSheet } from './components/TaskFormSheet';
+import { WelcomeOverlay, type WelcomeIdentity } from './components/WelcomeOverlay';
 import { useCairoMidnight } from './hooks/useCairoMidnight';
 import { useNotifications } from './hooks/useNotifications';
 import { useRealtimeSync } from './hooks/useRealtimeSync';
 import { useTheme } from './hooks/useTheme';
-import { api } from './lib/api';
+import { api, type AuthStatusResponse } from './lib/api';
+import {
+  DEFAULT_MAIN_TAB,
+  clearNavSessionState,
+  clearStartupCache,
+  getLocalSupabaseUserId,
+  readNavSessionState,
+  readStartupCache,
+  writeNavSessionState,
+  writeStartupAuth,
+  writeStartupDay,
+  writeStartupNoteReadState,
+  writeStartupNotes,
+  type ActiveTab,
+} from './lib/startupCache';
 import { isSupabaseEnabled, supabase } from './lib/supabase';
-import { clearSessionRuntimeCaches } from './lib/supabaseApi';
+import { clearSessionRuntimeCaches, primeVerifiedSession } from './lib/supabaseApi';
+import { applyPendingAppUpdate, onAppUpdateAvailable } from './lib/swUpdate';
 import {
   cairoToday,
   formatArabicDate,
@@ -75,6 +94,9 @@ const HistoryExportView = lazy(() =>
 const YesterdayReportView = lazy(() =>
   import('./components/YesterdayReportView').then((m) => ({ default: m.YesterdayReportView }))
 );
+const WeeklyCommitmentsView = lazy(() =>
+  import('./components/WeeklyCommitmentsView').then((m) => ({ default: m.WeeklyCommitmentsView }))
+);
 const NotificationSheet = lazy(() =>
   import('./components/NotificationPopover').then((m) => ({ default: m.NotificationSheet }))
 );
@@ -84,8 +106,6 @@ const AdminAuditSheet = lazy(() =>
 const VoiceInputSheet = lazy(() =>
   import('./components/VoiceInputSheet').then((m) => ({ default: m.VoiceInputSheet }))
 );
-
-type ActiveTab = 'dean' | 'daily' | 'notes' | 'report' | 'history';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -119,27 +139,36 @@ export default function App() {
   );
 }
 
-function getInitialTabFromUrl(): ActiveTab {
-  if (typeof window === 'undefined') return 'dean';
-  const param = new URLSearchParams(window.location.search).get('tab');
+function getInitialTabFromUrlOrSession(sessionTab?: ActiveTab): ActiveTab {
+  if (typeof window === 'undefined') return DEFAULT_MAIN_TAB;
+  const params = new URLSearchParams(window.location.search);
+  const noteParam = params.get('note');
+  if (noteParam && UUID_REGEX.test(noteParam)) {
+    return 'notes';
+  }
+  const param = params.get('tab');
   if (
     param === 'dean' ||
     param === 'daily' ||
     param === 'notes' ||
     param === 'report' ||
-    param === 'history'
+    param === 'history' ||
+    param === 'commitments'
   ) {
     return param;
   }
-  return 'dean';
+  return sessionTab ?? DEFAULT_MAIN_TAB;
 }
 
-function getInitialDateFromUrl(expectedTab?: 'dean' | 'daily'): string {
-  const fallback = cairoToday();
+function getInitialDateFromUrlOrSession(
+  expectedTab: 'dean' | 'daily',
+  sessionDate?: string
+): string {
+  const fallback = sessionDate && isValidIsoDate(sessionDate) ? sessionDate : cairoToday();
   if (typeof window === 'undefined') return fallback;
   const params = new URLSearchParams(window.location.search);
   const tabParam = params.get('tab');
-  if (expectedTab && tabParam && tabParam !== expectedTab) {
+  if (tabParam && tabParam !== expectedTab) {
     return fallback;
   }
   const param = params.get('day');
@@ -163,16 +192,49 @@ function getInitialNotifIdFromUrl(): string | null {
   return param && UUID_REGEX.test(param) ? param : null;
 }
 
+const UNAUTHENTICATED_STATUS: AuthStatusResponse = {
+  authenticated: false,
+  userId: null,
+  email: null,
+  displayName: null,
+  profileName: null,
+  boundMemberId: null,
+  members: [],
+  role: 'member',
+  isMaster: false,
+  missingSupabaseConfig: !isSupabaseEnabled,
+  supportsIndividualSignUp: true,
+};
+
 function AgendaApp() {
   const qc = useQueryClient();
   const { theme, preference: themePreference, setThemePreference, toggleTheme } = useTheme();
   const { locale: statusLocale, toggleLocale: toggleStatusLocale } = useStatusLabels();
-  const [activeTab, setActiveTab] = useState<ActiveTab>(getInitialTabFromUrl);
+
+  // Synchronously read user-scoped cached startup snapshot & sessionStorage nav state once
+  const bootContextRef = useRef<{
+    localUid: string | null;
+    startup: ReturnType<typeof readStartupCache>;
+    session: ReturnType<typeof readNavSessionState>;
+  } | null>(null);
+  if (bootContextRef.current === null) {
+    const localUid = getLocalSupabaseUserId();
+    bootContextRef.current = {
+      localUid,
+      startup: readStartupCache(localUid),
+      session: readNavSessionState(localUid),
+    };
+  }
+  const bootContext = bootContextRef.current;
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
+    getInitialTabFromUrlOrSession(bootContext.session?.activeTab)
+  );
   const [deanSelectedDate, setDeanSelectedDate] = useState<string>(() =>
-    getInitialDateFromUrl('dean')
+    getInitialDateFromUrlOrSession('dean', bootContext.session?.deanSelectedDate)
   );
   const [dailySelectedDate, setDailySelectedDate] = useState<string>(() =>
-    getInitialDateFromUrl('daily')
+    getInitialDateFromUrlOrSession('daily', bootContext.session?.dailySelectedDate)
   );
   const [highlightedNoteId, setHighlightedNoteId] = useState<string | null>(getInitialNoteIdFromUrl);
   const [pendingReadNotifId, setPendingReadNotifId] = useState<string | null>(
@@ -195,18 +257,82 @@ function AgendaApp() {
   const [auditSheetOpen, setAuditSheetOpen] = useState(false);
   const [voiceSheetContext, setVoiceSheetContext] = useState<VoiceSourceContext | null>(null);
 
-  // Auth status query — live-verified via getUser() and cleared strictly on login/logout/user switch
+  // Purely cosmetic post-login welcome overlay state (never delays or blocks entering the app)
+  const pendingWelcomeRef = useRef(false);
+  const [welcomeIdentity, setWelcomeIdentity] = useState<WelcomeIdentity | null>(null);
+  const dismissWelcome = useCallback(() => setWelcomeIdentity(null), []);
+
+  // Listen for Service Worker / app-shell update notifications so users never stay stuck on an old version
+  useEffect(() => {
+    return onAppUpdateAvailable(() => {
+      toast.info('يتوفر تحديث جديد للتطبيق', {
+        id: 'pwa-app-update',
+        duration: Infinity,
+        action: {
+          label: 'تحديث الآن',
+          onClick: () => applyPendingAppUpdate(),
+        },
+      });
+    });
+  }, []);
+
+  // Auth status query — hydrated instantly from user-scoped startup cache (if local Supabase session matches),
+  // and ALWAYS immediately re-verified live via getUser() in the background (initialDataUpdatedAt: 0).
+  // Function form for initialData ensures clearing bootContextRef.current.startup never resurrects stale auth data.
   const authQuery = useQuery({
     queryKey: ['auth-status'],
     queryFn: () => api.getAuthStatus(),
+    initialData: () => bootContextRef.current?.startup?.authStatus,
+    initialDataUpdatedAt: () => (bootContextRef.current?.startup?.authStatus ? 0 : undefined),
     staleTime: 60_000,
     gcTime: 5 * 60_000,
+    retry: 1,
   });
 
   const isAuthenticated = Boolean(authQuery.data?.authenticated);
   const currentUserId = authQuery.data?.userId ?? null;
   const isMaster = Boolean(authQuery.data?.isMaster);
   const authMembers = authQuery.data?.members ?? [];
+
+  // Show the cosmetic welcome greeting as soon as a fresh login/link enters the main screen
+  useEffect(() => {
+    if (
+      pendingWelcomeRef.current &&
+      isAuthenticated &&
+      authQuery.data &&
+      currentUserId &&
+      authQuery.data.boundMemberId !== null
+    ) {
+      pendingWelcomeRef.current = false;
+      setWelcomeIdentity({
+        profileName: authQuery.data.profileName ?? null,
+        displayName: authQuery.data.displayName ?? null,
+        email: authQuery.data.email ?? null,
+      });
+    }
+  }, [isAuthenticated, authQuery.data, currentUserId]);
+
+  // Persist verified auth profile to user-scoped startup cache (or purge on unauthenticated)
+  useEffect(() => {
+    if (!authQuery.data) return;
+    if (authQuery.data.authenticated && authQuery.data.userId) {
+      writeStartupAuth(authQuery.data.userId, authQuery.data);
+    } else if (authQuery.isFetchedAfterMount) {
+      clearStartupCache();
+      clearNavSessionState();
+    }
+  }, [authQuery.data, authQuery.isFetchedAfterMount]);
+
+  // Persist current screen & selected dates in sessionStorage (survives refresh, clears on app close & logout)
+  useEffect(() => {
+    if (!isAuthenticated || !currentUserId) return;
+    writeNavSessionState({
+      userId: currentUserId,
+      activeTab,
+      dailySelectedDate,
+      deanSelectedDate,
+    });
+  }, [isAuthenticated, currentUserId, activeTab, dailySelectedDate, deanSelectedDate]);
 
   const resetAllSheets = useCallback(() => {
     setTaskSheetOpen(false);
@@ -223,8 +349,82 @@ function AgendaApp() {
     hasCapturedNotesCutoffRef.current = false;
   }, []);
 
-  const prevUserIdRef = useRef<string | null>(null);
+  const resetSessionNavigation = useCallback(() => {
+    clearNavSessionState();
+    clearStartupCache();
+    const today = cairoToday();
+    setActiveTab(DEFAULT_MAIN_TAB);
+    setDailySelectedDate(today);
+    setDeanSelectedDate(today);
+  }, []);
+
+  const prevUserIdRef = useRef<string | null>(bootContext.localUid);
   const hasInitializedAuthRef = useRef(false);
+  const authTransitionInFlightRef = useRef<Promise<void> | null>(null);
+
+  // Deterministic transition to logged-out state without destroying the active ['auth-status'] observer
+  const transitionToLoggedOut = useCallback(async () => {
+    authTransitionInFlightRef.current = null;
+    pendingWelcomeRef.current = false;
+    setWelcomeIdentity(null);
+    prevUserIdRef.current = null;
+    clearSessionRuntimeCaches();
+    if (bootContextRef.current) {
+      bootContextRef.current.startup = null;
+      bootContextRef.current.localUid = null;
+    }
+    resetAllSheets();
+    resetSessionNavigation();
+    await qc.cancelQueries();
+    qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth-status' });
+    qc.setQueryData(['auth-status'], UNAUTHENTICATED_STATUS);
+  }, [qc, resetAllSheets, resetSessionNavigation]);
+
+  // Deterministic, deduplicated transition into an authenticated session.
+  // Never calls qc.clear() (which destroys the ['auth-status'] query before invalidateQueries can find it).
+  const transitionToAuthenticatedSession = useCallback(
+    async (options?: { showWelcome?: boolean; resetNav?: boolean; showSkeleton?: boolean }) => {
+      if (options?.showWelcome) {
+        pendingWelcomeRef.current = true;
+      }
+
+      // If a transition is already running (e.g. triggered by onAuthStateChange SIGNED_IN), join it
+      if (authTransitionInFlightRef.current) {
+        return authTransitionInFlightRef.current;
+      }
+
+      const run = (async () => {
+        if (bootContextRef.current) {
+          bootContextRef.current.startup = null;
+          bootContextRef.current.localUid = null;
+        }
+        resetAllSheets();
+        if (options?.resetNav) {
+          resetSessionNavigation();
+        }
+        qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth-status' });
+
+        if (options?.showSkeleton !== false) {
+          // Resets ['auth-status'] to loading (data=undefined, since startup cache is cleared)
+          // and immediately runs a live fetch on the active observer.
+          await qc.resetQueries({ queryKey: ['auth-status'], exact: true });
+        } else {
+          await qc.refetchQueries({ queryKey: ['auth-status'], exact: true });
+        }
+
+        const latest = qc.getQueryData<AuthStatusResponse>(['auth-status']);
+        if (latest) {
+          prevUserIdRef.current = latest.userId;
+        }
+      })().finally(() => {
+        authTransitionInFlightRef.current = null;
+      });
+
+      authTransitionInFlightRef.current = run;
+      return run;
+    },
+    [qc, resetAllSheets, resetSessionNavigation]
+  );
 
   useEffect(() => {
     if (!isSupabaseEnabled || !supabase) return;
@@ -239,18 +439,29 @@ function AgendaApp() {
       }
 
       hasInitializedAuthRef.current = true;
-      if (event === 'SIGNED_OUT' || nextUid !== prevUserIdRef.current) {
+
+      if (event === 'SIGNED_OUT') {
+        void transitionToLoggedOut();
+        return;
+      }
+
+      if (event === 'SIGNED_IN' || (nextUid && nextUid !== prevUserIdRef.current)) {
+        const isDifferentUser = nextUid !== prevUserIdRef.current;
         prevUserIdRef.current = nextUid;
-        clearSessionRuntimeCaches();
-        resetAllSheets();
-        qc.clear();
-        void qc.invalidateQueries({ queryKey: ['auth-status'] });
+        if (session?.access_token && session.user) {
+          primeVerifiedSession(session.access_token, session.user);
+        }
+        // Only trigger a full auth transition when signing in from logged-out or switching accounts
+        const cachedAuth = qc.getQueryData<AuthStatusResponse>(['auth-status']);
+        if (isDifferentUser || !cachedAuth?.authenticated) {
+          void transitionToAuthenticatedSession({ resetNav: true, showSkeleton: true });
+        }
       }
     });
     return () => {
       data.subscription.unsubscribe();
     };
-  }, [qc, resetAllSheets]);
+  }, [qc, transitionToAuthenticatedSession, transitionToLoggedOut]);
 
   // Keep prevUserIdRef aligned once initial auth status loads
   useEffect(() => {
@@ -345,11 +556,34 @@ function AgendaApp() {
     return d.rolloverPending?.dean || d.rolloverPending?.daily ? 8_000 : false;
   };
 
-  // Today's tasks & logs query (user-scoped key; strictly today's work day for overall progress)
+  const cachedTodayData =
+    currentUserId && bootContext.startup?.userId === currentUserId
+      ? bootContext.startup.days?.[todayDate]
+      : undefined;
+  const cachedDeanData =
+    currentUserId && bootContext.startup?.userId === currentUserId
+      ? bootContext.startup.days?.[deanSelectedDate]
+      : undefined;
+  const cachedDailyData =
+    currentUserId && bootContext.startup?.userId === currentUserId
+      ? bootContext.startup.days?.[dailySelectedDate]
+      : undefined;
+  const cachedNotesData =
+    currentUserId && bootContext.startup?.userId === currentUserId
+      ? bootContext.startup.notes
+      : undefined;
+  const cachedNoteReadData =
+    currentUserId && bootContext.startup?.userId === currentUserId
+      ? bootContext.startup.noteReadState
+      : undefined;
+
+  // Today's tasks & logs query — renders cached snapshot instantly and refreshes in parallel
   const dayQuery = useQuery({
     queryKey: dayQueryKey,
     queryFn: () => api.getDay(todayDate),
     enabled: isReadyForData,
+    initialData: cachedTodayData,
+    initialDataUpdatedAt: cachedTodayData ? 0 : undefined,
     refetchInterval: getRolloverRefetchInterval,
   });
 
@@ -358,6 +592,8 @@ function AgendaApp() {
     queryKey: deanDayQueryKey,
     queryFn: () => api.getDay(deanSelectedDate),
     enabled: isReadyForData,
+    initialData: cachedDeanData,
+    initialDataUpdatedAt: cachedDeanData ? 0 : undefined,
     refetchInterval: getRolloverRefetchInterval,
   });
 
@@ -366,6 +602,8 @@ function AgendaApp() {
     queryKey: dailyDayQueryKey,
     queryFn: () => api.getDay(dailySelectedDate),
     enabled: isReadyForData,
+    initialData: cachedDailyData,
+    initialDataUpdatedAt: cachedDailyData ? 0 : undefined,
     refetchInterval: getRolloverRefetchInterval,
   });
 
@@ -388,11 +626,13 @@ function AgendaApp() {
     };
   }, [isReadyForData, isRolloverPending, qc, currentUserId, todayDate]);
 
-  // Persistent team chat notes query (user-scoped key)
+  // Persistent team chat notes query (user-scoped key, parallel background refresh)
   const notesQuery = useQuery({
     queryKey: notesQueryKey,
     queryFn: () => api.getNotes(),
     enabled: isReadyForData,
+    initialData: cachedNotesData,
+    initialDataUpdatedAt: cachedNotesData ? 0 : undefined,
   });
 
   // Per-user Notes read cursor (powers unread badge & "new notes" divider)
@@ -400,7 +640,39 @@ function AgendaApp() {
     queryKey: noteReadStateQueryKey,
     queryFn: () => api.getNoteReadState(),
     enabled: isReadyForData,
+    initialData: cachedNoteReadData,
+    initialDataUpdatedAt: cachedNoteReadData ? 0 : undefined,
   });
+
+  // Keep user-scoped startup cache fresh after live server fetches succeed
+  useEffect(() => {
+    if (!currentUserId || !dayQuery.data || !dayQuery.isFetchedAfterMount) return;
+    writeStartupDay(currentUserId, todayDate, dayQuery.data);
+  }, [currentUserId, todayDate, dayQuery.data, dayQuery.isFetchedAfterMount]);
+
+  useEffect(() => {
+    if (!currentUserId || !dailyDayQuery.data || !dailyDayQuery.isFetchedAfterMount) return;
+    if (dailySelectedDate !== todayDate) {
+      writeStartupDay(currentUserId, dailySelectedDate, dailyDayQuery.data);
+    }
+  }, [currentUserId, dailySelectedDate, todayDate, dailyDayQuery.data, dailyDayQuery.isFetchedAfterMount]);
+
+  useEffect(() => {
+    if (!currentUserId || !deanDayQuery.data || !deanDayQuery.isFetchedAfterMount) return;
+    if (deanSelectedDate !== todayDate) {
+      writeStartupDay(currentUserId, deanSelectedDate, deanDayQuery.data);
+    }
+  }, [currentUserId, deanSelectedDate, todayDate, deanDayQuery.data, deanDayQuery.isFetchedAfterMount]);
+
+  useEffect(() => {
+    if (!currentUserId || !notesQuery.data || !notesQuery.isFetchedAfterMount) return;
+    writeStartupNotes(currentUserId, notesQuery.data);
+  }, [currentUserId, notesQuery.data, notesQuery.isFetchedAfterMount]);
+
+  useEffect(() => {
+    if (!currentUserId || !noteReadStateQuery.data || !noteReadStateQuery.isFetchedAfterMount) return;
+    writeStartupNoteReadState(currentUserId, noteReadStateQuery.data);
+  }, [currentUserId, noteReadStateQuery.data, noteReadStateQuery.isFetchedAfterMount]);
 
   const todayDeanTasks = dayQuery.data?.dean ?? [];
   const todayDailyTasks = dayQuery.data?.daily ?? [];
@@ -987,46 +1259,110 @@ function AgendaApp() {
   });
 
   const handleLogout = async () => {
-    resetAllSheets();
     try {
       await api.logout();
     } finally {
-      prevUserIdRef.current = null;
-      await qc.cancelQueries();
-      qc.clear();
-      void qc.invalidateQueries({ queryKey: ['auth-status'] });
+      await transitionToLoggedOut();
       toast.info('تم تسجيل الخروج ومسح بيانات الجلسة.');
     }
   };
 
-  // Skeleton Loader instead of blank spinner
-  if (authQuery.isLoading) {
+  // Skeleton Loader while initial auth or post-login profile is loading
+  if (authQuery.isLoading || (authQuery.isFetching && !authQuery.data)) {
+    return <AppShellSkeleton />;
+  }
+
+  // Clear error state with Retry & Logout if profile/auth loading fails (never hang or render empty shell)
+  if (authQuery.isError && !authQuery.data) {
+    const errorMessage =
+      authQuery.error instanceof Error
+        ? authQuery.error.message
+        : 'تعذر الاتصال بالخادم لتحميل بيانات حسابك.';
+    return (
+      <div className="min-h-dvh bg-[var(--bg-canvas)] flex flex-col items-center justify-center p-5">
+        <div className="w-full max-w-sm rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-default)] surface-card p-6 text-center space-y-4">
+          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-red-500/15 text-red-400 border border-red-500/25">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-bold text-[var(--text-primary)]">
+              تعذر تحميل بيانات حسابك
+            </h1>
+            <p className="text-xs text-[var(--text-muted)] leading-relaxed">{errorMessage}</p>
+          </div>
+          <div className="space-y-2 pt-1">
+            <button
+              type="button"
+              onClick={() => void authQuery.refetch()}
+              className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4 shrink-0" />
+              <span>إعادة المحاولة</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="w-full min-h-[44px] px-4 py-2 rounded-xl border border-[var(--border-default)] text-xs font-semibold text-[var(--text-muted)] hover:text-red-500 hover:bg-red-500/10 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              <span>تسجيل الخروج</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Defensive guard: never fall through into the main shell without resolved auth status
+  if (!authQuery.data) {
     return <AppShellSkeleton />;
   }
 
   // Auth Gate (Supabase Email + Password only)
-  if (!isAuthenticated && authQuery.data) {
+  if (!isAuthenticated) {
     return (
       <AuthGate
         status={authQuery.data}
-        onAuthenticated={() => {
-          qc.clear();
-          void qc.invalidateQueries({ queryKey: ['auth-status'] });
+        onAuthenticated={async () => {
+          pendingWelcomeRef.current = true;
+          const cached = qc.getQueryData<AuthStatusResponse>(['auth-status']);
+          // If onAuthStateChange(SIGNED_IN) already completed and populated authenticated status,
+          // don't reset again — simply trigger the welcome overlay if ready.
+          if (cached?.authenticated && cached.userId) {
+            if (cached.boundMemberId !== null) {
+              pendingWelcomeRef.current = false;
+              setWelcomeIdentity({
+                profileName: cached.profileName ?? null,
+                displayName: cached.displayName ?? null,
+                email: cached.email ?? null,
+              });
+            }
+            return;
+          }
+          await transitionToAuthenticatedSession({
+            showWelcome: true,
+            resetNav: true,
+            showSkeleton: true,
+          });
         }}
       />
     );
   }
 
   // Mandatory first-login member link gate: prevent unlinked users from entering ambiguous state
-  if (isAuthenticated && authQuery.data && currentUserId && authQuery.data.boundMemberId === null) {
+  if (currentUserId && authQuery.data.boundMemberId === null) {
     return (
       <MemberLinkGate
         userId={currentUserId}
         email={authQuery.data.email ?? null}
         members={authMembers}
         onLinked={() => {
-          void qc.invalidateQueries({ queryKey: ['auth-status'] });
           void qc.invalidateQueries({ queryKey: ['bound-member-id'] });
+          void transitionToAuthenticatedSession({
+            showWelcome: true,
+            resetNav: false,
+            showSkeleton: false,
+          });
         }}
         onLogout={() => void handleLogout()}
       />
@@ -1185,28 +1521,30 @@ function AgendaApp() {
           <div className="pt-3 mt-3 border-t border-[var(--border-default)] space-y-1">
             <button
               type="button"
-              onClick={() => setActiveTab('report')}
+              onClick={() => setActiveTab('commitments')}
               className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 active:scale-[0.99] transition-all cursor-pointer ${
-                activeTab === 'report'
+                activeTab === 'commitments'
+                  ? 'bg-blue-600/10 dark:bg-blue-500/18 text-blue-700 dark:text-blue-300'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <CalendarRange className="w-[18px] h-[18px] shrink-0" />
+              <span className="whitespace-nowrap">الالتزامات الأسبوعية</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setActiveTab((curr) => (curr === 'report' || curr === 'history' ? curr : 'report'))
+              }
+              className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 active:scale-[0.99] transition-all cursor-pointer ${
+                activeTab === 'report' || activeTab === 'history'
                   ? 'bg-blue-600/10 dark:bg-blue-500/18 text-blue-700 dark:text-blue-300'
                   : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
               }`}
             >
               <ClipboardCheck className="w-[18px] h-[18px] shrink-0" />
-              <span className="whitespace-nowrap">تقرير أمس</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('history')}
-              className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 active:scale-[0.99] transition-all cursor-pointer ${
-                activeTab === 'history'
-                  ? 'bg-blue-600/10 dark:bg-blue-500/18 text-blue-700 dark:text-blue-300'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <CalendarClock className="w-[18px] h-[18px] shrink-0" />
-              <span className="whitespace-nowrap">السجل والتصدير</span>
+              <span className="whitespace-nowrap">التقرير والتصدير</span>
             </button>
           </div>
         </nav>
@@ -1385,30 +1723,36 @@ function AgendaApp() {
 
             <button
               type="button"
-              onClick={() => setActiveTab(activeTab === 'report' ? 'dean' : 'report')}
-              aria-label="تقرير أمس"
-              title="تقرير أمس"
-              className={`min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl active:scale-95 transition-all cursor-pointer ${
-                activeTab === 'report'
+              onClick={() =>
+                setActiveTab(activeTab === 'commitments' ? DEFAULT_MAIN_TAB : 'commitments')
+              }
+              aria-label="جدول الالتزامات الأسبوعية"
+              title="جدول الالتزامات الأسبوعية"
+              className={`min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl active:scale-95 transition-all cursor-pointer ${
+                activeTab === 'commitments'
+                  ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-500/15'
+                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]'
+              }`}
+            >
+              <CalendarRange className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setActiveTab(
+                  activeTab === 'report' || activeTab === 'history' ? DEFAULT_MAIN_TAB : 'report'
+                )
+              }
+              aria-label="التقرير والتصدير"
+              title="التقرير والتصدير"
+              className={`min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl active:scale-95 transition-all cursor-pointer ${
+                activeTab === 'report' || activeTab === 'history'
                   ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-500/15'
                   : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]'
               }`}
             >
               <ClipboardCheck className="w-5 h-5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab(activeTab === 'history' ? 'dean' : 'history')}
-              aria-label="السجل والتصدير"
-              title="السجل والتصدير"
-              className={`min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl active:scale-95 transition-all cursor-pointer ${
-                activeTab === 'history'
-                  ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-500/15'
-                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]'
-              }`}
-            >
-              <CalendarClock className="w-5 h-5" />
             </button>
 
             <button
@@ -1462,7 +1806,7 @@ function AgendaApp() {
         className={
           activeTab === 'notes'
             ? 'flex-1 w-full min-w-0 p-0 pb-[calc(4rem+env(safe-area-inset-bottom))] lg:px-10 lg:py-6 flex flex-col'
-            : activeTab === 'dean'
+            : activeTab === 'dean' || activeTab === 'daily'
               ? 'flex-1 w-full min-w-0 px-2.5 sm:px-6 lg:px-10 pt-1 sm:pt-3 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-12'
               : 'flex-1 w-full min-w-0 px-3.5 sm:px-6 lg:px-10 pt-4 sm:pt-7 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-12'
         }
@@ -1692,6 +2036,45 @@ function AgendaApp() {
               />
             )}
 
+            {(activeTab === 'report' || activeTab === 'history') && (
+              <div className="mb-3.5 flex items-center justify-center sm:justify-start no-print">
+                <div
+                  className="inline-flex items-center rounded-full bg-[var(--bg-subtle)] border border-[var(--border-default)] p-0.5 w-full sm:w-auto"
+                  role="tablist"
+                  aria-label="التبديل بين التقرير والتصدير"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'report'}
+                    onClick={() => setActiveTab('report')}
+                    className={`flex-1 sm:flex-initial min-h-[40px] px-4 sm:px-5 rounded-full text-xs font-bold whitespace-nowrap inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-[0.97] ${
+                      activeTab === 'report'
+                        ? 'bg-blue-600 dark:bg-blue-500 text-white shadow-xs'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <ClipboardCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>التقرير</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'history'}
+                    onClick={() => setActiveTab('history')}
+                    className={`flex-1 sm:flex-initial min-h-[40px] px-4 sm:px-5 rounded-full text-xs font-bold whitespace-nowrap inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-[0.97] ${
+                      activeTab === 'history'
+                        ? 'bg-blue-600 dark:bg-blue-500 text-white shadow-xs'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <CalendarClock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>التصدير</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {activeTab === 'report' && (
               <Suspense fallback={<SkeletonCards count={4} />}>
                 <YesterdayReportView
@@ -1707,16 +2090,23 @@ function AgendaApp() {
                 <HistoryExportView todayDate={todayDate} userId={currentUserId} />
               </Suspense>
             )}
+
+            {activeTab === 'commitments' && (
+              <Suspense fallback={<SkeletonCards count={4} />}>
+                <WeeklyCommitmentsView userId={currentUserId} />
+              </Suspense>
+            )}
           </div>
         </div>
       </main>
 
       {/* =====================================================================
-          MOBILE FLOATING "+ إضافة" BUTTON (hidden on Notes, Report, History, and non-Master past days)
+          MOBILE FLOATING "+ إضافة" BUTTON (hidden on Notes, Report, History, Commitments, and non-Master past days)
          ===================================================================== */}
       {activeTab !== 'history' &&
         activeTab !== 'report' &&
         activeTab !== 'notes' &&
+        activeTab !== 'commitments' &&
         !(activeTab === 'dean' && deanDayIsPast && !isMaster) &&
         !(activeTab === 'daily' && dailyDayIsPast && !isMaster) && (
           <div className="sm:hidden fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] end-4 z-30 flex items-center gap-2 no-print">
@@ -2073,6 +2463,13 @@ function AgendaApp() {
           />
         </Suspense>
       )}
+
+      {/* Purely cosmetic, non-blocking Cairo time-aware Welcome Overlay (1.2s or tap to skip) */}
+      <WelcomeOverlay
+        open={Boolean(welcomeIdentity)}
+        identity={welcomeIdentity}
+        onDismiss={dismissWelcome}
+      />
     </div>
   );
 }

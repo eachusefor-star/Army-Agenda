@@ -1,4 +1,4 @@
-import { ThinkingLevel, Type, type Schema } from '@google/genai';
+import { Type, type Schema } from '@google/genai';
 import type { IncomingMessage } from 'http';
 import { readJsonBody, sendJson, verifySupabaseBearer, type VercelResponse } from '../_pushUtils.js';
 import {
@@ -14,10 +14,9 @@ import {
   checkVoiceRateLimit,
   classifyGeminiError,
   discoverCompatibleGeminiModels,
-  extractGeminiErrorInfo,
   getGeminiServerClient,
   isAuthOrQuotaOrTimeoutError,
-  isModelNotFoundError,
+  isCascadeableGeminiError,
   loadTeamMembersServer,
   logVoiceUsage,
   withServerTimeout,
@@ -267,7 +266,8 @@ export default async function handler(
     }
 
     const ai = getGeminiServerClient();
-    if (!ai) {
+    const aiBeta = getGeminiServerClient('v1beta');
+    if (!ai || !aiBeta) {
       await logVoiceUsage({
         userId,
         step: 'understand',
@@ -303,66 +303,90 @@ export default async function handler(
     let lastValidationError = '';
 
     const envOverride = (process.env.GEMINI_UNDERSTAND_MODEL || '').trim();
-    const candidateModels: string[] = Array.from(
+    const staticModels: string[] = Array.from(
       new Set<string>([
         ...(envOverride ? [envOverride] : []),
         PRIMARY_UNDERSTAND_MODEL,
         ...STATIC_FALLBACK_UNDERSTAND_MODELS,
       ])
     );
-    let candidateIndex = 0;
-    let didDiscover = false;
 
     const callUnderstandModel = async (
       prompt: string
     ): Promise<Awaited<ReturnType<typeof ai.models.generateContent>>> => {
       let lastErr: unknown = null;
+      const triedAttempts: string[] = [];
 
-      while (true) {
-        if (candidateIndex >= candidateModels.length) {
-          if (didDiscover) {
-            console.error('[voice/understand] no compatible model found after trying:', candidateModels.join(', '));
-            throw lastErr ?? new Error('NOT_FOUND: no compatible Gemini model available');
+      const tryList = async (
+        client: typeof ai,
+        versionLabel: 'v1' | 'v1beta',
+        models: readonly string[]
+      ): Promise<Awaited<ReturnType<typeof ai.models.generateContent>> | null> => {
+        for (const model of models) {
+          triedAttempts.push(`${versionLabel}:${model}`);
+          try {
+            return await withServerTimeout(
+              client.models.generateContent({
+                model,
+                contents: prompt,
+                config: {
+                  systemInstruction,
+                  responseMimeType: 'application/json',
+                  responseSchema: EXTRACTION_RESPONSE_SCHEMA,
+                },
+              }),
+              14_000
+            );
+          } catch (modelErr) {
+            lastErr = modelErr;
+            if (isAuthOrQuotaOrTimeoutError(modelErr)) {
+              throw modelErr;
+            }
+            if (!isCascadeableGeminiError(modelErr)) {
+              throw modelErr;
+            }
           }
-          didDiscover = true;
-          const discovered = await discoverCompatibleGeminiModels(ai, 'understand', candidateModels);
-          if (discovered.length === 0) {
-            console.error('[voice/understand] no compatible model found after trying:', candidateModels.join(', '));
-            throw lastErr ?? new Error('NOT_FOUND: no compatible Gemini model available');
-          }
-          candidateModels.push(...discovered);
         }
+        return null;
+      };
 
-        const model = candidateModels[candidateIndex];
-        const useThinkingLow = model === PRIMARY_UNDERSTAND_MODEL;
-
-        try {
-          return await withServerTimeout(
-            ai.models.generateContent({
-              model,
-              contents: prompt,
-              config: {
-                systemInstruction,
-                responseMimeType: 'application/json',
-                responseSchema: EXTRACTION_RESPONSE_SCHEMA,
-                ...(useThinkingLow ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
-              },
-            })
-          );
-        } catch (modelErr) {
-          lastErr = modelErr;
-          if (isAuthOrQuotaOrTimeoutError(modelErr)) {
-            throw modelErr;
-          }
-          const { message } = extractGeminiErrorInfo(modelErr);
-          const isThinkingUnsupported = useThinkingLow && /thinkingLevel|thinkingConfig/i.test(message);
-          if (isModelNotFoundError(modelErr) || isThinkingUnsupported) {
-            candidateIndex += 1;
-            continue;
-          }
-          throw modelErr;
+      // Try v1beta first for structured responseSchema (supports `nullable: true` & `systemInstruction` cleanly across public keys),
+      // then fall back to default v1 and dynamically discovered models.
+      let resObj = await tryList(aiBeta, 'v1beta', staticModels);
+      if (!resObj) {
+        resObj = await tryList(ai, 'v1', staticModels);
+      }
+      if (!resObj) {
+        const discoveredBeta = await discoverCompatibleGeminiModels(
+          aiBeta,
+          'understand',
+          staticModels,
+          'v1beta'
+        );
+        if (discoveredBeta.length > 0) {
+          resObj = await tryList(aiBeta, 'v1beta', discoveredBeta);
         }
       }
+      if (!resObj) {
+        const discoveredV1 = await discoverCompatibleGeminiModels(
+          ai,
+          'understand',
+          staticModels,
+          'v1'
+        );
+        if (discoveredV1.length > 0) {
+          resObj = await tryList(ai, 'v1', discoveredV1);
+        }
+      }
+
+      if (!resObj) {
+        console.error(
+          '[voice/understand] no compatible model succeeded after trying:',
+          triedAttempts.join(', ')
+        );
+        throw lastErr ?? new Error('NOT_FOUND: no compatible Gemini model available');
+      }
+      return resObj;
     };
 
     for (let attempt = 1; attempt <= 2; attempt += 1) {

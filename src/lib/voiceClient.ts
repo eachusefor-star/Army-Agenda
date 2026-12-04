@@ -156,7 +156,8 @@ export async function transcribeVoiceAudio(opts: {
       code !== 'rate_limited_hour' &&
         code !== 'rate_limited_day' &&
         code !== 'missing_gemini_key' &&
-        code !== 'invalid_api_key'
+        code !== 'invalid_api_key' &&
+        code !== 'region_or_billing_blocked'
     );
   }
 
@@ -209,7 +210,8 @@ export async function understandVoiceTranscript(opts: {
       code !== 'rate_limited_hour' &&
         code !== 'rate_limited_day' &&
         code !== 'missing_gemini_key' &&
-        code !== 'invalid_api_key'
+        code !== 'invalid_api_key' &&
+        code !== 'region_or_billing_blocked'
     );
   }
 

@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'agenda-shell-v4';
+const CACHE_VERSION = 'agenda-shell-v5';
 const APP_SHELL_URLS = [
   '/',
   '/index.html',
@@ -8,18 +8,24 @@ const APP_SHELL_URLS = [
   '/icons/icon-512.png',
 ];
 
-// Install: pre-cache ONLY static public app shell assets and activate immediately
+// Install: pre-cache static public app shell assets.
+// Only skip waiting automatically on first install (no existing controller);
+// on updates, wait for the client's SKIP_WAITING message so active tabs never hit chunk mismatches.
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_VERSION)
       .then((cache) => cache.addAll(APP_SHELL_URLS))
       .catch(() => {})
-      .then(() => self.skipWaiting())
+      .then(() => {
+        if (!self.registration.active) {
+          return self.skipWaiting();
+        }
+      })
   );
 });
 
-// Activate: remove outdated caches from older deployments and claim clients
+// Activate: remove outdated caches from older deployments and claim clients cleanly
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
@@ -35,10 +41,17 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Handle explicit logout cache-purge command from the app
+// Handle explicit commands from the app (logout cache purge & safe update activation)
 self.addEventListener('message', (event) => {
   const data = event.data;
-  if (data && data.type === 'CLEAR_USER_CACHES') {
+  if (!data || typeof data !== 'object') return;
+
+  if (data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+    return;
+  }
+
+  if (data.type === 'CLEAR_USER_CACHES') {
     event.waitUntil(
       caches
         .keys()
@@ -70,13 +83,59 @@ function isApiOrPrivateRequest(url, request) {
   return false;
 }
 
+function isHashedBuildAsset(url) {
+  return url.origin === self.location.origin && url.pathname.startsWith('/assets/');
+}
+
 function isStaticAsset(url) {
   return (
     url.origin === self.location.origin &&
     (url.pathname.startsWith('/assets/') ||
       url.pathname.startsWith('/icons/') ||
-      /\.(?:js|css|png|svg|ico|woff2?|webmanifest)$/i.test(url.pathname))
+      /\.(?:js|mjs|css|png|svg|ico|woff2?|webmanifest)$/i.test(url.pathname))
   );
+}
+
+// Guard against SPA rewrite poisoning: never cache an HTML fallback under a JS/CSS/font/image URL
+function isValidAssetResponse(url, response) {
+  if (!response || !response.ok || response.type !== 'basic') return false;
+  const ct = (response.headers.get('content-type') || '').toLowerCase();
+  const path = url.pathname.toLowerCase();
+
+  if (path.endsWith('.js') || path.endsWith('.mjs')) {
+    return ct.includes('javascript') || ct.includes('ecmascript');
+  }
+  if (path.endsWith('.css')) {
+    return ct.includes('text/css');
+  }
+  if (path.endsWith('.woff2') || path.endsWith('.woff')) {
+    return !ct.includes('text/html');
+  }
+  if (path.endsWith('.png') || path.endsWith('.svg') || path.endsWith('.ico')) {
+    return !ct.includes('text/html');
+  }
+  if (path.endsWith('.webmanifest')) {
+    return ct.includes('json') || ct.includes('manifest');
+  }
+  return !ct.includes('text/html');
+}
+
+function isValidHtmlResponse(response) {
+  if (!response || !response.ok || response.type !== 'basic') return false;
+  if (response.headers.get('Set-Cookie')) return false;
+  const ct = (response.headers.get('content-type') || '').toLowerCase();
+  return ct.includes('text/html');
+}
+
+async function notifyClientsOfShellUpdate() {
+  try {
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: false });
+    for (const client of clients) {
+      client.postMessage({ type: 'APP_SHELL_UPDATED' });
+    }
+  } catch {
+    // ignore client messaging errors
+  }
 }
 
 self.addEventListener('fetch', (event) => {
@@ -89,44 +148,81 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation requests (HTML): network-first with cached app shell fallback for offline launch
+  // Navigation requests (HTML): Stale-While-Revalidate for instant app shell open,
+  // with background revalidation & update notification when a newer deployment is detected.
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (
-            response &&
-            response.ok &&
-            response.type === 'basic' &&
-            !response.headers.get('Set-Cookie')
-          ) {
-            const clone = response.clone();
-            caches.open(CACHE_VERSION).then((cache) => cache.put('/index.html', clone)).catch(() => {});
-          }
-          return response;
-        })
-        .catch(() =>
-          caches.match('/index.html').then((cached) => cached || caches.match('/'))
-        )
+      (async () => {
+        const cache = await caches.open(CACHE_VERSION);
+        const cached = (await cache.match('/index.html')) || (await cache.match('/'));
+
+        const revalidatePromise = fetch('/index.html', { cache: 'no-cache' })
+          .then(async (networkResponse) => {
+            if (!isValidHtmlResponse(networkResponse)) {
+              return networkResponse;
+            }
+            const responseForCache = networkResponse.clone();
+            const freshText = await networkResponse.clone().text().catch(() => null);
+            const cachedText = cached ? await cached.clone().text().catch(() => null) : null;
+
+            await cache.put('/index.html', responseForCache).catch(() => {});
+
+            // If we served an older cached shell and the server now has a newer build, inform the page
+            if (cached && freshText && cachedText && freshText !== cachedText) {
+              await notifyClientsOfShellUpdate();
+            }
+            return networkResponse;
+          })
+          .catch(() => null);
+
+        if (cached) {
+          event.waitUntil(revalidatePromise);
+          return cached;
+        }
+
+        const fresh = await revalidatePromise;
+        return fresh || fetch(request);
+      })()
     );
     return;
   }
 
-  // Static public app shell assets (JS, CSS, icons): cache-first with background refresh
+  // Content-hashed Vite build assets (/assets/*.js, .css, .woff2): Cache-First (immutable)
+  if (isHashedBuildAsset(url)) {
+    event.respondWith(
+      caches.open(CACHE_VERSION).then(async (cache) => {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+
+        const response = await fetch(request);
+        if (isValidAssetResponse(url, response)) {
+          cache.put(request, response.clone()).catch(() => {});
+        }
+        return response;
+      })
+    );
+    return;
+  }
+
+  // Other local static assets (icons, manifest): Stale-While-Revalidate with MIME guard
   if (isStaticAsset(url)) {
     event.respondWith(
-      caches.match(request).then((cached) => {
+      caches.open(CACHE_VERSION).then(async (cache) => {
+        const cached = await cache.match(request);
         const networkFetch = fetch(request)
           .then((response) => {
-            if (response && response.ok && response.type === 'basic') {
-              const clone = response.clone();
-              caches.open(CACHE_VERSION).then((cache) => cache.put(request, clone)).catch(() => {});
+            if (isValidAssetResponse(url, response)) {
+              cache.put(request, response.clone()).catch(() => {});
             }
             return response;
           })
           .catch(() => cached);
 
-        return cached || networkFetch;
+        if (cached) {
+          event.waitUntil(networkFetch);
+          return cached;
+        }
+        return networkFetch;
       })
     );
   }

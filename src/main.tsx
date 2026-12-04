@@ -1,24 +1,16 @@
+import '@fontsource/ibm-plex-sans-arabic/arabic-400.css';
+import '@fontsource/ibm-plex-sans-arabic/arabic-500.css';
+import '@fontsource/ibm-plex-sans-arabic/arabic-600.css';
+import '@fontsource/ibm-plex-sans-arabic/arabic-700.css';
+import '@fontsource/ibm-plex-sans-arabic/latin-400.css';
+import '@fontsource/ibm-plex-sans-arabic/latin-500.css';
+import '@fontsource/ibm-plex-sans-arabic/latin-600.css';
+import '@fontsource/ibm-plex-sans-arabic/latin-700.css';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import { initServiceWorkerAndRecovery } from './lib/swUpdate';
 
-// Register PWA service worker in production builds only
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker
-      .register('/sw.js', { scope: '/' })
-      .then((registration) => {
-        // Check for updated deployments when the user returns to the app
-        document.addEventListener('visibilitychange', () => {
-          if (document.visibilityState === 'visible') {
-            void registration.update().catch(() => {});
-          }
-        });
-      })
-      .catch(() => {
-        // Ignore registration errors in unsupported/restricted environments
-      });
-  });
-}
+initServiceWorkerAndRecovery();
 
 createRoot(document.getElementById('root')!).render(<App />);

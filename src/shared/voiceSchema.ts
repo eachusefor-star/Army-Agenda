@@ -25,6 +25,9 @@ export type VoiceErrorCode =
   | 'transcript_too_long'
   | 'invalid_model_json'
   | 'provider_timeout'
+  | 'provider_overloaded'
+  | 'region_or_billing_blocked'
+  | 'invalid_audio_payload'
   | 'transcription_failed'
   | 'understanding_failed'
   | 'network_error';

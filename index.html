@@ -24,16 +24,10 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
     <script>
       (function () {
         try {
-          var stored = localStorage.getItem('agenda-theme');
+          var stored = localStorage.getItem('agenda-theme-preference') || localStorage.getItem('agenda-theme');
           var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
           if (stored === 'dark' || ((!stored || stored === 'system') && prefersDark)) {
             document.documentElement.classList.add('dark');
@@ -43,9 +37,40 @@
         } catch (e) {}
       })();
     </script>
+    <style>
+      /* Zero-dependency instant pre-hydration shell colors (replaced immediately when React mounts) */
+      html { background-color: #F8FAFC; color: #0F172A; }
+      html.dark { background-color: #0B1120; color: #F8FAFC; }
+      #boot-shell { min-height: 100dvh; display: flex; flex-direction: column; }
+      #boot-bar { height: 56px; border-bottom: 1px solid #E2E8F0; background: #FFFFFF; padding: 0 16px; display: flex; align-items: center; justify-content: space-between; }
+      html.dark #boot-bar { border-color: #1E293B; background: #111827; }
+      .boot-pill { background: #E2E8F0; border-radius: 9999px; }
+      html.dark .boot-pill { background: #1E293B; }
+      .boot-card { border-radius: 16px; background: #FFFFFF; border: 1px solid #E2E8F0; height: 84px; }
+      html.dark .boot-card { background: #111827; border-color: #1E293B; }
+    </style>
   </head>
   <body class="bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased selection:bg-blue-600/20 dark:selection:bg-blue-400/25">
-    <div id="root"></div>
+    <div id="root">
+      <div id="boot-shell" aria-busy="true" aria-label="جاري فتح أجندة اليوم">
+        <div id="boot-bar">
+          <div style="display:flex;align-items:center;gap:10px">
+            <div class="boot-pill" style="width:28px;height:28px"></div>
+            <div class="boot-pill" style="width:96px;height:14px"></div>
+          </div>
+          <div style="display:flex;gap:8px">
+            <div class="boot-pill" style="width:32px;height:32px"></div>
+            <div class="boot-pill" style="width:32px;height:32px"></div>
+          </div>
+        </div>
+        <div style="max-width:56rem;width:100%;margin:0 auto;padding:14px 12px;display:flex;flex-direction:column;gap:12px">
+          <div class="boot-pill" style="height:40px;width:100%"></div>
+          <div class="boot-card"></div>
+          <div class="boot-card"></div>
+          <div class="boot-card"></div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

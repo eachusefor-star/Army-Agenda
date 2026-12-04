@@ -54,6 +54,137 @@ function detectBestAudioMimeType(): string {
   return '';
 }
 
+const TARGET_WAV_SAMPLE_RATE = 16_000;
+const MAX_NORMALIZED_WAV_BYTES = 3 * 1024 * 1024;
+
+function encodeMonoPcm16Wav(samples: Float32Array, sampleRate: number): Blob {
+  const numSamples = samples.length;
+  const dataBytes = numSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i += 1) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // byte rate
+  view.setUint16(32, 2, true); // block align
+  view.setUint16(34, 16, true); // bits per sample
+  writeStr(36, 'data');
+  view.setUint32(40, dataBytes, true);
+
+  let offset = 44;
+  for (let i = 0; i < numSamples; i += 1) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+    offset += 2;
+  }
+
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+function resampleLinearMono(audioBuffer: AudioBuffer, targetRate: number): Float32Array {
+  const channels = audioBuffer.numberOfChannels;
+  const srcLen = audioBuffer.length;
+  const mono = new Float32Array(srcLen);
+  for (let ch = 0; ch < channels; ch += 1) {
+    const data = audioBuffer.getChannelData(ch);
+    for (let i = 0; i < srcLen; i += 1) {
+      mono[i] += data[i] / channels;
+    }
+  }
+  if (audioBuffer.sampleRate === targetRate) {
+    return mono;
+  }
+  const ratio = audioBuffer.sampleRate / targetRate;
+  const outLen = Math.max(1, Math.round(srcLen / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i += 1) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const s0 = mono[idx] ?? 0;
+    const s1 = mono[Math.min(idx + 1, srcLen - 1)] ?? s0;
+    out[i] = s0 + (s1 - s0) * frac;
+  }
+  return out;
+}
+
+/**
+ * Transcodes browser-recorded audio (WebM/Opus, Safari MP4/AAC, OGG) into a clean
+ * 16 kHz mono 16-bit PCM WAV so every Gemini model decodes it with 100% compatibility.
+ * Falls back gracefully to the original blob if Web Audio decoding is unavailable.
+ */
+async function normalizeAudioBlobForUpload(
+  blob: Blob,
+  fallbackMime: string
+): Promise<{ blob: Blob; mimeType: string }> {
+  if (typeof window === 'undefined') {
+    return { blob, mimeType: fallbackMime };
+  }
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) {
+    return { blob, mimeType: fallbackMime };
+  }
+
+  let ctx: AudioContext | null = null;
+  try {
+    ctx = new AudioCtx();
+    const arrayBuf = await blob.arrayBuffer();
+    const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+    if (!decoded || decoded.length === 0) {
+      return { blob, mimeType: fallbackMime };
+    }
+
+    let mono16k: Float32Array;
+    const OfflineCtx =
+      window.OfflineAudioContext ||
+      (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext })
+        .webkitOfflineAudioContext;
+
+    if (OfflineCtx && decoded.sampleRate !== TARGET_WAV_SAMPLE_RATE) {
+      try {
+        const targetLength = Math.max(1, Math.ceil(decoded.duration * TARGET_WAV_SAMPLE_RATE));
+        const offline = new OfflineCtx(1, targetLength, TARGET_WAV_SAMPLE_RATE);
+        const src = offline.createBufferSource();
+        src.buffer = decoded;
+        src.connect(offline.destination);
+        src.start(0);
+        const rendered = await offline.startRendering();
+        mono16k = rendered.getChannelData(0);
+      } catch {
+        mono16k = resampleLinearMono(decoded, TARGET_WAV_SAMPLE_RATE);
+      }
+    } else {
+      mono16k = resampleLinearMono(decoded, TARGET_WAV_SAMPLE_RATE);
+    }
+
+    const wavBlob = encodeMonoPcm16Wav(mono16k, TARGET_WAV_SAMPLE_RATE);
+    if (wavBlob.size >= 300 && wavBlob.size <= MAX_NORMALIZED_WAV_BYTES) {
+      return { blob: wavBlob, mimeType: 'audio/wav' };
+    }
+    return { blob, mimeType: fallbackMime };
+  } catch {
+    return { blob, mimeType: fallbackMime };
+  } finally {
+    if (ctx) {
+      void ctx.close().catch(() => {});
+    }
+  }
+}
+
 export function isVoiceRecordingSupported(): boolean {
   if (typeof window === 'undefined') return false;
   return Boolean(
@@ -143,11 +274,17 @@ export function useVoiceRecorder(sourceContext: VoiceSourceContext) {
 
       let rawTranscript = '';
       try {
+        // Normalize mobile/desktop container quirks (Safari MP4, fragmented WebM) into clean 16kHz mono WAV
+        const normalized = await normalizeAudioBlobForUpload(recording.blob, recording.mimeType);
+        if (controller.signal.aborted) {
+          return;
+        }
+
         // Step 1: Server-side Gemini 3.5 Transcribe
         setState('transcribing');
         const tr = await transcribeVoiceAudio({
-          blob: recording.blob,
-          mimeType: recording.mimeType,
+          blob: normalized.blob,
+          mimeType: normalized.mimeType,
           durationMs: recording.durationMs,
           signal: controller.signal,
         });
@@ -395,7 +532,8 @@ export function useVoiceRecorder(sourceContext: VoiceSourceContext) {
       void runServerPipeline(recording);
     };
 
-    recorder.start(250);
+    // Start without a tiny timeslice so iOS Safari / Android browsers emit a single intact container header
+    recorder.start();
     setState('recording');
 
     timerIntervalRef.current = window.setInterval(() => {

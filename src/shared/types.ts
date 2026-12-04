@@ -193,6 +193,17 @@ export interface ExportDataResponse {
   notes: NoteItem[];
 }
 
+export interface WeeklyCommitment {
+  id: string;
+  commitment_date: string; // YYYY-MM-DD (real calendar date)
+  commitment_time: string | null; // HH:MM:SS or HH:MM or null
+  title: string;
+  created_by: string | null;
+  created_at: string;
+  updated_by: string | null;
+  updated_at: string;
+}
+
 export interface RealtimeEvent {
   eventId?: string;
   type: 'tasks:changed' | 'logs:changed' | 'notes:changed' | 'notifications:changed';

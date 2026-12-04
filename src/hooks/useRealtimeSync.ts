@@ -130,6 +130,13 @@ export function useRealtimeSync({ enabled, userId }: UseRealtimeSyncOptions) {
           scheduleInvalidate('note-read-state', [['note-read-state', userId]]);
         }
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'weekly_commitments' },
+        () => {
+          scheduleInvalidate('weekly-commitments', [['weekly-commitments', userId]]);
+        }
+      )
       .subscribe();
 
     return () => {

@@ -13,7 +13,7 @@ import {
   Users,
   XCircle,
 } from 'lucide-react';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import { api } from '../lib/api';
 import {
@@ -56,6 +56,8 @@ export function YesterdayReportView({
   const yesterdayDate = useMemo(() => shiftIsoDate(todayDate, -1), [todayDate]);
   const [selectedDate, setSelectedDate] = useState<string>(yesterdayDate);
   const [personFilter, setPersonFilter] = useState<PersonFilter>('all');
+  const [selectedSection, setSelectedSection] = useState<ReportSectionKey | null>(null);
+  const sectionsContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Master edit sheet state
   const [editingItem, setEditingItem] = useState<TaskLogItem | null>(null);
@@ -184,6 +186,7 @@ export function YesterdayReportView({
     badgeClass: string;
     borderClass: string;
     countBg: string;
+    activeRing: string;
   }> = [
     {
       key: 'done',
@@ -195,6 +198,7 @@ export function YesterdayReportView({
         'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/35',
       borderClass: 'border-emerald-200/70 dark:border-emerald-500/25',
       countBg: 'bg-emerald-50 dark:bg-emerald-500/12 border-emerald-200/80 dark:border-emerald-500/30',
+      activeRing: 'ring-2 ring-emerald-500/70 dark:ring-emerald-400/70 border-emerald-400 dark:border-emerald-400',
     },
     {
       key: 'not_done',
@@ -206,6 +210,7 @@ export function YesterdayReportView({
         'bg-red-50 dark:bg-red-500/15 text-red-700 dark:text-red-300 border-red-200 dark:border-red-500/35',
       borderClass: 'border-red-200/70 dark:border-red-500/25',
       countBg: 'bg-red-50 dark:bg-red-500/12 border-red-200/80 dark:border-red-500/30',
+      activeRing: 'ring-2 ring-red-500/70 dark:ring-red-400/70 border-red-400 dark:border-red-400',
     },
     {
       key: 'carried_over',
@@ -217,6 +222,7 @@ export function YesterdayReportView({
         'bg-orange-50 dark:bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-200 dark:border-orange-500/35',
       borderClass: 'border-orange-200/70 dark:border-orange-500/25',
       countBg: 'bg-orange-50 dark:bg-orange-500/12 border-orange-200/80 dark:border-orange-500/30',
+      activeRing: 'ring-2 ring-orange-500/70 dark:ring-orange-400/70 border-orange-400 dark:border-orange-400',
     },
     {
       key: 'cancelled',
@@ -228,8 +234,26 @@ export function YesterdayReportView({
         'bg-zinc-100 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700',
       borderClass: 'border-zinc-200/80 dark:border-zinc-700/70',
       countBg: 'bg-zinc-100/90 dark:bg-zinc-800/70 border-zinc-200 dark:border-zinc-700',
+      activeRing: 'ring-2 ring-zinc-500/70 dark:ring-zinc-400/70 border-zinc-400 dark:border-zinc-400',
     },
   ];
+
+  const visibleSections = selectedSection
+    ? sections.filter((s) => s.key === selectedSection)
+    : sections;
+
+  const handleSelectSection = (key: ReportSectionKey) => {
+    const next = selectedSection === key ? null : key;
+    setSelectedSection(next);
+    if (next) {
+      requestAnimationFrame(() => {
+        sectionsContainerRef.current?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'nearest',
+        });
+      });
+    }
+  };
 
   const isYesterday = selectedDate === yesterdayDate;
   const canGoNext = selectedDate < todayDate;
@@ -320,14 +344,29 @@ export function YesterdayReportView({
           </div>
         </div>
 
-        {/* 4 Summary Counters (360px safe 4-column grid) */}
-        <div className="grid grid-cols-4 gap-1.5 sm:gap-2.5">
+        {/* 4 Interactive Summary Counters (360px safe 4-column grid) */}
+        <div
+          className="grid grid-cols-4 gap-1.5 sm:gap-2.5"
+          role="group"
+          aria-label="الانتقال إلى قسم محدد في التقرير"
+        >
           {sections.map((sec) => {
             const Icon = sec.icon;
+            const isSelected = selectedSection === sec.key;
+            const isDimmed = selectedSection !== null && !isSelected;
             return (
-              <div
+              <button
                 key={sec.key}
-                className={`rounded-xl border p-2 sm:p-3 flex flex-col items-center justify-center text-center ${sec.countBg}`}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => handleSelectSection(sec.key)}
+                className={`min-h-[68px] rounded-xl border p-2 sm:p-3 flex flex-col items-center justify-center text-center transition-all cursor-pointer active:scale-[0.97] ${sec.countBg} ${
+                  isSelected
+                    ? sec.activeRing
+                    : isDimmed
+                      ? 'opacity-60 hover:opacity-100'
+                      : 'hover:brightness-105'
+                }`}
               >
                 <Icon className={`w-4 h-4 mb-1 shrink-0 ${sec.headerClass}`} aria-hidden="true" />
                 <span className={`text-base sm:text-lg font-extrabold tabular-nums leading-none ${sec.headerClass}`}>
@@ -336,7 +375,7 @@ export function YesterdayReportView({
                 <span className="text-[10px] sm:text-xs font-semibold text-[var(--text-secondary)] mt-1 whitespace-nowrap">
                   {sec.title}
                 </span>
-              </div>
+              </button>
             );
           })}
         </div>
@@ -419,24 +458,35 @@ export function YesterdayReportView({
           description="يمكنك اختيار يوم عمل آخر من شريط التاريخ بالأعلى لمراجعة تفاصيله."
         />
       ) : (
-        <div className="space-y-4">
-          {sections.map((sec) => {
+        <div ref={sectionsContainerRef} className="space-y-4 scroll-mt-20">
+          {visibleSections.map((sec) => {
             const Icon = sec.icon;
             return (
               <div
                 key={sec.key}
                 className={`rounded-2xl bg-[var(--bg-surface)] border ${sec.borderClass} surface-card overflow-hidden`}
               >
-                <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+                <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
                   <div className={`flex items-center gap-2 font-bold text-sm ${sec.headerClass}`}>
                     <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
                     <span>{sec.title}</span>
                   </div>
-                  <span
-                    className={`min-w-[26px] h-6 px-2 rounded-full border text-xs font-bold tabular-nums inline-flex items-center justify-center ${sec.badgeClass}`}
-                  >
-                    {toArabicNumber(sec.items.length)}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {selectedSection && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSection(null)}
+                        className="min-h-[40px] px-3 rounded-full text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        عرض كل الأقسام
+                      </button>
+                    )}
+                    <span
+                      className={`min-w-[26px] h-6 px-2 rounded-full border text-xs font-bold tabular-nums inline-flex items-center justify-center ${sec.badgeClass}`}
+                    >
+                      {toArabicNumber(sec.items.length)}
+                    </span>
+                  </div>
                 </div>
 
                 {sec.items.length === 0 ? (
