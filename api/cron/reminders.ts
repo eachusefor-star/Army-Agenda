@@ -111,6 +111,8 @@ export default async function handler(
       }> = [];
 
       for (const item of claimed) {
+        // Dean Reception never triggers reminders; Notes and Daily remain active
+        if (item.list === 'dean') continue;
         const recipients = new Set<string>();
 
         if (item.entity_type === 'task') {

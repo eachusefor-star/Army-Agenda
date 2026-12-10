@@ -3,7 +3,14 @@ import type { DisplayStatusKey } from '../shared/statusLabels';
 import type { DayDataResponse, NoteItem, TaskType } from '../shared/types';
 import type { AuthStatusResponse } from './api';
 
-export type ActiveTab = 'dean' | 'daily' | 'notes' | 'report' | 'history' | 'commitments';
+export type ActiveTab =
+  | 'dean'
+  | 'daily'
+  | 'sudden'
+  | 'notes'
+  | 'report'
+  | 'history'
+  | 'commitments';
 
 /**
  * Default main screen when opening the app fresh (when there is no active
@@ -31,6 +38,7 @@ export interface NavSessionState {
   dailySelectedDate: string;
   deanSelectedDate: string;
   dailyFilters?: DailyFilterSessionState;
+  suddenFilters?: DailyFilterSessionState;
   deanFilters?: DeanFilterSessionState;
 }
 
@@ -49,7 +57,15 @@ const NAV_SESSION_KEY = 'agenda-nav-session-v1';
 const STARTUP_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
 const MAX_CACHED_DAYS = 2;
 
-const VALID_TABS = new Set<ActiveTab>(['dean', 'daily', 'notes', 'report', 'history', 'commitments']);
+const VALID_TABS = new Set<ActiveTab>([
+  'dean',
+  'daily',
+  'sudden',
+  'notes',
+  'report',
+  'history',
+  'commitments',
+]);
 const VALID_STATUS_FILTERS = new Set<string>(['all', 'todo', 'doing', 'done', 'cancelled', 'overdue']);
 const VALID_TASK_TYPES = new Set<string>(['all', 'routine', 'sudden']);
 
@@ -240,22 +256,27 @@ export function readNavSessionState(expectedUserId?: string | null): NavSessionS
         ? (parsed.activeTab as ActiveTab)
         : DEFAULT_MAIN_TAB;
 
-    const dailyFilters: DailyFilterSessionState | undefined = parsed.dailyFilters
-      ? {
-          statusFilter: VALID_STATUS_FILTERS.has(String(parsed.dailyFilters.statusFilter))
-            ? parsed.dailyFilters.statusFilter
-            : 'all',
-          memberScope:
-            parsed.dailyFilters.memberScope === 'all' ||
-            typeof parsed.dailyFilters.memberScope === 'number'
-              ? parsed.dailyFilters.memberScope
-              : null,
-          generalOnly: Boolean(parsed.dailyFilters.generalOnly),
-          taskTypeFilter: VALID_TASK_TYPES.has(String(parsed.dailyFilters.taskTypeFilter))
-            ? parsed.dailyFilters.taskTypeFilter
-            : 'all',
-        }
-      : undefined;
+    const sanitizeDailyFilters = (
+      rawFilters?: Partial<DailyFilterSessionState>
+    ): DailyFilterSessionState | undefined =>
+      rawFilters
+        ? {
+            statusFilter: VALID_STATUS_FILTERS.has(String(rawFilters.statusFilter))
+              ? (rawFilters.statusFilter as DailyFilterSessionState['statusFilter'])
+              : 'all',
+            memberScope:
+              rawFilters.memberScope === 'all' || typeof rawFilters.memberScope === 'number'
+                ? rawFilters.memberScope
+                : null,
+            generalOnly: Boolean(rawFilters.generalOnly),
+            taskTypeFilter: VALID_TASK_TYPES.has(String(rawFilters.taskTypeFilter))
+              ? (rawFilters.taskTypeFilter as DailyFilterSessionState['taskTypeFilter'])
+              : 'all',
+          }
+        : undefined;
+
+    const dailyFilters = sanitizeDailyFilters(parsed.dailyFilters);
+    const suddenFilters = sanitizeDailyFilters(parsed.suddenFilters);
 
     const deanFilters: DeanFilterSessionState | undefined = parsed.deanFilters
       ? {
@@ -271,6 +292,7 @@ export function readNavSessionState(expectedUserId?: string | null): NavSessionS
       dailySelectedDate: sanitizeDateForSession(parsed.dailySelectedDate, today),
       deanSelectedDate: sanitizeDateForSession(parsed.deanSelectedDate, today),
       dailyFilters,
+      suddenFilters,
       deanFilters,
     };
   } catch {

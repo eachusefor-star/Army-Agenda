@@ -35,6 +35,7 @@ interface DeanDayHeaderProps {
   onSelectDate: (nextDate: string) => void;
   onSelectMember: (memberId: number | null) => void;
   onAssignConsecutiveDays?: (memberId: number) => void;
+  compactTriggerOnly?: boolean;
 }
 
 export function DeanDayHeader({
@@ -48,6 +49,7 @@ export function DeanDayHeader({
   onSelectDate,
   onSelectMember,
   onAssignConsecutiveDays,
+  compactTriggerOnly = false,
 }: DeanDayHeaderProps) {
   const [sheetOpen, setSheetOpen] = useState(false);
 
@@ -100,127 +102,134 @@ export function DeanDayHeader({
     setSheetOpen(false);
   };
 
+  const receiverChipButton = (
+    <button
+      type="button"
+      onClick={() => setSheetOpen(true)}
+      disabled={isSaving}
+      aria-haspopup="dialog"
+      aria-expanded={sheetOpen}
+      aria-label={
+        selectedMemberName
+          ? `مستقبِل العميد: ${selectedMemberName} — اضغط للتغيير`
+          : 'اختيار مستقبِل العميد (اختياري)'
+      }
+      className={`min-h-[40px] h-10 rounded-full border inline-flex items-center gap-1.5 shrink-0 max-w-[148px] sm:max-w-[185px] active:scale-[0.97] transition-all cursor-pointer disabled:opacity-60 ${
+        selectedMemberId !== null && selectedMemberName && selectedStyle
+          ? 'ps-1.5 pe-2.5 bg-blue-600/12 dark:bg-blue-500/18 border-blue-300 dark:border-blue-400/45 text-blue-700 dark:text-blue-200 hover:bg-blue-600/18'
+          : isLoading
+            ? 'px-2.5 bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-muted)]'
+            : 'px-2.5 bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+      }`}
+    >
+      {selectedMemberId !== null && selectedMemberName && selectedStyle ? (
+        <>
+          <span
+            className={`w-5 h-5 rounded-full inline-flex items-center justify-center text-[10px] font-bold shrink-0 ring-1 ring-inset ${selectedStyle.bg} ${selectedStyle.text} ${selectedStyle.ring}`}
+            aria-hidden="true"
+          >
+            {selectedStyle.initial}
+          </span>
+          <span className="text-xs font-bold whitespace-nowrap truncate">
+            {selectedMemberName}
+          </span>
+        </>
+      ) : isLoading ? (
+        <span className="text-xs font-semibold whitespace-nowrap">جاري...</span>
+      ) : (
+        <span className="text-xs font-bold whitespace-nowrap truncate">المستقبِل</span>
+      )}
+      <ChevronDown className="w-3.5 h-3.5 opacity-80 shrink-0" aria-hidden="true" />
+    </button>
+  );
+
   return (
     <>
-      <div className="space-y-1">
-        {/* Row 1: Single compact bar — Today|Tomorrow pill · Flex Date Bar · Receiver Chip */}
-        <div className="flex items-center gap-1 sm:gap-2 w-full min-w-0">
-          {/* Today | Tomorrow compact pill */}
-          <div
-            className="inline-flex items-center rounded-full bg-[var(--bg-subtle)] border border-[var(--border-default)] p-0.5 shrink-0"
-            role="group"
-            aria-label="اختيار اليوم بسرعة"
-          >
-            <button
-              type="button"
-              onClick={() => onSelectDate(todayDate)}
-              className={`min-h-[40px] px-2 sm:px-3.5 rounded-full text-[11px] sm:text-xs font-bold whitespace-nowrap transition-all cursor-pointer active:scale-[0.97] ${
-                isToday
-                  ? 'bg-blue-600 dark:bg-blue-500 text-white shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
+      {compactTriggerOnly ? (
+        receiverChipButton
+      ) : (
+        <div className="space-y-1">
+          {/* Row 1: Single compact bar — Today|Tomorrow pill · Flex Date Bar · Receiver Chip */}
+          <div className="flex items-center gap-1 sm:gap-2 w-full min-w-0">
+            {/* Today | Tomorrow compact pill */}
+            <div
+              className="inline-flex items-center rounded-full bg-[var(--bg-subtle)] border border-[var(--border-default)] p-0.5 shrink-0"
+              role="group"
+              aria-label="اختيار اليوم بسرعة"
             >
-              اليوم
-            </button>
-            <button
-              type="button"
-              onClick={() => onSelectDate(tomorrowDate)}
-              className={`min-h-[40px] px-2 sm:px-3.5 rounded-full text-[11px] sm:text-xs font-bold whitespace-nowrap transition-all cursor-pointer active:scale-[0.97] ${
-                isTomorrow
-                  ? 'bg-blue-600 dark:bg-blue-500 text-white shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              غدًا
-            </button>
+              <button
+                type="button"
+                onClick={() => onSelectDate(todayDate)}
+                className={`min-h-[40px] px-2 sm:px-3.5 rounded-full text-[11px] sm:text-xs font-bold whitespace-nowrap transition-all cursor-pointer active:scale-[0.97] ${
+                  isToday
+                    ? 'bg-blue-600 dark:bg-blue-500 text-white shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                اليوم
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectDate(tomorrowDate)}
+                className={`min-h-[40px] px-2 sm:px-3.5 rounded-full text-[11px] sm:text-xs font-bold whitespace-nowrap transition-all cursor-pointer active:scale-[0.97] ${
+                  isTomorrow
+                    ? 'bg-blue-600 dark:bg-blue-500 text-white shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                غدًا
+              </button>
+            </div>
+
+            {/* Date Bar: › ٢٩ نوفمبر ‹ (flex: 1, preserves prev/next & calendar picker) */}
+            <div className="flex-1 min-w-0 min-h-[44px] rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] flex items-center justify-between px-0.5">
+              <button
+                type="button"
+                onClick={() => onSelectDate(shiftIsoDate(selectedDate, -1))}
+                aria-label="اليوم السابق"
+                title="اليوم السابق"
+                className="relative min-h-[40px] min-w-[28px] sm:min-w-[40px] after:content-[''] after:absolute after:-inset-x-1.5 after:inset-y-0 inline-flex items-center justify-center rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer shrink-0"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+
+              <label className="relative flex-1 min-w-0 min-h-[40px] inline-flex items-center justify-center cursor-pointer px-0.5">
+                <span className="text-[11px] sm:text-[13px] font-bold text-[var(--text-primary)] tabular-nums whitespace-nowrap truncate">
+                  {shortArabicDate}
+                </span>
+                <input
+                  type="date"
+                  value={selectedDate}
+                  onChange={(e) => {
+                    if (e.target.value) onSelectDate(e.target.value);
+                  }}
+                  aria-label="اختر تاريخاً محدداً لاستقبال العميد"
+                  className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={() => onSelectDate(shiftIsoDate(selectedDate, 1))}
+                aria-label="اليوم التالي"
+                title="اليوم التالي"
+                className="relative min-h-[40px] min-w-[28px] sm:min-w-[40px] after:content-[''] after:absolute after:-inset-x-1.5 after:inset-y-0 inline-flex items-center justify-center rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer shrink-0"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            </div>
+
+            {receiverChipButton}
           </div>
 
-          {/* Date Bar: › ٢٩ نوفمبر ‹ (flex: 1, preserves prev/next & calendar picker) */}
-          <div className="flex-1 min-w-0 min-h-[44px] rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] flex items-center justify-between px-0.5">
-            <button
-              type="button"
-              onClick={() => onSelectDate(shiftIsoDate(selectedDate, -1))}
-              aria-label="اليوم السابق"
-              title="اليوم السابق"
-              className="relative min-h-[40px] min-w-[28px] sm:min-w-[40px] after:content-[''] after:absolute after:-inset-x-1.5 after:inset-y-0 inline-flex items-center justify-center rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer shrink-0"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-
-            <label className="relative flex-1 min-w-0 min-h-[40px] inline-flex items-center justify-center cursor-pointer px-0.5">
-              <span className="text-[11px] sm:text-[13px] font-bold text-[var(--text-primary)] tabular-nums whitespace-nowrap truncate">
-                {shortArabicDate}
-              </span>
-              <input
-                type="date"
-                value={selectedDate}
-                onChange={(e) => {
-                  if (e.target.value) onSelectDate(e.target.value);
-                }}
-                aria-label="اختر تاريخاً محدداً لاستقبال العميد"
-                className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
-              />
-            </label>
-
-            <button
-              type="button"
-              onClick={() => onSelectDate(shiftIsoDate(selectedDate, 1))}
-              aria-label="اليوم التالي"
-              title="اليوم التالي"
-              className="relative min-h-[40px] min-w-[28px] sm:min-w-[40px] after:content-[''] after:absolute after:-inset-x-1.5 after:inset-y-0 inline-flex items-center justify-center rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer shrink-0"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* Receiver Chip (Avatar ~20px + Name + ChevronDown, or Warning "اختر المستقبِل") */}
-          <button
-            type="button"
-            onClick={() => setSheetOpen(true)}
-            disabled={isSaving}
-            aria-haspopup="dialog"
-            aria-expanded={sheetOpen}
-            aria-label={
-              selectedMemberName
-                ? `مستقبِل العميد: ${selectedMemberName} — اضغط للتغيير`
-                : 'اختر مستقبِل العميد لهذا اليوم'
-            }
-            className={`min-h-[44px] rounded-full border inline-flex items-center gap-1 sm:gap-1.5 shrink-0 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-60 ${
-              selectedMemberId !== null && selectedMemberName && selectedStyle
-                ? 'ps-1.5 pe-1.5 sm:ps-2 sm:pe-2.5 bg-blue-50 dark:bg-blue-500/18 border-blue-200 dark:border-blue-400/35 text-blue-700 dark:text-blue-200 hover:bg-blue-100/80 dark:hover:bg-blue-500/25'
-                : isLoading
-                  ? 'px-2 sm:px-2.5 bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-muted)]'
-                  : 'px-2 sm:px-2.5 bg-amber-50 dark:bg-amber-500/15 border-amber-300/90 dark:border-amber-400/40 text-amber-800 dark:text-amber-200 hover:bg-amber-100/80 dark:hover:bg-amber-500/22'
-            }`}
-          >
-            {selectedMemberId !== null && selectedMemberName && selectedStyle ? (
-              <>
-                <span
-                  className={`w-5 h-5 rounded-full inline-flex items-center justify-center text-[10px] font-bold shrink-0 ring-1 ring-inset ${selectedStyle.bg} ${selectedStyle.text} ${selectedStyle.ring}`}
-                  aria-hidden="true"
-                >
-                  {selectedStyle.initial}
-                </span>
-                <span className="text-[11px] sm:text-xs font-bold whitespace-nowrap">
-                  {selectedMemberName}
-                </span>
-              </>
-            ) : isLoading ? (
-              <span className="text-[11px] sm:text-xs font-semibold whitespace-nowrap">جاري...</span>
-            ) : (
-              <span className="text-[11px] sm:text-xs font-bold whitespace-nowrap">اختر المستقبِل</span>
-            )}
-            <ChevronDown className="w-3.5 h-3.5 opacity-80 shrink-0" aria-hidden="true" />
-          </button>
+          {/* Minimal read-only hint ONLY when browsing a past day */}
+          {isPastDay && (
+            <div className="text-[11px] font-medium text-[var(--text-muted)] px-1">
+              يوم سابق · المهام للعرض فقط
+            </div>
+          )}
         </div>
-
-        {/* Minimal read-only hint ONLY when browsing a past day */}
-        {isPastDay && (
-          <div className="text-[11px] font-medium text-[var(--text-muted)] px-1">
-            يوم سابق · المهام للعرض فقط
-          </div>
-        )}
-      </div>
+      )}
 
       {/* Receiver Selection Bottom Sheet */}
       <BottomSheet

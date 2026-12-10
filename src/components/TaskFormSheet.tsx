@@ -3,7 +3,6 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { cairoToday, shiftIsoDate } from '../shared/cairoTime';
 import {
   TEAM_MEMBERS,
-  getMemberName,
   type Member,
   type TaskListType,
   type TaskLogItem,
@@ -29,6 +28,7 @@ interface TaskFormSheetProps {
   /** When converting a note to a task, pre-fills title & shows list switcher */
   initialTitle?: string;
   convertingNote?: boolean;
+  defaultTaskType?: TaskType;
   defaultWorkDate?: string;
   deanDayOwnerId?: number | null;
   deanDayLabel?: string;
@@ -61,6 +61,7 @@ export function TaskFormSheet({
   editingTask,
   initialTitle,
   convertingNote = false,
+  defaultTaskType,
   defaultWorkDate,
   deanDayOwnerId = null,
   deanDayLabel,
@@ -98,14 +99,14 @@ export function TaskFormSheet({
       } else {
         setSelectedList(list);
         setTitle(initialTitle ? initialTitle.slice(0, 220) : '');
-        setTaskType(convertingNote ? 'sudden' : 'routine');
+        setTaskType(convertingNote ? 'sudden' : (defaultTaskType ?? 'routine'));
         setIsGeneral(false);
         setOwnerId(1);
         setWorkDateValue(defaultWorkDate || todayDate);
         setRemindAt('');
       }
     }
-  }, [open, editingTask, list, initialTitle, convertingNote, defaultWorkDate, todayDate]);
+  }, [open, editingTask, list, initialTitle, convertingNote, defaultTaskType, defaultWorkDate, todayDate]);
 
   const listLabel = isDean ? 'استقبال العميد' : 'المهام اليومية';
 
@@ -302,8 +303,8 @@ export function TaskFormSheet({
             {deanDayOwnerId ? (
               <MemberChip memberId={deanDayOwnerId} compact />
             ) : (
-              <span className="text-xs font-medium text-amber-700 dark:text-amber-300">
-                غير محدد بعد — ستُسنَد تلقائياً عند اختيار مسؤول اليوم
+              <span className="text-xs font-medium text-[var(--text-muted)]">
+                اختياري — غير محدد بعد
               </span>
             )}
           </div>
@@ -429,9 +430,7 @@ export function TaskFormSheet({
             {isGeneral
               ? 'يرسل الخادم إشعاراً للفريق كله عند الموعد إذا لم تُنجز المهمة بعد.'
               : isDean
-                ? deanDayOwnerId
-                  ? `عند الموعد يُنبَّه مسؤول اليوم (${getMemberName(deanDayOwnerId, effectiveMembers)})، وبعد ساعة يُنبَّه الفريق كله.`
-                  : 'عند الموعد يُنبَّه مسؤول استقبال العميد لذلك اليوم، وبعد ساعة يُنبَّه الفريق كله.'
+                ? 'وقت اختياري للتنظيم فقط — استقبال العميد لا يرسل تنبيهات أو إشعارات.'
                 : 'عند الموعد يُنبَّه المسؤول عن المهمة، وإذا تأخرت ساعة يُنبَّه الفريق كله تلقائياً.'}
           </p>
         </div>

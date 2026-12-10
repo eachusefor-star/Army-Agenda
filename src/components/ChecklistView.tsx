@@ -2,12 +2,14 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
-  ArrowUpDown,
   Ban,
   BellRing,
+  Calendar,
   CalendarClock,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   GripVertical,
   Loader2,
   Lock,
@@ -19,6 +21,7 @@ import {
   RotateCcw,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
   Trash2,
   Users,
   X,
@@ -32,7 +35,12 @@ import {
   writeNavSessionState,
   type DailySortMode,
 } from '../lib/startupCache';
-import { formatArabicShortDate, formatCairoDateTime, toArabicNumber } from '../shared/cairoTime';
+import {
+  formatArabicShortDate,
+  formatCairoDateTime,
+  shiftIsoDate,
+  toArabicNumber,
+} from '../shared/cairoTime';
 import {
   STATUS_BADGE_TOKENS,
   isTaskOverdue,
@@ -72,12 +80,14 @@ const DAILY_SORT_OPTIONS: Array<{ id: DailySortMode; label: string; hint: string
 
 interface ChecklistViewProps {
   list: TaskListType;
+  mode?: 'daily' | 'sudden';
   title: string;
   subtitle: string;
   topSlot?: ReactNode;
   readOnlyDay?: boolean;
   viewingDate?: string;
   todayDate?: string;
+  onSelectDate?: (nextDate: string) => void;
   boundMemberId?: number | null;
   deanDayMemberId?: number | null;
   items: TaskLogItem[];
@@ -130,11 +140,13 @@ function getTaskCompletedTimestamp(item: TaskLogItem): number {
 
 export function ChecklistView({
   list,
+  mode = 'daily',
   title,
   topSlot,
   readOnlyDay = false,
   viewingDate,
   todayDate,
+  onSelectDate,
   boundMemberId = null,
   deanDayMemberId = null,
   items,
@@ -157,13 +169,18 @@ export function ChecklistView({
 }: ChecklistViewProps) {
   const { locale, getLabel } = useStatusLabels();
   const isDean = list === 'dean';
+  const isSuddenMode = !isDean && mode === 'sudden';
 
   // Restore active filters from sessionStorage (cleared on app close & logout, never across users)
   const restoredSessionRef = useRef<ReturnType<typeof readNavSessionState> | undefined>(undefined);
   if (restoredSessionRef.current === undefined) {
     restoredSessionRef.current = readNavSessionState(currentUserId ?? undefined);
   }
-  const restoredDaily = !isDean ? restoredSessionRef.current?.dailyFilters : undefined;
+  const restoredDaily = !isDean
+    ? isSuddenMode
+      ? restoredSessionRef.current?.suddenFilters
+      : restoredSessionRef.current?.dailyFilters
+    : undefined;
   const restoredDean = isDean ? restoredSessionRef.current?.deanFilters : undefined;
 
   const [filter, setFilter] = useState<StatusFilter>(() =>
@@ -174,6 +191,7 @@ export function ChecklistView({
     if (restoredDaily?.memberScope === 'all' || typeof restoredDaily?.memberScope === 'number') {
       return restoredDaily.memberScope;
     }
+    if (isSuddenMode) return 'all';
     return boundMemberId ?? 'all';
   });
   const [generalOnly, setGeneralOnly] = useState<boolean>(() =>
@@ -183,14 +201,16 @@ export function ChecklistView({
     !isDean ? (restoredDaily?.taskTypeFilter ?? 'all') : 'all'
   );
   const [sortMode, setSortMode] = useState<DailySortMode>(() => readDailySortMode());
-  const [sortMenuOpen, setSortMenuOpen] = useState(false);
-  const sortDropdownRef = useRef<HTMLDivElement>(null);
 
+  const [datePickerOpen, setDatePickerOpen] = useState(false);
   const [memberPickerOpen, setMemberPickerOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 639px)').matches : false
   );
+  const dateDropdownRef = useRef<HTMLDivElement>(null);
   const memberDropdownRef = useRef<HTMLDivElement>(null);
+  const filtersDropdownRef = useRef<HTMLDivElement>(null);
   const lastBoundMemberRef = useRef<number | null>(boundMemberId);
   const lastUserIdRef = useRef<string | null>(currentUserId);
   const userChangedScopeRef = useRef(
@@ -201,8 +221,6 @@ export function ChecklistView({
   );
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchExpanded, setSearchExpanded] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [reasonTarget, setReasonTarget] = useState<TaskLogItem | null>(null);
@@ -210,6 +228,7 @@ export function ChecklistView({
 
   const effectiveReadOnly = readOnlyDay && !isMaster;
   const isViewingFutureDay = Boolean(viewingDate && todayDate && viewingDate > todayDate);
+  const isViewingPastDay = Boolean(viewingDate && todayDate && viewingDate < todayDate);
 
   // Reset filters cleanly if authenticated user changes (never bleed state across users)
   useEffect(() => {
@@ -221,15 +240,14 @@ export function ChecklistView({
       setGeneralOnly(false);
       setTaskTypeFilter('all');
       setSearchQuery('');
-      setSearchExpanded(false);
-      setMemberScope(!isDean && boundMemberId ? boundMemberId : 'all');
+      setMemberScope(!isDean && !isSuddenMode && boundMemberId ? boundMemberId : 'all');
       userChangedScopeRef.current = false;
     }
-  }, [currentUserId, boundMemberId, isDean]);
+  }, [currentUserId, boundMemberId, isDean, isSuddenMode]);
 
-  // Sync default member scope to logged-in user on initial hydration or account switch
+  // Sync default member scope to logged-in user on initial hydration or account switch (Daily mode only)
   useEffect(() => {
-    if (isDean) return;
+    if (isDean || isSuddenMode) return;
     if (boundMemberId !== lastBoundMemberRef.current) {
       const prevBound = lastBoundMemberRef.current;
       lastBoundMemberRef.current = boundMemberId;
@@ -241,7 +259,7 @@ export function ChecklistView({
         userChangedScopeRef.current = false;
       }
     }
-  }, [boundMemberId, isDean]);
+  }, [boundMemberId, isDean, isSuddenMode]);
 
   // Persist active filters in sessionStorage so refreshes keep the exact view
   useEffect(() => {
@@ -250,6 +268,16 @@ export function ChecklistView({
       writeNavSessionState({
         userId: currentUserId,
         deanFilters: { statusFilter: filter },
+      });
+    } else if (isSuddenMode) {
+      writeNavSessionState({
+        userId: currentUserId,
+        suddenFilters: {
+          statusFilter: filter,
+          memberScope: userChangedScopeRef.current ? memberScope : null,
+          generalOnly,
+          taskTypeFilter,
+        },
       });
     } else {
       writeNavSessionState({
@@ -262,7 +290,7 @@ export function ChecklistView({
         },
       });
     }
-  }, [currentUserId, isDean, filter, memberScope, generalOnly, taskTypeFilter]);
+  }, [currentUserId, isDean, isSuddenMode, filter, memberScope, generalOnly, taskTypeFilter]);
 
   // Responsive breakpoint listener for Desktop Dropdown vs Mobile BottomSheet
   useEffect(() => {
@@ -274,12 +302,15 @@ export function ChecklistView({
     return () => mq.removeEventListener('change', handleChange);
   }, []);
 
-  // Close desktop popovers (member dropdown & sort menu) on outside click or Escape
+  // Close desktop popovers on outside click or Escape
   useEffect(() => {
-    if ((!memberPickerOpen && !sortMenuOpen) || isMobileViewport) return;
+    if ((!datePickerOpen && !memberPickerOpen && !filtersOpen) || isMobileViewport) return;
 
     const handlePointerDown = (e: MouseEvent | TouchEvent) => {
       const target = e.target as Node;
+      if (datePickerOpen && dateDropdownRef.current && !dateDropdownRef.current.contains(target)) {
+        setDatePickerOpen(false);
+      }
       if (
         memberPickerOpen &&
         memberDropdownRef.current &&
@@ -287,14 +318,19 @@ export function ChecklistView({
       ) {
         setMemberPickerOpen(false);
       }
-      if (sortMenuOpen && sortDropdownRef.current && !sortDropdownRef.current.contains(target)) {
-        setSortMenuOpen(false);
+      if (
+        filtersOpen &&
+        filtersDropdownRef.current &&
+        !filtersDropdownRef.current.contains(target)
+      ) {
+        setFiltersOpen(false);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        setDatePickerOpen(false);
         setMemberPickerOpen(false);
-        setSortMenuOpen(false);
+        setFiltersOpen(false);
       }
     };
 
@@ -306,15 +342,7 @@ export function ChecklistView({
       document.removeEventListener('touchstart', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [memberPickerOpen, sortMenuOpen, isMobileViewport]);
-
-  useEffect(() => {
-    if (!searchExpanded) return;
-    const frame = window.requestAnimationFrame(() => {
-      searchInputRef.current?.focus();
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [searchExpanded]);
+  }, [datePickerOpen, memberPickerOpen, filtersOpen, isMobileViewport]);
 
   const nowMs = Date.now();
 
@@ -323,13 +351,19 @@ export function ChecklistView({
     [members]
   );
 
+  // Base items: in 'sudden' tab mode, show sudden + general tasks only
+  const modeBaseItems = useMemo(() => {
+    if (!isSuddenMode) return items;
+    return items.filter((item) => item.task_type === 'sudden' || Boolean(item.is_general));
+  }, [items, isSuddenMode]);
+
   // Member-scoped base list (Daily: selected member's tasks + all general tasks; Dean / All: everything)
   const memberScopedItems = useMemo(() => {
-    if (isDean || memberScope === 'all') return items;
-    return items.filter((item) => Boolean(item.is_general) || item.owner_id === memberScope);
-  }, [items, isDean, memberScope]);
+    if (isDean || memberScope === 'all') return modeBaseItems;
+    return modeBaseItems.filter((item) => Boolean(item.is_general) || item.owner_id === memberScope);
+  }, [modeBaseItems, isDean, memberScope]);
 
-  // Dynamic unfinished counts for Row 2 badges & member picker
+  // Dynamic unfinished counts for member picker & filter sheet
   const { generalOpenCount, routineOpenCount, suddenOpenCount, allTeamOpenCount, memberOpenCounts } =
     useMemo(() => {
       if (isDean) {
@@ -346,26 +380,20 @@ export function ChecklistView({
       let allOpen = 0;
       let genOpen = 0;
 
-      for (const item of items) {
+      for (const item of modeBaseItems) {
         if (!isTaskUnfinished(item)) continue;
         allOpen += 1;
 
         if (item.is_general) {
-          if (taskTypeFilter === 'all' || (item.task_type ?? 'routine') === taskTypeFilter) {
-            genOpen += 1;
-          }
+          genOpen += 1;
         } else if (item.owner_id != null) {
           memberMap.set(item.owner_id, (memberMap.get(item.owner_id) ?? 0) + 1);
         }
       }
 
-      const typeBase = generalOnly
-        ? items.filter((item) => Boolean(item.is_general))
-        : memberScopedItems;
-
       let routineOpen = 0;
       let suddenOpen = 0;
-      for (const item of typeBase) {
+      for (const item of memberScopedItems) {
         if (!isTaskUnfinished(item)) continue;
         if (item.task_type === 'sudden') {
           suddenOpen += 1;
@@ -381,11 +409,11 @@ export function ChecklistView({
         allTeamOpenCount: allOpen,
         memberOpenCounts: memberMap,
       };
-    }, [items, memberScopedItems, isDean, generalOnly, taskTypeFilter]);
+    }, [modeBaseItems, memberScopedItems, isDean]);
 
-  // Items narrowed by member scope + general-only + routine/sudden (used for Row 3 status counts & filtering)
+  // Items narrowed by member scope + general-only + routine/sudden
   const scopedItems = useMemo(() => {
-    if (isDean) return items;
+    if (isDean) return modeBaseItems;
     return memberScopedItems.filter((item) => {
       if (generalOnly && !item.is_general) return false;
       if (taskTypeFilter !== 'all' && (item.task_type ?? 'routine') !== taskTypeFilter) {
@@ -393,7 +421,7 @@ export function ChecklistView({
       }
       return true;
     });
-  }, [items, memberScopedItems, isDean, generalOnly, taskTypeFilter]);
+  }, [modeBaseItems, memberScopedItems, isDean, generalOnly, taskTypeFilter]);
 
   const counts = useMemo(() => {
     const todo = scopedItems.filter((i) => i.status === 'todo').length;
@@ -430,7 +458,7 @@ export function ChecklistView({
 
     if (isDean) return matched;
 
-    // Daily Tasks strict priority grouping + user-selectable sort inside each group:
+    // Strict priority grouping + user-selectable sort inside each group:
     // Tier 0: Unfinished General tasks
     // Tier 1: Selected Member's Unfinished tasks (or all members' unfinished personal tasks)
     // Tier 2: Completed tasks (general + personal combined) — ALWAYS at the bottom
@@ -460,9 +488,6 @@ export function ChecklistView({
         const doneDiff = getTaskCompletedTimestamp(b) - getTaskCompletedTimestamp(a);
         if (doneDiff !== 0) return doneDiff;
       } else {
-        // Default ('time') inside EVERY group (unfinished general, unfinished personal,
-        // and completed — including when all tasks are completed):
-        // tasks with a due time first (earliest first), then tasks without a time.
         const dueDiff = getTaskDueTimestamp(a) - getTaskDueTimestamp(b);
         if (dueDiff !== 0) return dueDiff;
       }
@@ -471,12 +496,19 @@ export function ChecklistView({
     });
   }, [scopedItems, items, filter, searchQuery, members, getLabel, nowMs, isDean, sortMode]);
 
+  const activeFilterCount =
+    (filter !== 'all' ? 1 : 0) +
+    (!isDean && generalOnly ? 1 : 0) +
+    (!isDean && taskTypeFilter !== 'all' ? 1 : 0) +
+    (searchQuery.trim().length > 0 ? 1 : 0) +
+    (!isDean && sortMode !== 'time' ? 1 : 0);
+
   const hasSecondaryFilters =
     filter !== 'all' ||
     (!isDean && (generalOnly || taskTypeFilter !== 'all')) ||
     searchQuery.trim().length > 0;
 
-  // Manual drag-and-drop reorder is enabled on Dean when unfiltered; Daily uses automatic 3-tier priority sorting
+  // Manual drag-and-drop reorder is enabled on Dean when unfiltered
   const canReorder = isDean && !effectiveReadOnly && !hasSecondaryFilters && items.length > 1;
 
   const handleSelectMemberScope = (next: MemberScope) => {
@@ -488,7 +520,6 @@ export function ChecklistView({
   const handleSelectSortMode = (next: DailySortMode) => {
     setSortMode(next);
     writeDailySortMode(next);
-    setSortMenuOpen(false);
   };
 
   const clearSecondaryFilters = () => {
@@ -496,7 +527,9 @@ export function ChecklistView({
     setGeneralOnly(false);
     setTaskTypeFilter('all');
     setSearchQuery('');
-    setSearchExpanded(false);
+    if (!isDean && sortMode !== 'time') {
+      handleSelectSortMode('time');
+    }
   };
 
   const openReasonModal = (item: TaskLogItem) => {
@@ -621,202 +654,93 @@ export function ChecklistView({
   const selectedMemberLabel =
     memberScope === 'all' ? 'كل الأعضاء' : getMemberName(memberScope, members);
 
-  const renderStatusAndSearchRow = (showDesktopActions: boolean) => (
-    <div className="min-h-[40px] flex items-center gap-2">
-      <AnimatePresence mode="wait" initial={false}>
-        {searchExpanded ? (
-          <motion.div
-            key={`${list}-search-expanded`}
-            initial={{ opacity: 0, scale: 0.98 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.98 }}
-            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-            className="flex-1 min-w-0 relative flex items-center"
-          >
-            <Search
-              className="w-4 h-4 text-[var(--text-muted)] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              ref={searchInputRef}
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  setSearchQuery('');
-                  setSearchExpanded(false);
-                }
-              }}
-              placeholder={`ابحث في مهام ${title}...`}
-              aria-label={`البحث في ${title}`}
-              className="w-full h-10 min-h-[40px] ps-10 pe-10 rounded-full border border-blue-400/70 dark:border-blue-500/50 bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-colors"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                setSearchQuery('');
-                setSearchExpanded(false);
-              }}
-              aria-label="إغلاق البحث"
-              className="absolute end-0 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </motion.div>
-        ) : (
-          <motion.div
-            key={`${list}-filter-chips`}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.14 }}
-            className="flex-1 min-w-0 flex items-center gap-2"
-          >
-            <div
-              className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
-              role="tablist"
-              aria-label={`تصفية مهام ${title} حسب الحالة`}
-            >
-              {statusChips.map((chip) => {
-                const active = filter === chip.id;
-                return (
-                  <button
-                    key={chip.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setFilter(chip.id)}
-                    className="min-h-[40px] py-1 inline-flex items-center shrink-0 cursor-pointer active:scale-[0.97] transition-transform"
-                  >
-                    <span
-                      className={`h-8 px-3 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap border transition-colors ${
-                        active
-                          ? 'bg-blue-600/12 dark:bg-blue-500/20 text-blue-700 dark:text-blue-200 border-blue-300 dark:border-blue-400/45'
-                          : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-default)] hover:border-slate-300 dark:hover:border-slate-600'
-                      }`}
-                    >
-                      <bdi dir={chip.isEnglishStatus ? 'ltr' : 'rtl'}>{chip.label}</bdi>
-                      <span className="tabular-nums font-bold opacity-90">
-                        {toArabicNumber(chip.count)}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+  const tomorrowDate = todayDate ? shiftIsoDate(todayDate, 1) : '';
+  const dateTriggerLabel = !viewingDate
+    ? 'اليوم'
+    : viewingDate === todayDate
+      ? 'اليوم'
+      : viewingDate === tomorrowDate
+        ? 'غدًا'
+        : formatArabicShortDate(viewingDate);
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              {/* Compact Sort Icon Button in Daily filter row (no extra row) */}
-              {!isDean && (
-                <div ref={sortDropdownRef} className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setSortMenuOpen((prev) => !prev)}
-                    aria-haspopup="listbox"
-                    aria-expanded={sortMenuOpen}
-                    aria-label={`ترتيب المهام: ${DAILY_SORT_OPTIONS.find((o) => o.id === sortMode)?.label ?? 'بالوقت'}`}
-                    title={`ترتيب: ${DAILY_SORT_OPTIONS.find((o) => o.id === sortMode)?.label ?? 'بالوقت'}`}
-                    className={`relative min-h-[40px] min-w-[40px] h-10 w-10 rounded-full border shrink-0 inline-flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
-                      sortMode !== 'time'
-                        ? 'bg-blue-600/12 dark:bg-blue-500/20 border-blue-300 dark:border-blue-400/45 text-blue-700 dark:text-blue-200'
-                        : 'bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
-                    }`}
-                  >
-                    <ArrowUpDown className="w-4 h-4" />
-                    {sortMode !== 'time' && (
-                      <span
-                        className="absolute top-1.5 end-1.5 w-1.5 h-1.5 rounded-full bg-blue-600 dark:bg-blue-400"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </button>
+  const renderDatePickerBody = () => {
+    if (!viewingDate || !todayDate || !onSelectDate) return null;
+    const isToday = viewingDate === todayDate;
+    const isTomorrow = viewingDate === tomorrowDate;
 
-                  {/* Desktop Anchored Sort Popover */}
-                  <AnimatePresence>
-                    {sortMenuOpen && !isMobileViewport && (
-                      <motion.div
-                        initial={{ opacity: 0, y: -4, scale: 0.98 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={{ opacity: 0, y: -4, scale: 0.98 }}
-                        transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-                        className="absolute end-0 top-full mt-1.5 w-56 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-xl shadow-black/25 p-1.5 z-40"
-                        role="listbox"
-                        aria-label="خيارات ترتيب المهام"
-                      >
-                        {DAILY_SORT_OPTIONS.map((option) => {
-                          const selected = sortMode === option.id;
-                          return (
-                            <button
-                              key={option.id}
-                              type="button"
-                              role="option"
-                              aria-selected={selected}
-                              onClick={() => handleSelectSortMode(option.id)}
-                              className={`w-full min-h-[40px] px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs font-bold transition-colors cursor-pointer ${
-                                selected
-                                  ? 'bg-blue-600/12 dark:bg-blue-500/20 text-blue-700 dark:text-blue-200'
-                                  : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
-                              }`}
-                            >
-                              <span>{option.label}</span>
-                              {selected && (
-                                <Check className="w-3.5 h-3.5 text-blue-600 dark:text-blue-300 shrink-0" />
-                              )}
-                            </button>
-                          );
-                        })}
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
-              )}
-
-              {/* Circular Search Trigger Button */}
-              <button
-                type="button"
-                onClick={() => setSearchExpanded(true)}
-                aria-label={`بحث في مهام ${title}`}
-                title="بحث"
-                className={`min-h-[40px] min-w-[40px] h-10 w-10 rounded-full border shrink-0 inline-flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
-                  searchQuery.trim()
-                    ? 'bg-blue-600/12 dark:bg-blue-500/20 border-blue-300 dark:border-blue-400/45 text-blue-700 dark:text-blue-200'
-                    : 'bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
-                }`}
-              >
-                <Search className="w-4 h-4" />
-              </button>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Desktop-only compact Voice + Add Task actions */}
-      {showDesktopActions && !effectiveReadOnly && (
-        <div className="hidden sm:inline-flex items-center gap-1.5 shrink-0">
-          {onVoiceClick && (
-            <button
-              type="button"
-              onClick={onVoiceClick}
-              aria-label="إضافة مهمة بالصوت"
-              title="إضافة بالصوت"
-              className="min-h-[40px] min-w-[40px] h-10 w-10 inline-flex items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-blue-50 dark:hover:bg-blue-500/15 text-[var(--text-secondary)] hover:text-blue-600 dark:hover:text-blue-400 active:scale-95 transition-all cursor-pointer"
-            >
-              <Mic className="w-4 h-4" />
-            </button>
-          )}
+    return (
+      <div className="space-y-3">
+        <div className="grid grid-cols-2 gap-2" role="group" aria-label="اختيار سريع لليوم">
           <button
             type="button"
-            onClick={onAddClick}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] h-10 px-3.5 rounded-full bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-xs shadow-xs active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
+            onClick={() => {
+              onSelectDate(todayDate);
+              setDatePickerOpen(false);
+            }}
+            className={`min-h-[42px] rounded-xl text-xs font-bold border transition-all cursor-pointer active:scale-[0.98] ${
+              isToday
+                ? 'bg-blue-600 dark:bg-blue-500 text-white border-transparent shadow-xs'
+                : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
+            }`}
           >
-            <Plus className="w-4 h-4" />
-            <span>مهمة جديدة</span>
+            اليوم
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onSelectDate(tomorrowDate);
+              setDatePickerOpen(false);
+            }}
+            className={`min-h-[42px] rounded-xl text-xs font-bold border transition-all cursor-pointer active:scale-[0.98] ${
+              isTomorrow
+                ? 'bg-blue-600 dark:bg-blue-500 text-white border-transparent shadow-xs'
+                : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            غدًا
           </button>
         </div>
-      )}
-    </div>
-  );
+
+        <div className="min-h-[44px] rounded-xl bg-[var(--bg-subtle)]/70 border border-[var(--border-default)] flex items-center justify-between px-1">
+          <button
+            type="button"
+            onClick={() => onSelectDate(shiftIsoDate(viewingDate, -1))}
+            aria-label="اليوم السابق"
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] active:scale-95 transition-all cursor-pointer"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+
+          <label className="relative flex-1 min-w-0 min-h-[40px] inline-flex items-center justify-center cursor-pointer px-2">
+            <span className="text-sm font-bold text-[var(--text-primary)] tabular-nums truncate">
+              {formatArabicShortDate(viewingDate)}
+            </span>
+            <input
+              type="date"
+              value={viewingDate}
+              onChange={(e) => {
+                if (e.target.value) {
+                  onSelectDate(e.target.value);
+                  setDatePickerOpen(false);
+                }
+              }}
+              aria-label="اختر تاريخاً محدداً"
+              className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+            />
+          </label>
+
+          <button
+            type="button"
+            onClick={() => onSelectDate(shiftIsoDate(viewingDate, 1))}
+            aria-label="اليوم التالي"
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] active:scale-95 transition-all cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   const renderMemberPickerOptions = (compactPopover: boolean) => (
     <div className={compactPopover ? 'py-1' : 'space-y-1.5'} role="listbox" aria-label="اختر العضو">
@@ -913,56 +837,286 @@ export function ChecklistView({
     </div>
   );
 
-  return (
-    <section aria-label={title} className="space-y-2.5 sm:space-y-3">
-      {isDean ? (
-        /* Compact Sticky 2-Row Dean Bar (Row 1: Date & Receiver · Row 2: ~32px Filter Chips + Expandable Search) */
-        <div className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] lg:top-0 z-20 -mx-2.5 sm:-mx-6 lg:-mx-10 px-2.5 sm:px-6 lg:px-10 pt-1.5 pb-2 bg-[var(--bg-canvas)]/92 backdrop-blur-md border-b border-[var(--border-subtle)] space-y-2 no-print">
-          {topSlot}
-          {renderStatusAndSearchRow(true)}
+  const renderFiltersPanelBody = () => (
+    <div className="space-y-4">
+      {/* Search Box */}
+      <div>
+        <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+          البحث
+        </label>
+        <div className="relative flex items-center">
+          <Search
+            className="w-4 h-4 text-[var(--text-muted)] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={`ابحث في ${title}...`}
+            aria-label={`البحث في ${title}`}
+            className="w-full min-h-[42px] ps-9 pe-9 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 text-sm text-[var(--text-primary)] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/35 focus:border-blue-500 transition-colors"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="مسح البحث"
+              className="absolute end-1 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
-      ) : (
-        /* Compact Sticky 3-Row Daily Bar (Row 1: Date · Row 2: Member Selector + عامة/روتينية/مفاجئة Badges · Row 3: Status + Search) */
-        <div className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] lg:top-0 z-20 -mx-2.5 sm:-mx-6 lg:-mx-10 px-2.5 sm:px-6 lg:px-10 pt-1.5 pb-2 bg-[var(--bg-canvas)]/92 backdrop-blur-md border-b border-[var(--border-subtle)] space-y-1.5 no-print">
-          {/* Row 1: Today|Tomorrow + Flex Date Bar (+ Desktop Voice & Add actions) */}
-          <div className="flex items-start sm:items-center gap-2">
-            <div className="flex-1 min-w-0">{topSlot}</div>
-            {!effectiveReadOnly && (
-              <div className="hidden sm:inline-flex items-center gap-1.5 shrink-0">
-                {onVoiceClick && (
-                  <button
-                    type="button"
-                    onClick={onVoiceClick}
-                    aria-label="إضافة مهمة بالصوت"
-                    title="إضافة بالصوت"
-                    className="min-h-[40px] min-w-[40px] h-10 w-10 inline-flex items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-blue-50 dark:hover:bg-blue-500/15 text-[var(--text-secondary)] hover:text-blue-600 dark:hover:text-blue-400 active:scale-95 transition-all cursor-pointer"
-                  >
-                    <Mic className="w-4 h-4" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={onAddClick}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[40px] h-10 px-3.5 rounded-full bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-xs shadow-xs active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>مهمة جديدة</span>
-                </button>
-              </div>
-            )}
-          </div>
+      </div>
 
-          {/* Row 2: Member Scope Dropdown Trigger + عامة (Red Badge) + روتينية + مفاجئة */}
-          <div className="flex items-center gap-1.5 sm:gap-2 min-h-[44px]">
-            {/* Member Scope Trigger + Anchored Desktop Dropdown Popover */}
-            <div ref={memberDropdownRef} className="relative shrink-0 pt-1">
+      {/* Status Filter */}
+      <div>
+        <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+          الحالة
+        </span>
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="تصفية حسب الحالة">
+          {statusChips.map((chip) => {
+            const active = filter === chip.id;
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setFilter(chip.id)}
+                className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 transition-all cursor-pointer active:scale-[0.97] ${
+                  active
+                    ? 'bg-blue-600/12 dark:bg-blue-500/20 text-blue-700 dark:text-blue-200 border-blue-400/60'
+                    : 'bg-[var(--bg-subtle)]/65 text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <bdi dir={chip.isEnglishStatus ? 'ltr' : 'rtl'}>{chip.label}</bdi>
+                <span className="tabular-nums opacity-80">{toArabicNumber(chip.count)}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Type & Scope Filters (Daily & Sudden modes) */}
+      {!isDean && (
+        <div>
+          <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+            النوع
+          </span>
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="تصفية حسب النوع">
+            <button
+              type="button"
+              aria-pressed={!generalOnly && taskTypeFilter === 'all'}
+              onClick={() => {
+                setGeneralOnly(false);
+                setTaskTypeFilter('all');
+              }}
+              className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer active:scale-[0.97] ${
+                !generalOnly && taskTypeFilter === 'all'
+                  ? 'bg-blue-600/12 dark:bg-blue-500/20 text-blue-700 dark:text-blue-200 border-blue-400/60'
+                  : 'bg-[var(--bg-subtle)]/65 text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              الكل
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={generalOnly}
+              onClick={() => setGeneralOnly((prev) => !prev)}
+              className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 transition-all cursor-pointer active:scale-[0.97] ${
+                generalOnly
+                  ? 'bg-red-600 text-white border-red-600 dark:bg-red-500 dark:border-red-400'
+                  : 'bg-[var(--bg-subtle)]/65 text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <span>عامة فقط</span>
+              {generalOpenCount > 0 && (
+                <span className="tabular-nums opacity-85">{toArabicNumber(generalOpenCount)}</span>
+              )}
+            </button>
+
+            {!isSuddenMode && (
               <button
                 type="button"
-                onClick={() => setMemberPickerOpen((prev) => !prev)}
+                aria-pressed={taskTypeFilter === 'routine'}
+                onClick={() =>
+                  setTaskTypeFilter((prev) => (prev === 'routine' ? 'all' : 'routine'))
+                }
+                className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 transition-all cursor-pointer active:scale-[0.97] ${
+                  taskTypeFilter === 'routine'
+                    ? 'bg-blue-600/12 dark:bg-blue-500/20 text-blue-700 dark:text-blue-200 border-blue-400/60'
+                    : 'bg-[var(--bg-subtle)]/65 text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <span>روتينية</span>
+                {routineOpenCount > 0 && (
+                  <span className="tabular-nums opacity-80">{toArabicNumber(routineOpenCount)}</span>
+                )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              aria-pressed={taskTypeFilter === 'sudden'}
+              onClick={() =>
+                setTaskTypeFilter((prev) => (prev === 'sudden' ? 'all' : 'sudden'))
+              }
+              className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 transition-all cursor-pointer active:scale-[0.97] ${
+                taskTypeFilter === 'sudden'
+                  ? 'bg-amber-500/15 dark:bg-amber-500/22 text-amber-800 dark:text-amber-200 border-amber-400/75'
+                  : 'bg-[var(--bg-subtle)]/65 text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <span>مفاجئة فقط</span>
+              {suddenOpenCount > 0 && (
+                <span className="tabular-nums opacity-80">{toArabicNumber(suddenOpenCount)}</span>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Sort Selector (Daily & Sudden modes) */}
+      {!isDean && (
+        <div>
+          <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+            الترتيب
+          </span>
+          <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="ترتيب المهام">
+            {DAILY_SORT_OPTIONS.map((option) => {
+              const selected = sortMode === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => handleSelectSortMode(option.id)}
+                  className={`min-h-[40px] px-2 rounded-xl text-xs font-bold border transition-all cursor-pointer active:scale-[0.97] ${
+                    selected
+                      ? 'bg-blue-600/12 dark:bg-blue-500/20 text-blue-700 dark:text-blue-200 border-blue-400/60'
+                      : 'bg-[var(--bg-subtle)]/65 text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Footer Reset / Done Row */}
+      <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
+        {activeFilterCount > 0 ? (
+          <button
+            type="button"
+            onClick={() => {
+              clearSecondaryFilters();
+              setFiltersOpen(false);
+            }}
+            className="min-h-[40px] px-3 rounded-xl text-xs font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/12 cursor-pointer"
+          >
+            إعادة ضبط الكل
+          </button>
+        ) : (
+          <span className="text-[11px] text-[var(--text-muted)]">
+            {toArabicNumber(filteredItems.length)} مهمة ظاهرة
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={() => setFiltersOpen(false)}
+          className="min-h-[40px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 text-white text-xs font-bold cursor-pointer active:scale-[0.98]"
+        >
+          عرض النتائج
+        </button>
+      </div>
+    </div>
+  );
+
+  // Build concise human-readable active filter summary items ONLY when secondary filters are active
+  const activeSummaryParts: string[] = [];
+  if (filter !== 'all') activeSummaryParts.push(getLabel(filter));
+  if (!isDean && generalOnly) activeSummaryParts.push('عامة فقط');
+  if (!isDean && taskTypeFilter === 'routine') activeSummaryParts.push('روتينية');
+  if (!isDean && taskTypeFilter === 'sudden') activeSummaryParts.push('مفاجئة فقط');
+  if (!isDean && sortMode !== 'time') {
+    const sortLabel = DAILY_SORT_OPTIONS.find((o) => o.id === sortMode)?.label;
+    if (sortLabel) activeSummaryParts.push(`ترتيب: ${sortLabel}`);
+  }
+  if (searchQuery.trim()) activeSummaryParts.push(`«${searchQuery.trim()}»`);
+
+  return (
+    <section aria-label={title} className="space-y-2.5 sm:space-y-3">
+      {/* =====================================================================
+          SINGLE SLIM STICKY TOOLBAR (~44px): Date · Member/Receiver · Filters (+ Desktop Actions)
+         ===================================================================== */}
+      <div className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] lg:top-0 z-20 -mx-2.5 sm:-mx-6 lg:-mx-10 px-2.5 sm:px-6 lg:px-10 py-2 bg-[var(--bg-canvas)]/92 backdrop-blur-md border-b border-[var(--border-subtle)] space-y-1.5 no-print">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-h-[40px]">
+          {/* 1. Compact Date Trigger */}
+          {viewingDate && todayDate && onSelectDate && (
+            <div ref={dateDropdownRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setDatePickerOpen((prev) => !prev);
+                  setMemberPickerOpen(false);
+                  setFiltersOpen(false);
+                }}
+                aria-haspopup="dialog"
+                aria-expanded={datePickerOpen}
+                aria-label={`التاريخ: ${dateTriggerLabel}`}
+                className={`min-h-[40px] h-10 px-2.5 sm:px-3 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap ${
+                  viewingDate !== todayDate
+                    ? 'bg-blue-600/12 dark:bg-blue-500/18 text-blue-700 dark:text-blue-200 border-blue-300 dark:border-blue-400/45'
+                    : 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-default)] hover:border-slate-300 dark:hover:border-slate-600'
+                }`}
+              >
+                <Calendar className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" aria-hidden="true" />
+                <span className="tabular-nums">{dateTriggerLabel}</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 opacity-75 shrink-0 transition-transform duration-150 ${
+                    datePickerOpen ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              <AnimatePresence>
+                {datePickerOpen && !isMobileViewport && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -4, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                    transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                    className="absolute start-0 top-full mt-1.5 w-64 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-xl shadow-black/25 p-3 z-40"
+                  >
+                    {renderDatePickerBody()}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          )}
+
+          {/* 2. Member Selector (Daily / Sudden) OR Compact Receiver Chip (Dean) */}
+          {isDean ? (
+            <div className="shrink-0">{topSlot}</div>
+          ) : (
+            <div ref={memberDropdownRef} className="relative min-w-0 shrink">
+              <button
+                type="button"
+                onClick={() => {
+                  setMemberPickerOpen((prev) => !prev);
+                  setDatePickerOpen(false);
+                  setFiltersOpen(false);
+                }}
                 aria-haspopup="listbox"
                 aria-expanded={memberPickerOpen}
                 aria-label={`عرض مهام: ${selectedMemberLabel}`}
-                className={`min-h-[40px] h-10 ps-2 pe-2.5 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 max-w-[132px] sm:max-w-[190px] active:scale-[0.97] transition-all cursor-pointer ${
+                className={`min-h-[40px] h-10 ps-2 pe-2.5 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 max-w-[145px] sm:max-w-[190px] active:scale-[0.97] transition-all cursor-pointer ${
                   memberScope !== 'all'
                     ? 'bg-blue-600/12 dark:bg-blue-500/18 text-blue-700 dark:text-blue-200 border-blue-300 dark:border-blue-400/45'
                     : 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-default)] hover:border-slate-300 dark:hover:border-slate-600'
@@ -987,7 +1141,6 @@ export function ChecklistView({
                 />
               </button>
 
-              {/* Desktop Anchored Dropdown Popover */}
               <AnimatePresence>
                 {memberPickerOpen && !isMobileViewport && (
                   <motion.div
@@ -1002,108 +1155,117 @@ export function ChecklistView({
                 )}
               </AnimatePresence>
             </div>
+          )}
 
-            {/* Quick Type & General Filters with Floating Top-Corner Circular Unfinished Badges */}
-            <div
-              className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto no-scrollbar pt-2 pb-0.5 ps-0.5 pe-2"
-              role="group"
-              aria-label="تصفية سريعة للمهام العامة والروتينية والمفاجئة"
+          {/* 3. Compact Filters & Search Button */}
+          <div ref={filtersDropdownRef} className="relative ms-auto shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setFiltersOpen((prev) => !prev);
+                setDatePickerOpen(false);
+                setMemberPickerOpen(false);
+              }}
+              aria-haspopup="dialog"
+              aria-expanded={filtersOpen}
+              aria-label={
+                activeFilterCount > 0
+                  ? `فلاتر وبحث (${toArabicNumber(activeFilterCount)} نشطة)`
+                  : 'فلاتر وبحث'
+              }
+              className={`relative min-h-[40px] h-10 px-3 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap ${
+                activeFilterCount > 0
+                  ? 'bg-blue-600/12 dark:bg-blue-500/20 border-blue-300 dark:border-blue-400/50 text-blue-700 dark:text-blue-200'
+                  : 'bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+              }`}
             >
-              {/* عامة (General Tasks — Red Circular Badge when open > 0) */}
-              <button
-                type="button"
-                aria-pressed={generalOnly}
-                onClick={() => setGeneralOnly((prev) => !prev)}
-                className={`relative min-h-[40px] h-10 px-3 rounded-full text-xs font-bold border inline-flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-[0.97] transition-all cursor-pointer ${
-                  generalOnly
-                    ? 'bg-red-600 text-white border-red-600 dark:bg-red-500 dark:border-red-400 shadow-xs'
-                    : generalOpenCount > 0
-                      ? 'bg-red-500/10 dark:bg-red-500/12 text-red-700 dark:text-red-300 border-red-300/80 dark:border-red-500/45 hover:bg-red-500/15'
-                      : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-default)] hover:border-slate-300 dark:hover:border-slate-600'
-                }`}
-              >
-                <span>عامة</span>
-                {generalOpenCount > 0 && (
-                  <span
-                    aria-label={`${toArabicNumber(generalOpenCount)} مهام عامة غير منجزة`}
-                    className={`absolute -top-1.5 -end-1.5 min-w-[19px] h-[19px] px-1 rounded-full text-[10px] font-extrabold tabular-nums inline-flex items-center justify-center ring-2 ring-[var(--bg-canvas)] shadow-xs leading-none ${
-                      generalOnly
-                        ? 'bg-white text-red-600 dark:bg-slate-950 dark:text-red-400'
-                        : 'bg-red-600 text-white'
-                    }`}
-                  >
-                    {generalOpenCount > 99 ? '+٩٩' : toArabicNumber(generalOpenCount)}
-                  </span>
-                )}
-              </button>
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>فلاتر</span>
+              {activeFilterCount > 0 && (
+                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-blue-600 dark:bg-blue-500 text-white text-[10px] font-extrabold tabular-nums inline-flex items-center justify-center">
+                  {toArabicNumber(activeFilterCount)}
+                </span>
+              )}
+            </button>
 
-              {/* روتينية (Routine Tasks) */}
-              <button
-                type="button"
-                aria-pressed={taskTypeFilter === 'routine'}
-                onClick={() =>
-                  setTaskTypeFilter((prev) => (prev === 'routine' ? 'all' : 'routine'))
-                }
-                className={`relative min-h-[40px] h-10 px-3 rounded-full text-xs font-bold border inline-flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-[0.97] transition-all cursor-pointer ${
-                  taskTypeFilter === 'routine'
-                    ? 'bg-blue-600/14 dark:bg-blue-500/22 text-blue-700 dark:text-blue-200 border-blue-400/70 dark:border-blue-400/50'
-                    : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-default)] hover:border-slate-300 dark:hover:border-slate-600'
-                }`}
-              >
-                <span>روتينية</span>
-                {routineOpenCount > 0 && (
-                  <span
-                    aria-label={`${toArabicNumber(routineOpenCount)} مهام روتينية غير منجزة`}
-                    className={`absolute -top-1.5 -end-1.5 min-w-[19px] h-[19px] px-1 rounded-full text-[10px] font-extrabold tabular-nums inline-flex items-center justify-center ring-2 ring-[var(--bg-canvas)] leading-none ${
-                      taskTypeFilter === 'routine'
-                        ? 'bg-blue-600 dark:bg-blue-500 text-white'
-                        : 'bg-slate-700 dark:bg-slate-200 text-white dark:text-slate-900'
-                    }`}
-                  >
-                    {routineOpenCount > 99 ? '+٩٩' : toArabicNumber(routineOpenCount)}
-                  </span>
-                )}
-              </button>
-
-              {/* مفاجئة (Sudden Tasks) */}
-              <button
-                type="button"
-                aria-pressed={taskTypeFilter === 'sudden'}
-                onClick={() =>
-                  setTaskTypeFilter((prev) => (prev === 'sudden' ? 'all' : 'sudden'))
-                }
-                className={`relative min-h-[40px] h-10 px-3 rounded-full text-xs font-bold border inline-flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-[0.97] transition-all cursor-pointer ${
-                  taskTypeFilter === 'sudden'
-                    ? 'bg-amber-500/15 dark:bg-amber-500/22 text-amber-800 dark:text-amber-200 border-amber-400/75 dark:border-amber-400/50'
-                    : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-default)] hover:border-slate-300 dark:hover:border-slate-600'
-                }`}
-              >
-                <span>مفاجئة</span>
-                {suddenOpenCount > 0 && (
-                  <span
-                    aria-label={`${toArabicNumber(suddenOpenCount)} مهام مفاجئة غير منجزة`}
-                    className={`absolute -top-1.5 -end-1.5 min-w-[19px] h-[19px] px-1 rounded-full text-[10px] font-extrabold tabular-nums inline-flex items-center justify-center ring-2 ring-[var(--bg-canvas)] leading-none ${
-                      taskTypeFilter === 'sudden'
-                        ? 'bg-amber-500 text-white'
-                        : 'bg-amber-600/90 dark:bg-amber-500/90 text-white'
-                    }`}
-                  >
-                    {suddenOpenCount > 99 ? '+٩٩' : toArabicNumber(suddenOpenCount)}
-                  </span>
-                )}
-              </button>
-            </div>
+            {/* Desktop Anchored Filters & Search Popover */}
+            <AnimatePresence>
+              {filtersOpen && !isMobileViewport && (
+                <motion.div
+                  initial={{ opacity: 0, y: -4, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                  transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                  className="absolute end-0 top-full mt-1.5 w-80 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-xl shadow-black/25 p-4 z-40"
+                >
+                  {renderFiltersPanelBody()}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
-          {/* Row 3: Compact Status Chips + Circular Expandable Search */}
-          {renderStatusAndSearchRow(false)}
+          {/* 4. Desktop-only Voice + Add Task actions inline on the same single row */}
+          {!effectiveReadOnly && (
+            <div className="hidden sm:inline-flex items-center gap-1.5 shrink-0">
+              {onVoiceClick && (
+                <button
+                  type="button"
+                  onClick={onVoiceClick}
+                  aria-label="إضافة مهمة بالصوت"
+                  title="إضافة بالصوت"
+                  className="min-h-[40px] min-w-[40px] h-10 w-10 inline-flex items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-blue-50 dark:hover:bg-blue-500/15 text-[var(--text-secondary)] hover:text-blue-600 dark:hover:text-blue-400 active:scale-95 transition-all cursor-pointer"
+                >
+                  <Mic className="w-4 h-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onAddClick}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] h-10 px-3.5 rounded-full bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-xs shadow-xs active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>مهمة جديدة</span>
+              </button>
+            </div>
+          )}
         </div>
-      )}
+
+        {/* Optional slim active-filter strip ONLY when user narrowed results */}
+        {activeSummaryParts.length > 0 && (
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)] px-1">
+            <span className="truncate font-medium">
+              التصفية: {activeSummaryParts.join(' · ')}
+            </span>
+            <button
+              type="button"
+              onClick={clearSecondaryFilters}
+              className="shrink-0 font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+            >
+              مسح
+            </button>
+          </div>
+        )}
+
+        {/* Minimal contextual day note ONLY when viewing a past or future day */}
+        {isViewingFutureDay && viewingDate && (
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300 px-1">
+            <CalendarClock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>مهام مجدولة ليوم {formatArabicShortDate(viewingDate)} · لا تُحسب ضمن إنجاز اليوم</span>
+          </div>
+        )}
+        {isViewingPastDay && (
+          <div className="text-[11px] font-medium text-[var(--text-muted)] px-1">
+            {isMaster && !isDean
+              ? 'يوم سابق · يمكنك التعديل بصلاحية Master أو مراجعة التقرير'
+              : 'يوم سابق · المهام للعرض فقط'}
+          </div>
+        )}
+      </div>
 
       {/* Task List */}
       {isLoading ? (
         <SkeletonCards count={4} />
-      ) : items.length === 0 ? (
+      ) : modeBaseItems.length === 0 ? (
         isPreparingDay ? (
           <div
             role="status"
@@ -1132,6 +1294,14 @@ export function ChecklistView({
               </button>
             )}
           </div>
+        ) : isSuddenMode ? (
+          <EmptyState
+            variant="tasks"
+            title="لا توجد مهام مفاجئة أو عامة اليوم"
+            description="أي مهمة مفاجئة أو مهمة عامة للفريق ستظهر هنا تلقائياً بشارة واضحة."
+            actionLabel={!effectiveReadOnly ? 'إضافة مهمة مفاجئة' : undefined}
+            onAction={!effectiveReadOnly ? onAddClick : undefined}
+          />
         ) : isViewingFutureDay ? (
           <EmptyState
             variant="tasks"
@@ -1144,7 +1314,7 @@ export function ChecklistView({
           <EmptyState
             variant="tasks"
             title="لا توجد مهام مسجلة في هذا اليوم"
-            description="الأيام السابقة للعرض فقط، ويمكنك مراجعة ملخصها الكامل من شاشة تقرير أمس."
+            description="الأيام السابقة للعرض فقط، ويمكنك مراجعة ملخصها الكامل من شاشة التقرير."
           />
         ) : (
           <EmptyState
@@ -1532,7 +1702,7 @@ export function ChecklistView({
                                   compact={isDean}
                                 />
                               ) : isDean ? (
-                                <span className="text-xs font-medium text-amber-700 dark:text-amber-300">
+                                <span className="text-xs font-medium text-[var(--text-muted)]">
                                   مسؤول اليوم غير محدد
                                 </span>
                               ) : null}
@@ -1650,55 +1820,39 @@ export function ChecklistView({
         </div>
       )}
 
+      {/* Mobile Date Picker Bottom Sheet */}
+      {viewingDate && todayDate && onSelectDate && (
+        <BottomSheet
+          open={datePickerOpen && isMobileViewport}
+          onClose={() => setDatePickerOpen(false)}
+          title="اختيار اليوم"
+          subtitle="انتقل بين اليوم وغدًا أو أي تاريخ آخر"
+        >
+          {renderDatePickerBody()}
+        </BottomSheet>
+      )}
+
       {/* Mobile Member Scope Selector Bottom Sheet */}
       {!isDean && (
         <BottomSheet
           open={memberPickerOpen && isMobileViewport}
           onClose={() => setMemberPickerOpen(false)}
           title="عرض مهام"
-          subtitle="اختر عضواً أو كل الأعضاء لتحديث القائمة والعدادات"
+          subtitle="اختر عضواً أو كل الأعضاء لتحديث القائمة"
         >
           {renderMemberPickerOptions(false)}
         </BottomSheet>
       )}
 
-      {/* Mobile Daily Sort Options Bottom Sheet */}
-      {!isDean && (
-        <BottomSheet
-          open={sortMenuOpen && isMobileViewport}
-          onClose={() => setSortMenuOpen(false)}
-          title="ترتيب المهام"
-          subtitle="تبقى المهام غير المنجزة أولاً والمنجزة في الأسفل دائماً"
-        >
-          <div className="space-y-1.5" role="listbox" aria-label="خيارات ترتيب المهام">
-            {DAILY_SORT_OPTIONS.map((option) => {
-              const selected = sortMode === option.id;
-              return (
-                <button
-                  key={option.id}
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  onClick={() => handleSelectSortMode(option.id)}
-                  className={`w-full min-h-[48px] px-3.5 py-2.5 rounded-xl flex items-center justify-between gap-3 text-start transition-colors cursor-pointer ${
-                    selected
-                      ? 'bg-blue-600/12 dark:bg-blue-500/20 text-blue-700 dark:text-blue-200'
-                      : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold">{option.label}</div>
-                    <div className="text-xs text-[var(--text-muted)] mt-0.5">{option.hint}</div>
-                  </div>
-                  {selected && (
-                    <Check className="w-4 h-4 text-blue-600 dark:text-blue-300 shrink-0" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </BottomSheet>
-      )}
+      {/* Mobile Filters & Search Bottom Sheet */}
+      <BottomSheet
+        open={filtersOpen && isMobileViewport}
+        onClose={() => setFiltersOpen(false)}
+        title="الفلاتر والبحث"
+        subtitle={`تصفية وترتيب ${title}`}
+      >
+        {renderFiltersPanelBody()}
+      </BottomSheet>
 
       {/* Optional Reason Note Bottom Sheet */}
       <BottomSheet

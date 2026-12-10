@@ -138,8 +138,10 @@ export default async function handler(
     }> = [];
 
     for (const row of claimed) {
-      const tab = row.list === 'dean' ? 'dean' : 'daily';
-      const sectionLabel = tab === 'dean' ? 'استقبال العميد' : 'المهام اليومية';
+      // Dean Reception is optional and must never trigger alarms or push notifications
+      if (row.list === 'dean') continue;
+      const tab = 'daily';
+      const sectionLabel = 'المهام اليومية';
       const deepUrl = `/?tab=${tab}&day=${encodeURIComponent(row.log_date)}&task=${encodeURIComponent(row.task_id)}`;
       const ownerName =
         row.owner_id != null

@@ -49,13 +49,6 @@ interface AdminActionDbRow {
   created_at: string;
 }
 
-interface DeanDayAssignmentDbRow {
-  day: string;
-  member_id: number | null;
-  set_by: string | null;
-  updated_at: string;
-}
-
 interface NotificationEventBody {
   entityType?: 'task' | 'note' | 'dean_day_assignment';
   entityId?: string;
@@ -68,17 +61,6 @@ interface NotificationEventBody {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-function formatArabicDayServer(isoDate: string): string {
-  const [y, m, d] = isoDate.split('-').map(Number);
-  if (!y || !m || !d) return isoDate;
-  return new Intl.DateTimeFormat('ar-EG', {
-    timeZone: 'UTC',
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-  }).format(new Date(Date.UTC(y, m - 1, d, 12)));
-}
 
 function extractMentionedUserIds(
   text: string,
@@ -154,6 +136,12 @@ export default async function handler(
       return;
     }
 
+    // Dean Reception is optional and silent — never send assignment or alarm notifications
+    if (payload.entityType === 'dean_day_assignment') {
+      sendJson(res, 200, { ok: true, created: 0, pushed: 0 });
+      return;
+    }
+
     const srHeaders = {
       apikey: cfg.serviceRoleKey,
       Authorization: `Bearer ${cfg.serviceRoleKey}`,
@@ -218,9 +206,15 @@ export default async function handler(
         return;
       }
 
+      // Dean Reception tasks are completely silent — never create notifications or push alerts
+      if (taskRow.list === 'dean') {
+        sendJson(res, 200, { ok: true, created: 0, pushed: 0 });
+        return;
+      }
+
       const taskTitle = (taskRow.title || '').trim().slice(0, 200);
-      const listTab = taskRow.list === 'dean' ? 'dean' : 'daily';
-      const sectionLabel = listTab === 'dean' ? 'استقبال العميد' : 'المهام اليومية';
+      const listTab = 'daily';
+      const sectionLabel = 'المهام اليومية';
       const deepUrl = `/?tab=${listTab}&task=${encodeURIComponent(taskRow.id)}`;
 
       if (payload.action === 'completed') {
@@ -229,31 +223,8 @@ export default async function handler(
           sendJson(res, 200, { ok: true, created: 0, pushed: 0 });
           return;
         }
-        // Resolve authoritative assignee (for Dean tasks, read the day's assignment from Postgres)
-        let effectiveOwnerId: number | null = taskRow.owner_id;
-        if (taskRow.list === 'dean') {
-          const targetDay =
-            typeof payload.logDate === 'string' && ISO_DATE_RE.test(payload.logDate)
-              ? payload.logDate
-              : new Intl.DateTimeFormat('en-CA', {
-                  timeZone: 'Africa/Cairo',
-                  year: 'numeric',
-                  month: '2-digit',
-                  day: '2-digit',
-                }).format(new Date());
-          const dayRes = await fetch(
-            `${cfg.origin}/rest/v1/dean_day_assignments?day=eq.${encodeURIComponent(targetDay)}&select=member_id&limit=1`,
-            { headers: srHeaders }
-          ).catch(() => null);
-          if (dayRes && dayRes.ok) {
-            const dayRows = (await dayRes.json().catch(() => [])) as Array<{ member_id: number | null }>;
-            if (dayRows[0]) {
-              effectiveOwnerId = dayRows[0].member_id;
-            }
-          }
-        }
         // Notify ONLY the originally assigned user (if different from completer)
-        const assignee = effectiveOwnerId ? members.find((m) => m.id === effectiveOwnerId) : null;
+        const assignee = taskRow.owner_id ? members.find((m) => m.id === taskRow.owner_id) : null;
         if (assignee?.auth_user_id && assignee.auth_user_id !== auth.userId) {
           notifiedRecipients.add(assignee.auth_user_id);
           notificationsToInsert.push({
@@ -309,13 +280,11 @@ export default async function handler(
           });
         }
       } else {
-        // 1. Targeted Assignment notification -> Daily tasks ONLY (Dean list sends ONE day-level
-        //    notification when dean_day_assignments changes, never one per task)
+        // 1. Targeted Assignment notification -> Daily tasks ONLY
         const ownerChanged =
-          taskRow.list === 'daily' &&
-          (payload.action === 'created' ||
-            (typeof payload.previousOwnerId === 'number' &&
-              taskRow.owner_id !== payload.previousOwnerId));
+          payload.action === 'created' ||
+          (typeof payload.previousOwnerId === 'number' &&
+            taskRow.owner_id !== payload.previousOwnerId);
 
         if (ownerChanged && taskRow.owner_id !== null) {
           const assignee = members.find((m) => m.id === taskRow.owner_id);
@@ -489,98 +458,6 @@ export default async function handler(
             }
           })
         );
-      }
-    } else if (payload.entityType === 'dean_day_assignment' && payload.day) {
-      const targetDay = payload.day;
-      // Read authoritative dean_day_assignments row + latest audit record directly from Postgres
-      const [assignRes, auditRes] = await Promise.all([
-        fetch(
-          `${cfg.origin}/rest/v1/dean_day_assignments?day=eq.${encodeURIComponent(targetDay)}&select=day,member_id,set_by,updated_at&limit=1`,
-          { headers: srHeaders }
-        ),
-        fetch(
-          `${cfg.origin}/rest/v1/admin_actions?action=eq.set_dean_day_assignment&master_user_id=eq.${encodeURIComponent(auth.userId)}&order=created_at.desc&limit=5&select=id,old_values,new_values,created_at`,
-          { headers: srHeaders }
-        ).catch(() => null),
-      ]);
-
-      if (!assignRes.ok) {
-        sendJson(res, 500, { ok: false, error: 'Failed to verify day assignment.' });
-        return;
-      }
-
-      const assignRows = (await assignRes.json()) as DeanDayAssignmentDbRow[];
-      const assignRow = assignRows[0];
-      if (!assignRow || assignRow.set_by !== auth.userId) {
-        sendJson(res, 200, { ok: true, created: 0, pushed: 0 });
-        return;
-      }
-
-      const auditRows =
-        auditRes && auditRes.ok
-          ? ((await auditRes.json().catch(() => [])) as AdminActionDbRow[])
-          : [];
-      const matchingAudit = auditRows.find(
-        (a) =>
-          a.new_values?.day === targetDay &&
-          Date.now() - Date.parse(a.created_at) <= 2 * 60 * 1000
-      );
-
-      if (!matchingAudit) {
-        sendJson(res, 200, { ok: true, created: 0, pushed: 0 });
-        return;
-      }
-
-      const newMemberId = assignRow.member_id;
-      const oldMemberId =
-        typeof matchingAudit.old_values?.member_id === 'number'
-          ? matchingAudit.old_values.member_id
-          : null;
-
-      if (newMemberId === oldMemberId) {
-        sendJson(res, 200, { ok: true, created: 0, pushed: 0 });
-        return;
-      }
-
-      const arabicDay = formatArabicDayServer(targetDay);
-      const deepUrl = `/?tab=dean&day=${encodeURIComponent(targetDay)}`;
-      const newMember = newMemberId ? members.find((m) => m.id === newMemberId) : null;
-      const oldMember = oldMemberId ? members.find((m) => m.id === oldMemberId) : null;
-
-      // 1. ONE notification to the newly assigned person (never notify self)
-      if (newMember?.auth_user_id && newMember.auth_user_id !== auth.userId) {
-        notifiedRecipients.add(newMember.auth_user_id);
-        notificationsToInsert.push({
-          user_id: newMember.auth_user_id,
-          type: 'assignment',
-          title: 'استقبال العميد',
-          body: `أنت المسؤول عن استقبال العميد يوم ${arabicDay} — حدّده ${actorLabel}`,
-          url: deepUrl,
-          entity_type: 'dean_day_assignment',
-          entity_id: targetDay,
-          created_by: auth.userId,
-        });
-      }
-
-      // 2. ONE notification to the replaced previous person (never notify self)
-      if (
-        oldMember?.auth_user_id &&
-        oldMember.auth_user_id !== auth.userId &&
-        !notifiedRecipients.has(oldMember.auth_user_id)
-      ) {
-        notifiedRecipients.add(oldMember.auth_user_id);
-        notificationsToInsert.push({
-          user_id: oldMember.auth_user_id,
-          type: 'assignment',
-          title: 'تغيير مسؤول استقبال العميد',
-          body: newMember
-            ? `تم تغيير مسؤول استقبال العميد يوم ${arabicDay} إلى ${newMember.name} (بواسطة ${actorLabel})`
-            : `تم إلغاء تعيين مسؤول استقبال العميد يوم ${arabicDay} (بواسطة ${actorLabel})`,
-          url: deepUrl,
-          entity_type: 'dean_day_assignment',
-          entity_id: targetDay,
-          created_by: auth.userId,
-        });
       }
     }
 

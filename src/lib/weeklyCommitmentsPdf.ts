@@ -24,20 +24,22 @@ const RENDER_DPI = 240;
 const MM_TO_PX = RENDER_DPI / 25.4;
 const PT_TO_PX = RENDER_DPI / 72;
 
-const FONT_FAMILY = '"IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif';
+const FONT_FAMILY =
+  '"Times New Roman", Times, "Simplified Arabic", "Traditional Arabic", Georgia, serif';
 
 const COLORS = {
   pageBg: '#FFFFFF',
-  accent: '#1E3A5F',
-  ink: '#0F172A',
-  muted: '#334155',
-  headerFill: '#EEF2F6',
+  accent: '#0F172A',
+  ink: '#000000',
+  muted: '#1E293B',
+  headerFill: '#E2E8F0',
   bandEven: '#FFFFFF',
-  bandOdd: '#F8FAFC',
-  borderOuter: '#CBD5E1',
-  borderHeader: '#94A3B8',
-  borderDay: '#CBD5E1',
-  borderSubRow: '#E2E8F0',
+  bandOdd: '#F1F5F9',
+  borderOuter: '#0F172A',
+  borderHeader: '#0F172A',
+  borderCol: '#334155',
+  borderDay: '#334155',
+  borderSubRow: '#94A3B8',
 } as const;
 
 function wrapArabicText(
@@ -133,14 +135,14 @@ function renderScheduleToCanvas(
   const contentWidth = contentRight - contentLeft;
   const contentBottom = heightPx - marginPx;
 
-  // Typography metrics (matched to CSS A4 sheet — clear at 40–50 cm viewing distance)
-  const titleFont = `700 ${24 * PT_TO_PX}px ${FONT_FAMILY}`;
-  const periodFont = `600 ${15 * PT_TO_PX}px ${FONT_FAMILY}`;
-  const thFont = `700 ${19 * PT_TO_PX}px ${FONT_FAMILY}`;
-  const dayNameFont = `700 ${20 * PT_TO_PX}px ${FONT_FAMILY}`;
-  const dayDateFont = `600 ${15 * PT_TO_PX}px ${FONT_FAMILY}`;
-  const bodyTitleFont = `600 ${19 * PT_TO_PX}px ${FONT_FAMILY}`;
-  const bodyTimeFont = `700 ${20 * PT_TO_PX}px ${FONT_FAMILY}`;
+  // Typography metrics (Times New Roman, high legibility at 40–50 cm viewing distance)
+  const titleFont = `700 ${26 * PT_TO_PX}px ${FONT_FAMILY}`;
+  const periodFont = `700 ${16 * PT_TO_PX}px ${FONT_FAMILY}`;
+  const thFont = `700 ${20 * PT_TO_PX}px ${FONT_FAMILY}`;
+  const dayNameFont = `700 ${21 * PT_TO_PX}px ${FONT_FAMILY}`;
+  const dayDateFont = `700 ${16 * PT_TO_PX}px ${FONT_FAMILY}`;
+  const bodyTitleFont = `700 ${20 * PT_TO_PX}px ${FONT_FAMILY}`;
+  const bodyTimeFont = `700 ${21 * PT_TO_PX}px ${FONT_FAMILY}`;
 
   // ---------------------------------------------------------------------------
   // 1. Header
@@ -148,14 +150,14 @@ function renderScheduleToCanvas(
   const centerX = widthPx / 2;
   let cursorY = marginPx;
 
-  const titleLineH = 24 * PT_TO_PX * 1.25;
+  const titleLineH = 26 * PT_TO_PX * 1.22;
   ctx.font = titleFont;
   ctx.fillStyle = COLORS.accent;
   ctx.textAlign = 'center';
   ctx.fillText('جدول الالتزامات الأسبوعية', centerX, cursorY + titleLineH * 0.5);
   cursorY += titleLineH + 1.2 * MM_TO_PX;
 
-  const periodLineH = 15 * PT_TO_PX * 1.3;
+  const periodLineH = 16 * PT_TO_PX * 1.28;
   ctx.font = periodFont;
   ctx.fillStyle = COLORS.muted;
   ctx.textAlign = 'center';
@@ -164,7 +166,7 @@ function renderScheduleToCanvas(
 
   // Header accent divider
   ctx.strokeStyle = COLORS.accent;
-  ctx.lineWidth = Math.max(2, 1.5 * (RENDER_DPI / 96));
+  ctx.lineWidth = Math.max(3, 2 * (RENDER_DPI / 96));
   ctx.beginPath();
   ctx.moveTo(contentLeft, cursorY);
   ctx.lineTo(contentRight, cursorY);
@@ -190,19 +192,19 @@ function renderScheduleToCanvas(
   const xDayLeft = xTitleRight;
   const xDayRight = contentRight;
 
-  const theadH = 13.5 * MM_TO_PX;
+  const theadH = 14 * MM_TO_PX;
   const availableBodyH = Math.max(100, tableHeight - theadH);
 
   // ---------------------------------------------------------------------------
   // 3. Measure natural row heights & water-fill to exact 100% page height
   // ---------------------------------------------------------------------------
   const titlePadX = 3.6 * MM_TO_PX;
-  const rowPadY = 1.8 * MM_TO_PX;
-  const bodyLineH = 19 * PT_TO_PX * 1.32;
-  const dayNameLineH = 20 * PT_TO_PX * 1.22;
-  const dayDateLineH = 15 * PT_TO_PX * 1.2;
+  const rowPadY = 2.0 * MM_TO_PX;
+  const bodyLineH = 20 * PT_TO_PX * 1.3;
+  const dayNameLineH = 21 * PT_TO_PX * 1.2;
+  const dayDateLineH = 16 * PT_TO_PX * 1.18;
   const dayGapPx = 1.0 * MM_TO_PX;
-  const minDayCellH = dayNameLineH + dayGapPx + dayDateLineH + 3.6 * MM_TO_PX;
+  const minDayCellH = dayNameLineH + dayGapPx + dayDateLineH + 4.0 * MM_TO_PX;
   const maxTitleTextW = titleColW - titlePadX * 2;
 
   ctx.font = bodyTitleFont;
@@ -292,9 +294,9 @@ function renderScheduleToCanvas(
   // ---------------------------------------------------------------------------
   // 5. Draw Alternating Day Bands, Horizontal Rules & Row Contents
   // ---------------------------------------------------------------------------
-  const thinLine = Math.max(1, 0.75 * (RENDER_DPI / 96));
-  const stdLine = Math.max(1.5, 1.0 * (RENDER_DPI / 96));
-  const headerRule = Math.max(2, 1.5 * (RENDER_DPI / 96));
+  const thinLine = Math.max(1.5, 1.0 * (RENDER_DPI / 96));
+  const stdLine = Math.max(2.5, 1.5 * (RENDER_DPI / 96));
+  const headerRule = Math.max(3.5, 2.0 * (RENDER_DPI / 96));
 
   let rowY = tableTop + theadH;
   const rowTops: number[] = [];
@@ -381,9 +383,9 @@ function renderScheduleToCanvas(
   }
 
   // ---------------------------------------------------------------------------
-  // 6. Crisp Vertical Column Dividers, Header Rule & Outer Frame
+  // 6. Crisp Vertical Column Dividers, Header Rule & Bold Outer Frame
   // ---------------------------------------------------------------------------
-  ctx.strokeStyle = COLORS.borderOuter;
+  ctx.strokeStyle = COLORS.borderCol;
   ctx.lineWidth = stdLine;
 
   // Vertical dividers (full table height)
@@ -404,7 +406,7 @@ function renderScheduleToCanvas(
 
   // Outer table rectangle
   ctx.strokeStyle = COLORS.borderOuter;
-  ctx.lineWidth = stdLine;
+  ctx.lineWidth = headerRule;
   ctx.strokeRect(contentLeft, tableTop, contentWidth, tableHeight);
 
   return canvas;
@@ -513,13 +515,9 @@ export async function downloadWeeklyCommitmentsPdf(
   weekStartSaturday: string,
   dayGroups: WeekDayGroup[]
 ): Promise<{ fileName: string }> {
-  // Ensure self-hosted IBM Plex Sans Arabic faces (400/500/600/700) are ready before drawing
+  // Wait for document fonts so Times New Roman / system serif metrics are ready
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     await document.fonts.ready;
-    await Promise.all([
-      document.fonts.load('600 19pt "IBM Plex Sans Arabic"'),
-      document.fonts.load('700 20pt "IBM Plex Sans Arabic"'),
-    ]).catch(() => {});
   }
 
   const canvas = renderScheduleToCanvas(weekStartSaturday, dayGroups);

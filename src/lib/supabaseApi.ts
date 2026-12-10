@@ -823,12 +823,6 @@ export const supabaseApi = {
 
     if (error) throw translateSupabaseError(error);
 
-    // Trigger ONE targeted notification for the day-level assignment change (never self)
-    await triggerServerNotificationEvent({
-      entityType: 'dean_day_assignment',
-      day,
-    });
-
     return { ok: true, day, member_id: memberId };
   },
 
@@ -956,11 +950,13 @@ export const supabaseApi = {
 
     if (createdLogRes.error) throw translateSupabaseError(createdLogRes.error);
 
-    await triggerServerNotificationEvent({
-      entityType: 'task',
-      entityId: taskRow.id,
-      action: 'created',
-    });
+    if (payload.list !== 'dean') {
+      await triggerServerNotificationEvent({
+        entityType: 'task',
+        entityId: taskRow.id,
+        action: 'created',
+      });
+    }
 
     const resolvedOwnerId =
       createdLogRes.data && createdLogRes.data.owner_id != null
@@ -1052,7 +1048,7 @@ export const supabaseApi = {
 
     if (error) throw translateSupabaseError(error);
 
-    if (updatedRow) {
+    if (updatedRow && updatedRow.list !== 'dean') {
       await triggerServerNotificationEvent({
         entityType: 'task',
         entityId: taskId,
@@ -1181,29 +1177,32 @@ export const supabaseApi = {
           status: nextStatus,
         };
 
-    // Targeted notification #1: Someone other than the assignee completed the task -> notify assignee ONLY
-    if (current.status !== 'done' && nextStatus === 'done') {
-      await triggerServerNotificationEvent({
-        entityType: 'task',
-        entityId: taskId,
-        action: 'completed',
-        logDate: payload.log_date,
-      });
-    }
+    // Targeted notifications for Daily tasks ONLY (Dean Reception is always silent)
+    if (current.list !== 'dean') {
+      // Targeted notification #1: Someone other than the assignee completed the task -> notify assignee ONLY
+      if (current.status !== 'done' && nextStatus === 'done') {
+        await triggerServerNotificationEvent({
+          entityType: 'task',
+          entityId: taskId,
+          action: 'completed',
+          logDate: payload.log_date,
+        });
+      }
 
-    // Targeted notification #2: Master Admin reopened another user's done task -> notify original completer ONLY
-    if (
-      current.status === 'done' &&
-      nextStatus !== 'done' &&
-      current.completed_by &&
-      actorUserId &&
-      current.completed_by !== actorUserId
-    ) {
-      await triggerServerNotificationEvent({
-        entityType: 'task',
-        entityId: taskId,
-        action: 'admin_reopened',
-      });
+      // Targeted notification #2: Master Admin reopened another user's done task -> notify original completer ONLY
+      if (
+        current.status === 'done' &&
+        nextStatus !== 'done' &&
+        current.completed_by &&
+        actorUserId &&
+        current.completed_by !== actorUserId
+      ) {
+        await triggerServerNotificationEvent({
+          entityType: 'task',
+          entityId: taskId,
+          action: 'admin_reopened',
+        });
+      }
     }
 
     return mappedUpdated;

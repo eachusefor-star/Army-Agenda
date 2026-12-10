@@ -16,6 +16,7 @@ import {
   GraduationCap,
   Languages,
   LogOut,
+  Menu,
   Mic,
   Moon,
   Plus,
@@ -25,14 +26,15 @@ import {
   ShieldCheck,
   StickyNote,
   Sun,
+  X,
+  Zap,
 } from 'lucide-react';
-import { MotionConfig } from 'motion/react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Toaster, toast } from 'sonner';
 import { AuthGate } from './components/AuthGate';
 import { BottomSheet } from './components/BottomSheet';
 import { ChecklistView } from './components/ChecklistView';
-import { DailyDayHeader } from './components/DailyDayHeader';
 import { DeanDayHeader } from './components/DeanDayHeader';
 import { MemberLinkGate } from './components/MemberLinkGate';
 import { NotesView } from './components/NotesView';
@@ -150,6 +152,7 @@ function getInitialTabFromUrlOrSession(sessionTab?: ActiveTab): ActiveTab {
   if (
     param === 'dean' ||
     param === 'daily' ||
+    param === 'sudden' ||
     param === 'notes' ||
     param === 'report' ||
     param === 'history' ||
@@ -255,6 +258,7 @@ function AgendaApp() {
   const [deleteOverrideTarget, setDeleteOverrideTarget] = useState<TaskLogItem | null>(null);
   const [notifSheetOpen, setNotifSheetOpen] = useState(false);
   const [auditSheetOpen, setAuditSheetOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [voiceSheetContext, setVoiceSheetContext] = useState<VoiceSourceContext | null>(null);
 
   // Purely cosmetic post-login welcome overlay state (never delays or blocks entering the app)
@@ -275,6 +279,15 @@ function AgendaApp() {
       });
     });
   }, []);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
 
   // Auth status query — hydrated instantly from user-scoped startup cache (if local Supabase session matches),
   // and ALWAYS immediately re-verified live via getUser() in the background (initialDataUpdatedAt: 0).
@@ -343,6 +356,7 @@ function AgendaApp() {
     setDeleteOverrideTarget(null);
     setNotifSheetOpen(false);
     setAuditSheetOpen(false);
+    setMobileMenuOpen(false);
     setVoiceSheetContext(null);
     setHighlightedNoteId(null);
     setNotesUnreadCutoff(null);
@@ -503,17 +517,19 @@ function AgendaApp() {
       if (
         param === 'dean' ||
         param === 'daily' ||
+        param === 'sudden' ||
         param === 'notes' ||
         param === 'report' ||
-        param === 'history'
+        param === 'history' ||
+        param === 'commitments'
       ) {
         setActiveTab(param);
       }
       const dayParam = parsed.searchParams.get('day');
       if (dayParam && isValidIsoDate(dayParam)) {
-        if (param === 'daily') {
+        if (param === 'daily' || param === 'sudden') {
           setDailySelectedDate(dayParam);
-        } else {
+        } else if (param === 'dean') {
           setDeanSelectedDate(dayParam);
         }
       }
@@ -674,7 +690,6 @@ function AgendaApp() {
     writeStartupNoteReadState(currentUserId, noteReadStateQuery.data);
   }, [currentUserId, noteReadStateQuery.data, noteReadStateQuery.isFetchedAfterMount]);
 
-  const todayDeanTasks = dayQuery.data?.dean ?? [];
   const todayDailyTasks = dayQuery.data?.daily ?? [];
   const dayMembers = dayQuery.data?.members ?? [];
   const dayProfiles = dayQuery.data?.profiles ?? [];
@@ -693,10 +708,8 @@ function AgendaApp() {
   const notes = notesQuery.data?.notes ?? [];
   const notesLastReadAt = noteReadStateQuery.data?.last_read_at ?? null;
 
-  // Overall progress ring counts ONLY today's work day, excluding cancelled tasks & future tasks
-  const allTodayActiveTasks = [...todayDeanTasks, ...todayDailyTasks].filter(
-    (t) => t.status !== 'cancelled'
-  );
+  // Overall progress ring counts ONLY today's Daily Tasks (Dean Reception is optional and silent)
+  const allTodayActiveTasks = todayDailyTasks.filter((t) => t.status !== 'cancelled');
   const totalTodayCount = allTodayActiveTasks.length;
   const totalTodayDone = allTodayActiveTasks.filter((t) => t.status === 'done').length;
 
@@ -1374,7 +1387,24 @@ function AgendaApp() {
   const activeMemberStyle = boundMemberId ? MEMBER_STYLES[boundMemberId] : null;
   const activeUserInitial = activeUserDisplayName.trim().charAt(0) || '؟';
 
-  const currentTaskList: TaskListType = activeTab === 'daily' ? 'daily' : 'dean';
+  const currentTaskList: TaskListType = activeTab === 'dean' ? 'dean' : 'daily';
+
+  const myDailyOpenCount = viewingDailyTasks.filter((t) => {
+    if (t.status !== 'todo' && t.status !== 'doing') return false;
+    if (boundMemberId == null) return true;
+    return Boolean(t.is_general) || t.owner_id === boundMemberId;
+  }).length;
+
+  const suddenGeneralOpenCount = viewingDailyTasks.filter(
+    (t) =>
+      (t.status === 'todo' || t.status === 'doing') &&
+      (t.task_type === 'sudden' || Boolean(t.is_general))
+  ).length;
+
+  const deanOpenCount = deanTasks.filter(
+    (t) => t.status === 'todo' || t.status === 'doing'
+  ).length;
+
   const unreadNotesCount = (() => {
     if (activeTab === 'notes') return 0;
     const otherNotes = notes.filter((n) => {
@@ -1404,159 +1434,236 @@ function AgendaApp() {
     setTaskSheetOpen(true);
   };
 
-  const navItems: Array<{
-    id: ActiveTab;
+  const handleSelectTab = (tab: ActiveTab) => {
+    setActiveTab(tab);
+    setMobileMenuOpen(false);
+  };
+
+  const bottomNavItems: Array<{
+    id: 'daily' | 'sudden';
     label: string;
-    mobileLabel: string;
-    icon: typeof GraduationCap;
+    icon: typeof CheckSquare;
     badge?: number;
+    urgentBadge?: boolean;
   }> = [
     {
-      id: 'dean',
-      label: 'استقبال العميد',
-      mobileLabel: 'استقبال العميد',
-      icon: GraduationCap,
-      badge: deanTasks.filter((t) => t.status !== 'done' && t.status !== 'cancelled').length,
-    },
-    {
       id: 'daily',
-      label: 'المهام اليومية',
-      mobileLabel: 'المهام اليومية',
+      label: 'المهام',
       icon: CheckSquare,
-      badge: viewingDailyTasks.filter((t) => t.status !== 'done' && t.status !== 'cancelled')
-        .length,
+      badge: myDailyOpenCount,
     },
     {
-      id: 'notes',
-      label: 'ملاحظات',
-      mobileLabel: 'ملاحظات',
-      icon: StickyNote,
-      badge: unreadNotesCount,
+      id: 'sudden',
+      label: 'المفاجئة',
+      icon: Zap,
+      badge: suddenGeneralOpenCount,
+      urgentBadge: true,
     },
   ];
 
-  return (
-    <div className="min-h-dvh w-full overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col lg:flex-row">
-      {/* =====================================================================
-          DESKTOP RIGHT-SIDE SIDEBAR (RTL)
-         ===================================================================== */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-72 lg:shrink-0 border-e border-[var(--border-default)] bg-[var(--bg-surface)] sticky top-0 h-dvh overflow-hidden no-print">
-        <div className="shrink-0 p-5 pb-4 border-b border-[var(--border-default)]">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-blue-600 dark:bg-blue-500 text-white shadow-sm shadow-blue-600/25 flex items-center justify-center shrink-0">
-                <svg width="20" height="20" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-                  <rect x="4" y="5" width="20" height="19" rx="4" stroke="currentColor" strokeWidth="2.2" />
-                  <path d="M9 3V7M19 3V7M4 11H24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                  <path
-                    d="M10 17L13 20L18.5 14.5"
-                    stroke="currentColor"
-                    strokeWidth="2.2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </div>
-              <span className="text-xl font-bold tracking-tight whitespace-nowrap text-[var(--text-primary)]">
-                أجندة اليوم
-              </span>
-            </div>
-          </div>
+  const activeScreenTitle: string | null =
+    activeTab === 'sudden'
+      ? 'المهام المفاجئة والعامة'
+      : activeTab === 'notes'
+        ? 'الملاحظات'
+        : activeTab === 'dean'
+          ? 'استقبال العميد'
+          : activeTab === 'commitments'
+            ? 'الالتزامات الأسبوعية'
+            : activeTab === 'report'
+              ? 'التقرير'
+              : activeTab === 'history'
+                ? 'التصدير والسجل'
+                : null;
 
-          {/* Cairo Date + Overall Progress Summary Card */}
-          <div className="mt-4 rounded-2xl bg-[var(--bg-subtle)]/80 dark:bg-slate-800/60 border border-[var(--border-default)] p-3 flex items-center gap-3">
-            <ProgressRing
-              completed={totalTodayDone}
-              total={totalTodayCount}
-              size={46}
-              strokeWidth={4.5}
-              label="إنجاز اليوم الكلي"
-            />
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-bold text-[var(--text-primary)] truncate">
-                {arabicTodayLabel}
-              </div>
-              <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5 truncate">
-                أُنجز {toArabicNumber(totalTodayDone)} من {toArabicNumber(totalTodayCount)} مهمة
-              </div>
+  const renderSidebarBody = (isDrawer: boolean) => (
+    <>
+      <div className="shrink-0 p-4 sm:p-5 pb-3.5 border-b border-[var(--border-default)]">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-blue-600 dark:bg-blue-500 text-white shadow-sm shadow-blue-600/25 flex items-center justify-center shrink-0">
+              <svg width="20" height="20" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+                <rect x="4" y="5" width="20" height="19" rx="4" stroke="currentColor" strokeWidth="2.2" />
+                <path d="M9 3V7M19 3V7M4 11H24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                <path
+                  d="M10 17L13 20L18.5 14.5"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </div>
+            <span className="text-xl font-bold tracking-tight whitespace-nowrap text-[var(--text-primary)]">
+              أجندة اليوم
+            </span>
+          </div>
+          {isDrawer && (
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-label="إغلاق القائمة"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          )}
+        </div>
+
+        {/* Cairo Date + Daily Progress Summary Card */}
+        <div className="mt-3.5 rounded-2xl bg-[var(--bg-subtle)]/80 dark:bg-slate-800/60 border border-[var(--border-default)] p-3 flex items-center gap-3">
+          <ProgressRing
+            completed={totalTodayDone}
+            total={totalTodayCount}
+            size={44}
+            strokeWidth={4.5}
+            label="إنجاز مهام اليوم"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-bold text-[var(--text-primary)] truncate">
+              {arabicTodayLabel}
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5 truncate">
+              أُنجز {toArabicNumber(totalTodayDone)} من {toArabicNumber(totalTodayCount)} مهمة
             </div>
           </div>
         </div>
+      </div>
 
-        {/* Navigation Links */}
-        <nav className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-1" aria-label="التنقل الرئيسي">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center justify-between gap-3 active:scale-[0.99] transition-all cursor-pointer ${
-                  active
-                    ? 'bg-blue-600/10 dark:bg-blue-500/18 text-blue-700 dark:text-blue-300'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <span className="flex items-center gap-3 whitespace-nowrap">
-                  <Icon className="w-[18px] h-[18px] shrink-0" />
-                  <span>{item.label}</span>
-                </span>
-                {typeof item.badge === 'number' && item.badge > 0 && (
-                  <span
-                    className={`min-w-[22px] h-5 px-1.5 rounded-full text-[11px] font-bold tabular-nums inline-flex items-center justify-center ${
-                      active
+      {/* Primary Navigation Links */}
+      <nav className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-1" aria-label="التنقل الرئيسي">
+        {bottomNavItems.map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleSelectTab(item.id)}
+              className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center justify-between gap-3 active:scale-[0.99] transition-all cursor-pointer ${
+                active
+                  ? item.urgentBadge
+                    ? 'bg-red-500/12 dark:bg-red-500/18 text-red-700 dark:text-red-300'
+                    : 'bg-blue-600/10 dark:bg-blue-500/18 text-blue-700 dark:text-blue-300'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <span className="flex items-center gap-3 whitespace-nowrap">
+                <Icon className="w-[18px] h-[18px] shrink-0" />
+                <span>{item.id === 'daily' ? 'المهام اليومية' : 'المهام المفاجئة'}</span>
+              </span>
+              {typeof item.badge === 'number' && item.badge > 0 && (
+                <span
+                  className={`min-w-[22px] h-5 px-1.5 rounded-full text-[11px] font-bold tabular-nums inline-flex items-center justify-center ${
+                    item.urgentBadge
+                      ? 'bg-red-600 text-white'
+                      : active
                         ? 'bg-blue-600 dark:bg-blue-500 text-white'
                         : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
-                    }`}
-                  >
-                    {toArabicNumber(item.badge)}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-
-          <div className="pt-3 mt-3 border-t border-[var(--border-default)] space-y-1">
-            <button
-              type="button"
-              onClick={() => setActiveTab('commitments')}
-              className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 active:scale-[0.99] transition-all cursor-pointer ${
-                activeTab === 'commitments'
-                  ? 'bg-blue-600/10 dark:bg-blue-500/18 text-blue-700 dark:text-blue-300'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <CalendarRange className="w-[18px] h-[18px] shrink-0" />
-              <span className="whitespace-nowrap">الالتزامات الأسبوعية</span>
+                  }`}
+                >
+                  {toArabicNumber(item.badge)}
+                </span>
+              )}
             </button>
+          );
+        })}
 
-            <button
-              type="button"
-              onClick={() =>
-                setActiveTab((curr) => (curr === 'report' || curr === 'history' ? curr : 'report'))
-              }
-              className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 active:scale-[0.99] transition-all cursor-pointer ${
-                activeTab === 'report' || activeTab === 'history'
-                  ? 'bg-blue-600/10 dark:bg-blue-500/18 text-blue-700 dark:text-blue-300'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <ClipboardCheck className="w-[18px] h-[18px] shrink-0" />
-              <span className="whitespace-nowrap">التقرير والتصدير</span>
-            </button>
-          </div>
-        </nav>
+        <div className="pt-3 mt-3 border-t border-[var(--border-default)] space-y-1">
+          <button
+            type="button"
+            onClick={() => handleSelectTab('commitments')}
+            className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 active:scale-[0.99] transition-all cursor-pointer ${
+              activeTab === 'commitments'
+                ? 'bg-blue-600/10 dark:bg-blue-500/18 text-blue-700 dark:text-blue-300'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <CalendarRange className="w-[18px] h-[18px] shrink-0" />
+            <span className="whitespace-nowrap">الالتزامات الأسبوعية</span>
+          </button>
 
-        {/* Footer Controls (always pinned at bottom of sidebar) */}
-        <div className="shrink-0 w-full p-3.5 border-t border-[var(--border-default)] space-y-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              handleSelectTab(activeTab === 'report' || activeTab === 'history' ? activeTab : 'report')
+            }
+            className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 active:scale-[0.99] transition-all cursor-pointer ${
+              activeTab === 'report' || activeTab === 'history'
+                ? 'bg-blue-600/10 dark:bg-blue-500/18 text-blue-700 dark:text-blue-300'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <ClipboardCheck className="w-[18px] h-[18px] shrink-0" />
+            <span className="whitespace-nowrap">التقرير والتصدير</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* Bottom Secondary Quick Icons (Dean Reception & Notes) + Footer Controls */}
+      <div className="shrink-0 w-full p-3.5 border-t border-[var(--border-default)] space-y-2">
+        {/* Compact 2-Icon Quick Access Row: Notes (with unread badge) & Dean Reception (quiet optional indicator) */}
+        <div className="grid grid-cols-2 gap-2" role="group" aria-label="أقسام إضافية">
+          <button
+            type="button"
+            onClick={() => handleSelectTab('notes')}
+            title="الملاحظات"
+            aria-label={
+              unreadNotesCount > 0
+                ? `الملاحظات (${toArabicNumber(unreadNotesCount)} جديدة)`
+                : 'الملاحظات'
+            }
+            className={`relative min-h-[44px] px-2.5 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer ${
+              activeTab === 'notes'
+                ? 'bg-blue-600/12 dark:bg-blue-500/20 border-blue-400/60 text-blue-700 dark:text-blue-300'
+                : 'bg-[var(--bg-subtle)]/75 border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+            }`}
+          >
+            <StickyNote className="w-4 h-4 shrink-0" />
+            <span className="truncate">الملاحظات</span>
+            {unreadNotesCount > 0 && (
+              <span className="absolute -top-1.5 -end-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-orange-600 text-white text-[10px] font-extrabold tabular-nums inline-flex items-center justify-center ring-2 ring-[var(--bg-surface)]">
+                {unreadNotesCount > 9 ? '+٩' : toArabicNumber(unreadNotesCount)}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSelectTab('dean')}
+            title="استقبال العميد"
+            aria-label={
+              deanOpenCount > 0
+                ? `استقبال العميد (${toArabicNumber(deanOpenCount)} عناصر)`
+                : 'استقبال العميد'
+            }
+            className={`relative min-h-[44px] px-2.5 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer ${
+              activeTab === 'dean'
+                ? 'bg-blue-600/12 dark:bg-blue-500/20 border-blue-400/60 text-blue-700 dark:text-blue-300'
+                : 'bg-[var(--bg-subtle)]/75 border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+            }`}
+          >
+            <GraduationCap className="w-4 h-4 shrink-0" />
+            <span className="truncate">العميد</span>
+            {deanOpenCount > 0 && activeTab !== 'dean' && (
+              <span
+                className="w-2 h-2 rounded-full bg-blue-500/80 shrink-0"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+        </div>
+
+        <div className="space-y-1 pt-1 border-t border-[var(--border-subtle)]">
           <PWAInstallButton variant="sidebar" />
 
           <button
             type="button"
-            onClick={() => setNotifSheetOpen(true)}
-            className="w-full min-h-[44px] px-3.5 rounded-xl text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setNotifSheetOpen(true);
+            }}
+            className="w-full min-h-[42px] px-3 rounded-xl text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] flex items-center justify-between gap-2 transition-colors cursor-pointer"
           >
             <span className="flex items-center gap-2.5 min-w-0">
               {notifications.deviceSubscribed ? (
@@ -1580,8 +1687,11 @@ function AgendaApp() {
           {isMaster && (
             <button
               type="button"
-              onClick={() => setAuditSheetOpen(true)}
-              className="w-full min-h-[44px] px-3.5 rounded-xl text-sm font-medium text-amber-800 dark:text-amber-300 bg-amber-50 hover:bg-amber-100/80 dark:bg-amber-500/15 dark:hover:bg-amber-500/22 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setAuditSheetOpen(true);
+              }}
+              className="w-full min-h-[42px] px-3 rounded-xl text-xs font-semibold text-amber-800 dark:text-amber-300 bg-amber-50 hover:bg-amber-100/80 dark:bg-amber-500/15 dark:hover:bg-amber-500/22 flex items-center justify-between gap-2 transition-colors cursor-pointer"
             >
               <span className="flex items-center gap-2.5 min-w-0">
                 <ShieldCheck className="w-4 h-4 shrink-0" />
@@ -1596,7 +1706,7 @@ function AgendaApp() {
             type="button"
             onClick={toggleStatusLocale}
             aria-label="تبديل لغة شارات حالة المهام بين الإنجليزية والعربية"
-            className="w-full min-h-[42px] px-3.5 rounded-xl text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+            className="w-full min-h-[40px] px-3 rounded-xl text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] flex items-center justify-between gap-2 transition-colors cursor-pointer"
           >
             <span className="flex items-center gap-2 min-w-0">
               <Languages className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" />
@@ -1609,7 +1719,7 @@ function AgendaApp() {
             </span>
           </button>
 
-          {/* Logged-in User Identity Card (Desktop Sidebar) */}
+          {/* Logged-in User Identity Card */}
           <div className="w-full mt-1 p-2.5 rounded-xl bg-[var(--bg-subtle)]/75 dark:bg-slate-800/60 border border-[var(--border-default)] flex items-center gap-2.5">
             <div
               className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold ring-1 shrink-0 ${
@@ -1649,7 +1759,7 @@ function AgendaApp() {
               type="button"
               onClick={toggleTheme}
               aria-label={theme === 'dark' ? 'التبديل إلى الوضع الفاتح' : 'التبديل إلى الوضع الداكن'}
-              className="flex-1 min-w-0 min-h-[44px] px-2.5 rounded-xl text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-95 transition-all cursor-pointer"
+              className="flex-1 min-w-0 min-h-[42px] px-2.5 rounded-xl text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-95 transition-all cursor-pointer"
             >
               {theme === 'dark' ? (
                 <Sun className="w-4 h-4 shrink-0" />
@@ -1661,23 +1771,81 @@ function AgendaApp() {
 
             <button
               type="button"
-              onClick={handleLogout}
+              onClick={() => {
+                setMobileMenuOpen(false);
+                void handleLogout();
+              }}
               aria-label="تسجيل الخروج أو تبديل الحساب"
-              className="shrink-0 min-h-[44px] px-3 rounded-xl text-xs font-semibold text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/12 inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-95 transition-all cursor-pointer"
+              className="shrink-0 min-h-[42px] px-3 rounded-xl text-xs font-semibold text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/12 inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-95 transition-all cursor-pointer"
             >
               <LogOut className="w-4 h-4 shrink-0" />
               <span>تبديل الحساب</span>
             </button>
           </div>
         </div>
+      </div>
+    </>
+  );
+
+  return (
+    <div className="min-h-dvh w-full overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col lg:flex-row">
+      {/* =====================================================================
+          DESKTOP RIGHT-SIDE SIDEBAR (RTL)
+         ===================================================================== */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-72 lg:shrink-0 border-e border-[var(--border-default)] bg-[var(--bg-surface)] sticky top-0 h-dvh overflow-hidden no-print">
+        {renderSidebarBody(false)}
       </aside>
 
       {/* =====================================================================
-          MOBILE & TABLET STICKY HEADER (<= 56px, safe-area inset)
+          MOBILE SLIDE-OVER SIDE DRAWER (RTL)
          ===================================================================== */}
-      <header className="lg:hidden sticky top-0 z-30 w-full max-w-full pt-safe px-3 sm:px-5 bg-[var(--bg-glass)] backdrop-blur-md border-b border-[var(--border-default)] no-print">
-        <div className="h-14 w-full flex items-center justify-between gap-1.5 sm:gap-2">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+      <AnimatePresence>
+        {mobileMenuOpen && (
+          <div className="lg:hidden fixed inset-0 z-50 flex no-print" role="dialog" aria-modal="true" aria-label="القائمة الجانبية">
+            <motion.button
+              type="button"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.18 }}
+              aria-label="إغلاق القائمة"
+              onClick={() => setMobileMenuOpen(false)}
+              className="fixed inset-0 bg-slate-950/55 backdrop-blur-[2px] cursor-pointer"
+            />
+            <motion.aside
+              initial={{ x: '100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '100%' }}
+              transition={{ type: 'spring', stiffness: 380, damping: 36 }}
+              className="relative z-10 w-[82vw] max-w-[300px] h-dvh bg-[var(--bg-surface)] border-e border-[var(--border-default)] shadow-2xl flex flex-col overflow-hidden pt-safe pb-safe"
+            >
+              {renderSidebarBody(true)}
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* =====================================================================
+          MOBILE & TABLET STICKY HEADER (Ultra-clean: Menu · Date/Progress · Bell)
+         ===================================================================== */}
+      <header className="lg:hidden sticky top-0 z-30 w-full max-w-full pt-safe px-2.5 sm:px-5 bg-[var(--bg-glass)] backdrop-blur-md border-b border-[var(--border-default)] no-print">
+        <div className="h-14 w-full flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="فتح القائمة الجانبية"
+              className="relative min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer shrink-0"
+            >
+              <Menu className="w-5 h-5" />
+              {unreadNotesCount > 0 && (
+                <span
+                  className="absolute top-2.5 end-2.5 w-2 h-2 rounded-full bg-orange-600 ring-2 ring-[var(--bg-surface)]"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+
             <ProgressRing
               completed={totalTodayDone}
               total={totalTodayCount}
@@ -1686,7 +1854,7 @@ function AgendaApp() {
             />
             <div className="min-w-0">
               <div className="text-xs sm:text-sm font-bold text-[var(--text-primary)] leading-tight truncate">
-                {arabicTodayLabel}
+                {activeScreenTitle ?? arabicTodayLabel}
               </div>
               <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
                 <span
@@ -1700,67 +1868,19 @@ function AgendaApp() {
                   {activeMemberStyle?.initial ?? activeUserInitial}
                 </span>
                 <span className="text-[11px] font-semibold text-[var(--text-secondary)] leading-tight truncate">
-                  {activeUserDisplayName}
+                  {activeScreenTitle ? `${arabicTodayLabel} · ${activeUserDisplayName}` : activeUserDisplayName}
                 </span>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-0.5 shrink-0">
-            <PWAInstallButton variant="compact" />
-
-            {isMaster && (
-              <button
-                type="button"
-                onClick={() => setAuditSheetOpen(true)}
-                aria-label="سجل تدقيق الإدارة"
-                title="سجل تدقيق الإدارة (ماستر)"
-                className="min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-500/15 active:scale-95 transition-all cursor-pointer"
-              >
-                <ShieldCheck className="w-5 h-5" />
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() =>
-                setActiveTab(activeTab === 'commitments' ? DEFAULT_MAIN_TAB : 'commitments')
-              }
-              aria-label="جدول الالتزامات الأسبوعية"
-              title="جدول الالتزامات الأسبوعية"
-              className={`min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl active:scale-95 transition-all cursor-pointer ${
-                activeTab === 'commitments'
-                  ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-500/15'
-                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]'
-              }`}
-            >
-              <CalendarRange className="w-5 h-5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                setActiveTab(
-                  activeTab === 'report' || activeTab === 'history' ? DEFAULT_MAIN_TAB : 'report'
-                )
-              }
-              aria-label="التقرير والتصدير"
-              title="التقرير والتصدير"
-              className={`min-h-[44px] min-w-[40px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl active:scale-95 transition-all cursor-pointer ${
-                activeTab === 'report' || activeTab === 'history'
-                  ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-500/15'
-                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]'
-              }`}
-            >
-              <ClipboardCheck className="w-5 h-5" />
-            </button>
-
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => setNotifSheetOpen(true)}
               aria-label="مركز الإشعارات والإعدادات"
               title="مركز الإشعارات والإعدادات"
-              className="relative min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer"
+              className="relative min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer"
             >
               {notifications.deviceSubscribed ? (
                 <BellRing className="w-5 h-5 text-blue-600 dark:text-blue-400" />
@@ -1775,26 +1895,6 @@ function AgendaApp() {
                 </span>
               )}
             </button>
-
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={theme === 'dark' ? 'الوضع الفاتح' : 'الوضع الداكن'}
-              title={theme === 'dark' ? 'الوضع الفاتح' : 'الوضع الداكن'}
-              className="min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer"
-            >
-              {theme === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
-            </button>
-
-            <button
-              type="button"
-              onClick={handleLogout}
-              aria-label="تسجيل الخروج"
-              title="تسجيل الخروج"
-              className="min-h-[44px] min-w-[38px] sm:min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/12 active:scale-95 transition-all cursor-pointer"
-            >
-              <LogOut className="w-5 h-5" />
-            </button>
           </div>
         </div>
       </header>
@@ -1806,7 +1906,7 @@ function AgendaApp() {
         className={
           activeTab === 'notes'
             ? 'flex-1 w-full min-w-0 p-0 pb-[calc(4rem+env(safe-area-inset-bottom))] lg:px-10 lg:py-6 flex flex-col'
-            : activeTab === 'dean' || activeTab === 'daily'
+            : activeTab === 'dean' || activeTab === 'daily' || activeTab === 'sudden'
               ? 'flex-1 w-full min-w-0 px-2.5 sm:px-6 lg:px-10 pt-1 sm:pt-3 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-12'
               : 'flex-1 w-full min-w-0 px-3.5 sm:px-6 lg:px-10 pt-4 sm:pt-7 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:pb-12'
         }
@@ -1817,9 +1917,10 @@ function AgendaApp() {
           <div className={activeTab === 'notes' ? 'flex-1 flex flex-col min-h-0' : undefined}>
             {activeTab === 'dean' && (
               <ChecklistView
+                key="dean"
                 list="dean"
                 title="استقبال العميد"
-                subtitle="تجهيزات ومهام الاستقبال — مسؤول واحد لكل يوم تنطبق عليه كل المهام تلقائياً، وتتجدد الروتينية عند ٢:٠٠ ص."
+                subtitle="تجهيزات ومهام الاستقبال الاختيارية."
                 items={deanTasks}
                 members={deanDayMembers}
                 profiles={deanDayProfiles}
@@ -1834,9 +1935,15 @@ function AgendaApp() {
                 readOnlyDay={deanDayIsPast}
                 viewingDate={deanSelectedDate}
                 todayDate={todayDate}
+                onSelectDate={(nextDate) => {
+                  if (isValidIsoDate(nextDate)) {
+                    setDeanSelectedDate(nextDate);
+                  }
+                }}
                 deanDayMemberId={deanAssignment?.member_id ?? null}
                 topSlot={
                   <DeanDayHeader
+                    compactTriggerOnly
                     selectedDate={deanSelectedDate}
                     todayDate={todayDate}
                     members={deanDayMembers}
@@ -1919,11 +2026,17 @@ function AgendaApp() {
               />
             )}
 
-            {activeTab === 'daily' && (
+            {(activeTab === 'daily' || activeTab === 'sudden') && (
               <ChecklistView
+                key={activeTab}
                 list="daily"
-                title="المهام اليومية"
-                subtitle="المهام الروتينية والمفاجئة والعامة للفريق — يبدأ يوم العمل الساعة ٢:٠٠ صباحاً بتوقيت القاهرة."
+                mode={activeTab === 'sudden' ? 'sudden' : 'daily'}
+                title={activeTab === 'sudden' ? 'المهام المفاجئة' : 'المهام اليومية'}
+                subtitle={
+                  activeTab === 'sudden'
+                    ? 'المهام المفاجئة والعامة للفريق — يبدأ يوم العمل الساعة ٢:٠٠ صباحاً بتوقيت القاهرة.'
+                    : 'المهام الروتينية والمفاجئة والعامة للفريق — يبدأ يوم العمل الساعة ٢:٠٠ صباحاً بتوقيت القاهرة.'
+                }
                 items={viewingDailyTasks}
                 members={dailyDayMembers}
                 profiles={dailyDayProfiles}
@@ -1939,18 +2052,11 @@ function AgendaApp() {
                 readOnlyDay={dailyDayIsPast}
                 viewingDate={dailySelectedDate}
                 todayDate={todayDate}
-                topSlot={
-                  <DailyDayHeader
-                    selectedDate={dailySelectedDate}
-                    todayDate={todayDate}
-                    isMaster={isMaster}
-                    onSelectDate={(nextDate) => {
-                      if (isValidIsoDate(nextDate)) {
-                        setDailySelectedDate(nextDate);
-                      }
-                    }}
-                  />
-                }
+                onSelectDate={(nextDate) => {
+                  if (isValidIsoDate(nextDate)) {
+                    setDailySelectedDate(nextDate);
+                  }
+                }}
                 onAddClick={() => {
                   setEditingTask(null);
                   setEditingTaskIsOverride(false);
@@ -2108,7 +2214,7 @@ function AgendaApp() {
         activeTab !== 'notes' &&
         activeTab !== 'commitments' &&
         !(activeTab === 'dean' && deanDayIsPast && !isMaster) &&
-        !(activeTab === 'daily' && dailyDayIsPast && !isMaster) && (
+        !((activeTab === 'daily' || activeTab === 'sudden') && dailyDayIsPast && !isMaster) && (
           <div className="sm:hidden fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] end-4 z-30 flex items-center gap-2 no-print">
             <button
               type="button"
@@ -2133,41 +2239,53 @@ function AgendaApp() {
         )}
 
       {/* =====================================================================
-          MOBILE FIXED BOTTOM TAB BAR (3 Tabs)
+          MOBILE FIXED BOTTOM TAB BAR (2 Primary Tabs: المهام | المفاجئة)
          ===================================================================== */}
       <nav
-        aria-label="أقسام التطبيق"
+        aria-label="أقسام التطبيق الرئيسية"
         className="lg:hidden fixed bottom-0 inset-x-0 w-full z-30 bg-[var(--bg-glass)] backdrop-blur-md border-t border-[var(--border-default)] pb-safe no-print"
       >
-        <div className="w-full grid grid-cols-3 h-16 items-center px-2">
-          {navItems.map((item) => {
+        <div className="w-full grid grid-cols-2 h-16 items-center px-3">
+          {bottomNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`relative w-full h-full min-w-0 px-1 flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+                onClick={() => handleSelectTab(item.id)}
+                className={`relative w-full h-full min-w-0 px-2 flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
                   active
-                    ? 'text-blue-600 dark:text-blue-400'
+                    ? item.urgentBadge
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-blue-600 dark:text-blue-400'
                     : 'text-[var(--text-muted)]'
                 }`}
               >
                 <span
-                  className={`relative px-3.5 py-1 rounded-full inline-flex items-center justify-center transition-colors ${
-                    active ? 'bg-blue-50 dark:bg-blue-500/18' : ''
+                  className={`relative px-5 py-1 rounded-full inline-flex items-center justify-center transition-colors ${
+                    active
+                      ? item.urgentBadge
+                        ? 'bg-red-500/12 dark:bg-red-500/18'
+                        : 'bg-blue-50 dark:bg-blue-500/18'
+                      : ''
                   }`}
                 >
                   <Icon className="w-5 h-5 shrink-0" strokeWidth={active ? 2.4 : 1.9} />
                   {typeof item.badge === 'number' && item.badge > 0 && (
-                    <span className="absolute -top-0.5 -end-0.5 min-w-[16px] h-4 px-1 rounded-full bg-blue-600 dark:bg-blue-500 text-white text-[9px] font-bold tabular-nums inline-flex items-center justify-center">
-                      {item.badge > 9 ? '+٩' : toArabicNumber(item.badge)}
+                    <span
+                      className={`absolute -top-0.5 end-1 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-extrabold tabular-nums inline-flex items-center justify-center shadow-xs ${
+                        item.urgentBadge
+                          ? 'bg-red-600 text-white'
+                          : 'bg-blue-600 dark:bg-blue-500 text-white'
+                      }`}
+                    >
+                      {item.badge > 99 ? '+٩٩' : toArabicNumber(item.badge)}
                     </span>
                   )}
                 </span>
-                <span className="max-w-full truncate text-[11px] font-bold leading-none whitespace-nowrap">
-                  {item.mobileLabel}
+                <span className="max-w-full truncate text-xs font-bold leading-none whitespace-nowrap">
+                  {item.label}
                 </span>
               </button>
             );
@@ -2184,6 +2302,7 @@ function AgendaApp() {
         editingTask={editingTask}
         initialTitle={convertingNote?.body}
         convertingNote={Boolean(convertingNote)}
+        defaultTaskType={activeTab === 'sudden' ? 'sudden' : undefined}
         defaultWorkDate={
           convertingNote
             ? todayDate
