@@ -53,11 +53,7 @@ export function MemberLinkGate({
   };
 
   return (
-    <div className="min-h-dvh bg-[var(--bg-canvas)] flex flex-col items-center justify-center p-5 relative overflow-hidden">
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute -top-24 inset-x-0 mx-auto w-[420px] h-[220px] rounded-full bg-blue-500/10 dark:bg-blue-500/15 blur-3xl"
-      />
+    <div className="min-h-dvh bg-transparent flex flex-col items-center justify-center p-5 relative overflow-hidden">
 
       <motion.div
         initial={{ opacity: 0, y: 12 }}

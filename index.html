@@ -16,7 +16,7 @@
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="theme-color" content="#2563EB" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0B1120" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#060E26" media="(prefers-color-scheme: dark)" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -39,15 +39,15 @@
     </script>
     <style>
       /* Zero-dependency instant pre-hydration shell colors (replaced immediately when React mounts) */
-      html { background-color: #F8FAFC; color: #0F172A; }
-      html.dark { background-color: #0B1120; color: #F8FAFC; }
+      html { background-color: #F2F7FF; color: #0F172A; }
+      html.dark { background-color: #060E26; color: #F8FAFC; }
       #boot-shell { min-height: 100dvh; display: flex; flex-direction: column; }
-      #boot-bar { height: 56px; border-bottom: 1px solid #E2E8F0; background: #FFFFFF; padding: 0 16px; display: flex; align-items: center; justify-content: space-between; }
-      html.dark #boot-bar { border-color: #1E293B; background: #111827; }
-      .boot-pill { background: #E2E8F0; border-radius: 9999px; }
-      html.dark .boot-pill { background: #1E293B; }
-      .boot-card { border-radius: 16px; background: #FFFFFF; border: 1px solid #E2E8F0; height: 84px; }
-      html.dark .boot-card { background: #111827; border-color: #1E293B; }
+      #boot-bar { height: 56px; border-bottom: 1px solid #D5E3F8; background: rgba(255, 255, 255, 0.85); padding: 0 16px; display: flex; align-items: center; justify-content: space-between; }
+      html.dark #boot-bar { border-color: rgba(59, 130, 246, 0.22); background: rgba(8, 16, 40, 0.85); }
+      .boot-pill { background: #DCE8FA; border-radius: 9999px; }
+      html.dark .boot-pill { background: #13244F; }
+      .boot-card { border-radius: 16px; background: rgba(255, 255, 255, 0.88); border: 1px solid #D5E3F8; height: 84px; }
+      html.dark .boot-card { background: rgba(11, 22, 52, 0.82); border-color: rgba(59, 130, 246, 0.22); }
     </style>
   </head>
   <body class="bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased selection:bg-blue-600/20 dark:selection:bg-blue-400/25">

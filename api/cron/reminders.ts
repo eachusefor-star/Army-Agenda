@@ -136,9 +136,8 @@ export default async function handler(
           }
         }
 
-        const tab = item.list === 'dean' ? 'dean' : item.list === 'notes' ? 'notes' : 'daily';
-        const sectionLabel =
-          tab === 'dean' ? 'استقبال العميد' : tab === 'notes' ? 'الملاحظات' : 'المهام اليومية';
+        const tab = item.list === 'notes' ? 'notes' : 'daily';
+        const sectionLabel = tab === 'notes' ? 'الملاحظات' : 'المهام اليومية';
         const deepUrl = `/?tab=${tab}&${item.entity_type}=${encodeURIComponent(item.entity_id)}`;
 
         for (const userId of recipients) {
@@ -196,13 +195,18 @@ export default async function handler(
     try {
       const cutoffIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
       const unsentRes = await fetch(
-        `${cfg.origin}/rest/v1/notifications?push_sent_at=is.null&created_at=gte.${encodeURIComponent(cutoffIso)}&order=created_at.asc&limit=40&select=id`,
+        `${cfg.origin}/rest/v1/notifications?push_sent_at=is.null&created_at=gte.${encodeURIComponent(cutoffIso)}&order=created_at.asc&limit=40&select=id,entity_type`,
         { headers: srHeaders }
       );
 
       if (unsentRes.ok) {
-        const unsentRows = (await unsentRes.json()) as Array<{ id: string }>;
-        const pendingRows = unsentRows.filter((r) => !alreadyHandledIds.has(r.id));
+        const unsentRows = (await unsentRes.json()) as Array<{
+          id: string;
+          entity_type?: string | null;
+        }>;
+        const pendingRows = unsentRows.filter(
+          (r) => !alreadyHandledIds.has(r.id) && r.entity_type !== 'dean_day_assignment'
+        );
         safetyNetChecked = pendingRows.length;
 
         await Promise.all(

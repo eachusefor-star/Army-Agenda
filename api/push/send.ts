@@ -65,6 +65,7 @@ export default async function handler(
     rawBody.type === 'reminder' ||
     rawBody.type === 'mention' ||
     rawBody.type === 'assignment' ||
+    rawBody.type === 'note' ||
     rawBody.type === 'general'
       ? rawBody.type
       : 'general';

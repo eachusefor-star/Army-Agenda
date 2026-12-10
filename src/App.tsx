@@ -32,18 +32,13 @@ import {
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Toaster, toast } from 'sonner';
-import { AuthGate } from './components/AuthGate';
 import { BottomSheet } from './components/BottomSheet';
 import { ChecklistView } from './components/ChecklistView';
-import { DeanDayHeader } from './components/DeanDayHeader';
-import { MemberLinkGate } from './components/MemberLinkGate';
-import { NotesView } from './components/NotesView';
 import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
 import { ProgressRing } from './components/ProgressRing';
 import { AppShellSkeleton, SkeletonCards } from './components/SkeletonCards';
 import { StatusLabelText } from './components/StatusBadge';
-import { TaskFormSheet } from './components/TaskFormSheet';
-import { WelcomeOverlay, type WelcomeIdentity } from './components/WelcomeOverlay';
+import type { WelcomeIdentity } from './components/WelcomeOverlay';
 import { useCairoMidnight } from './hooks/useCairoMidnight';
 import { useNotifications } from './hooks/useNotifications';
 import { useRealtimeSync } from './hooks/useRealtimeSync';
@@ -89,7 +84,25 @@ import {
 
 import type { VoiceSourceContext } from './shared/voiceSchema';
 
-// Lazy-load secondary heavy views to keep initial mobile load fast
+// Lazy-load secondary views, gates, and modal sheets to keep initial mobile startup fast
+const AuthGate = lazy(() =>
+  import('./components/AuthGate').then((m) => ({ default: m.AuthGate }))
+);
+const MemberLinkGate = lazy(() =>
+  import('./components/MemberLinkGate').then((m) => ({ default: m.MemberLinkGate }))
+);
+const DeanDayHeader = lazy(() =>
+  import('./components/DeanDayHeader').then((m) => ({ default: m.DeanDayHeader }))
+);
+const NotesView = lazy(() =>
+  import('./components/NotesView').then((m) => ({ default: m.NotesView }))
+);
+const TaskFormSheet = lazy(() =>
+  import('./components/TaskFormSheet').then((m) => ({ default: m.TaskFormSheet }))
+);
+const WelcomeOverlay = lazy(() =>
+  import('./components/WelcomeOverlay').then((m) => ({ default: m.WelcomeOverlay }))
+);
 const HistoryExportView = lazy(() =>
   import('./components/HistoryExportView').then((m) => ({ default: m.HistoryExportView }))
 );
@@ -125,7 +138,10 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <StatusLabelProvider>
         <MotionConfig reducedMotion="user">
-          <AgendaApp />
+          <div className="app-wallpaper-layer no-print" aria-hidden="true" />
+          <div className="relative z-10 min-h-dvh">
+            <AgendaApp />
+          </div>
           <Toaster
             dir="rtl"
             position="bottom-center"
@@ -314,7 +330,7 @@ function AgendaApp() {
       isAuthenticated &&
       authQuery.data &&
       currentUserId &&
-      authQuery.data.boundMemberId !== null
+      (authQuery.data.boundMemberId !== null || authQuery.data.isMaster)
     ) {
       pendingWelcomeRef.current = false;
       setWelcomeIdentity({
@@ -556,7 +572,8 @@ function AgendaApp() {
   });
 
   const boundMemberId = authQuery.data?.boundMemberId ?? null;
-  const isReadyForData = isAuthenticated && Boolean(currentUserId) && boundMemberId !== null;
+  const isReadyForData =
+    isAuthenticated && Boolean(currentUserId) && (boundMemberId !== null || isMaster);
 
   const dayQueryPrefix = ['day', currentUserId ?? 'anon'] as const;
   const dayQueryKey = ['day', currentUserId ?? 'anon', todayDate] as const;
@@ -1334,51 +1351,56 @@ function AgendaApp() {
   // Auth Gate (Supabase Email + Password only)
   if (!isAuthenticated) {
     return (
-      <AuthGate
-        status={authQuery.data}
-        onAuthenticated={async () => {
-          pendingWelcomeRef.current = true;
-          const cached = qc.getQueryData<AuthStatusResponse>(['auth-status']);
-          // If onAuthStateChange(SIGNED_IN) already completed and populated authenticated status,
-          // don't reset again — simply trigger the welcome overlay if ready.
-          if (cached?.authenticated && cached.userId) {
-            if (cached.boundMemberId !== null) {
-              pendingWelcomeRef.current = false;
-              setWelcomeIdentity({
-                profileName: cached.profileName ?? null,
-                displayName: cached.displayName ?? null,
-                email: cached.email ?? null,
-              });
+      <Suspense fallback={<AppShellSkeleton />}>
+        <AuthGate
+          status={authQuery.data}
+          onAuthenticated={async () => {
+            pendingWelcomeRef.current = true;
+            const cached = qc.getQueryData<AuthStatusResponse>(['auth-status']);
+            // If onAuthStateChange(SIGNED_IN) already completed and populated authenticated status,
+            // don't reset again — simply trigger the welcome overlay if ready.
+            if (cached?.authenticated && cached.userId) {
+              if (cached.boundMemberId !== null || cached.isMaster) {
+                pendingWelcomeRef.current = false;
+                setWelcomeIdentity({
+                  profileName: cached.profileName ?? null,
+                  displayName: cached.displayName ?? null,
+                  email: cached.email ?? null,
+                });
+              }
+              return;
             }
-            return;
-          }
-          await transitionToAuthenticatedSession({
-            showWelcome: true,
-            resetNav: true,
-            showSkeleton: true,
-          });
-        }}
-      />
+            await transitionToAuthenticatedSession({
+              showWelcome: true,
+              resetNav: true,
+              showSkeleton: true,
+            });
+          }}
+        />
+      </Suspense>
     );
   }
 
-  // Mandatory first-login member link gate: prevent unlinked users from entering ambiguous state
-  if (currentUserId && authQuery.data.boundMemberId === null) {
+  // Mandatory first-login member link gate for regular team members.
+  // Dedicated Master admin accounts bypass this gate so they can manage all 4 members without taking a seat.
+  if (currentUserId && !isMaster && authQuery.data.boundMemberId === null) {
     return (
-      <MemberLinkGate
-        userId={currentUserId}
-        email={authQuery.data.email ?? null}
-        members={authMembers}
-        onLinked={() => {
-          void qc.invalidateQueries({ queryKey: ['bound-member-id'] });
-          void transitionToAuthenticatedSession({
-            showWelcome: true,
-            resetNav: false,
-            showSkeleton: false,
-          });
-        }}
-        onLogout={() => void handleLogout()}
-      />
+      <Suspense fallback={<AppShellSkeleton />}>
+        <MemberLinkGate
+          userId={currentUserId}
+          email={authQuery.data.email ?? null}
+          members={authMembers}
+          onLinked={() => {
+            void qc.invalidateQueries({ queryKey: ['bound-member-id'] });
+            void transitionToAuthenticatedSession({
+              showWelcome: true,
+              resetNav: false,
+              showSkeleton: false,
+            });
+          }}
+          onLogout={() => void handleLogout()}
+        />
+      </Suspense>
     );
   }
 
@@ -1794,11 +1816,11 @@ function AgendaApp() {
   );
 
   return (
-    <div className="min-h-dvh w-full overflow-x-clip bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col lg:flex-row">
+    <div className="min-h-dvh w-full overflow-x-clip bg-transparent text-[var(--text-primary)] flex flex-col lg:flex-row">
       {/* =====================================================================
           DESKTOP RIGHT-SIDE SIDEBAR (RTL)
          ===================================================================== */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-72 lg:shrink-0 border-e border-[var(--border-default)] bg-[var(--bg-surface)] sticky top-0 h-dvh overflow-hidden no-print">
+      <aside className="hidden lg:flex lg:flex-col lg:w-72 lg:shrink-0 border-e border-[var(--border-default)] bg-[var(--bg-glass)] backdrop-blur-xl sticky top-0 h-dvh overflow-hidden no-print">
         {renderSidebarBody(false)}
       </aside>
 
@@ -1823,7 +1845,7 @@ function AgendaApp() {
               animate={{ x: 0 }}
               exit={{ x: '100%' }}
               transition={{ type: 'spring', stiffness: 380, damping: 36 }}
-              className="relative z-10 w-[82vw] max-w-[300px] h-dvh bg-[var(--bg-surface)] border-e border-[var(--border-default)] shadow-2xl flex flex-col overflow-hidden pt-safe pb-safe"
+              className="relative z-10 w-[82vw] max-w-[300px] h-dvh bg-[var(--bg-elevated)] backdrop-blur-xl border-e border-[var(--border-default)] shadow-2xl flex flex-col overflow-hidden pt-safe pb-safe"
             >
               {renderSidebarBody(true)}
             </motion.aside>
@@ -1948,35 +1970,37 @@ function AgendaApp() {
                 }}
                 deanDayMemberId={deanAssignment?.member_id ?? null}
                 topSlot={
-                  <DeanDayHeader
-                    compactTriggerOnly
-                    selectedDate={deanSelectedDate}
-                    todayDate={todayDate}
-                    members={deanDayMembers}
-                    profiles={deanDayProfiles}
-                    assignment={deanAssignment}
-                    isLoading={deanDayQuery.isLoading}
-                    isSaving={
-                      deanAssignMutation.isPending || deanConsecutiveDaysMutation.isPending
-                    }
-                    onSelectDate={(nextDate) => {
-                      if (isValidIsoDate(nextDate)) {
-                        setDeanSelectedDate(nextDate);
+                  <Suspense fallback={null}>
+                    <DeanDayHeader
+                      compactTriggerOnly
+                      selectedDate={deanSelectedDate}
+                      todayDate={todayDate}
+                      members={deanDayMembers}
+                      profiles={deanDayProfiles}
+                      assignment={deanAssignment}
+                      isLoading={deanDayQuery.isLoading}
+                      isSaving={
+                        deanAssignMutation.isPending || deanConsecutiveDaysMutation.isPending
                       }
-                    }}
-                    onSelectMember={(memberId) =>
-                      deanAssignMutation.mutate({
-                        day: deanSelectedDate,
-                        memberId,
-                      })
-                    }
-                    onAssignConsecutiveDays={(memberId) =>
-                      deanConsecutiveDaysMutation.mutate({
-                        startDay: deanSelectedDate,
-                        memberId,
-                      })
-                    }
-                  />
+                      onSelectDate={(nextDate) => {
+                        if (isValidIsoDate(nextDate)) {
+                          setDeanSelectedDate(nextDate);
+                        }
+                      }}
+                      onSelectMember={(memberId) =>
+                        deanAssignMutation.mutate({
+                          day: deanSelectedDate,
+                          memberId,
+                        })
+                      }
+                      onAssignConsecutiveDays={(memberId) =>
+                        deanConsecutiveDaysMutation.mutate({
+                          startDay: deanSelectedDate,
+                          memberId,
+                        })
+                      }
+                    />
+                  </Suspense>
                 }
                 onAddClick={() => {
                   setEditingTask(null);
@@ -2118,34 +2142,36 @@ function AgendaApp() {
             )}
 
             {activeTab === 'notes' && (
-              <NotesView
-                notes={notes}
-                members={dayMembers.length > 0 ? dayMembers : authMembers}
-                profiles={dayProfiles}
-                currentUserId={currentUserId}
-                boundMemberId={boundMemberId}
-                isMaster={isMaster}
-                isLoading={notesQuery.isLoading}
-                sending={sendNoteMutation.isPending}
-                unreadCutoffAt={notesUnreadCutoff}
-                highlightedNoteId={highlightedNoteId}
-                onClearHighlight={() => setHighlightedNoteId(null)}
-                onSend={(payload) => sendNoteMutation.mutate(payload)}
-                onEdit={(noteId, body) => editNoteMutation.mutate({ noteId, body })}
-                onDelete={(note) => deleteNoteMutation.mutate(note)}
-                onConvertToTask={(note) => {
-                  setEditingTask(null);
-                  setEditingTaskIsOverride(false);
-                  setConvertingNote(note);
-                  setTaskSheetOpen(true);
-                }}
-                onSeenLatest={(latestCreatedAt) => {
-                  if (!notesLastReadAt || latestCreatedAt > notesLastReadAt) {
-                    markNotesReadMutation.mutate(latestCreatedAt);
-                  }
-                }}
-                onOpenVoice={() => setVoiceSheetContext('notes')}
-              />
+              <Suspense fallback={<SkeletonCards count={4} />}>
+                <NotesView
+                  notes={notes}
+                  members={dayMembers.length > 0 ? dayMembers : authMembers}
+                  profiles={dayProfiles}
+                  currentUserId={currentUserId}
+                  boundMemberId={boundMemberId}
+                  isMaster={isMaster}
+                  isLoading={notesQuery.isLoading}
+                  sending={sendNoteMutation.isPending}
+                  unreadCutoffAt={notesUnreadCutoff}
+                  highlightedNoteId={highlightedNoteId}
+                  onClearHighlight={() => setHighlightedNoteId(null)}
+                  onSend={(payload) => sendNoteMutation.mutate(payload)}
+                  onEdit={(noteId, body) => editNoteMutation.mutate({ noteId, body })}
+                  onDelete={(note) => deleteNoteMutation.mutate(note)}
+                  onConvertToTask={(note) => {
+                    setEditingTask(null);
+                    setEditingTaskIsOverride(false);
+                    setConvertingNote(note);
+                    setTaskSheetOpen(true);
+                  }}
+                  onSeenLatest={(latestCreatedAt) => {
+                    if (!notesLastReadAt || latestCreatedAt > notesLastReadAt) {
+                      markNotesReadMutation.mutate(latestCreatedAt);
+                    }
+                  }}
+                  onOpenVoice={() => setVoiceSheetContext('notes')}
+                />
+              </Suspense>
             )}
 
             {(activeTab === 'report' || activeTab === 'history') && (
@@ -2302,84 +2328,88 @@ function AgendaApp() {
       {/* =====================================================================
           MODALS / BOTTOM SHEETS
          ===================================================================== */}
-      <TaskFormSheet
-        open={taskSheetOpen}
-        list={editingTask ? editingTask.list : convertingNote ? 'daily' : currentTaskList}
-        editingTask={editingTask}
-        initialTitle={convertingNote?.body}
-        convertingNote={Boolean(convertingNote)}
-        defaultTaskType={activeTab === 'sudden' ? 'sudden' : undefined}
-        defaultWorkDate={
-          convertingNote
-            ? todayDate
-            : currentTaskList === 'dean'
-              ? deanSelectedDate
-              : dailySelectedDate
-        }
-        deanDayOwnerId={deanAssignment?.member_id ?? null}
-        deanDayLabel={formatArabicShortDate(deanSelectedDate)}
-        members={deanDayMembers.length > 0 ? deanDayMembers : authMembers}
-        isAdminOverride={editingTaskIsOverride}
-        submitting={
-          createTaskMutation.isPending ||
-          updateTaskMutation.isPending ||
-          convertNoteMutation.isPending
-        }
-        onClose={() => {
-          setTaskSheetOpen(false);
-          setEditingTask(null);
-          setEditingTaskIsOverride(false);
-          setConvertingNote(null);
-        }}
-        onOpenVoice={
-          convertingNote
-            ? undefined
-            : () => {
-                setTaskSheetOpen(false);
-                setEditingTask(null);
-                setEditingTaskIsOverride(false);
-                setConvertingNote(null);
-                setVoiceSheetContext(currentTaskList);
+      {taskSheetOpen && (
+        <Suspense fallback={null}>
+          <TaskFormSheet
+            open={taskSheetOpen}
+            list={editingTask ? editingTask.list : convertingNote ? 'daily' : currentTaskList}
+            editingTask={editingTask}
+            initialTitle={convertingNote?.body}
+            convertingNote={Boolean(convertingNote)}
+            defaultTaskType={activeTab === 'sudden' ? 'sudden' : undefined}
+            defaultWorkDate={
+              convertingNote
+                ? todayDate
+                : currentTaskList === 'dean'
+                  ? deanSelectedDate
+                  : dailySelectedDate
+            }
+            deanDayOwnerId={deanAssignment?.member_id ?? null}
+            deanDayLabel={formatArabicShortDate(deanSelectedDate)}
+            members={deanDayMembers.length > 0 ? deanDayMembers : authMembers}
+            isAdminOverride={editingTaskIsOverride}
+            submitting={
+              createTaskMutation.isPending ||
+              updateTaskMutation.isPending ||
+              convertNoteMutation.isPending
+            }
+            onClose={() => {
+              setTaskSheetOpen(false);
+              setEditingTask(null);
+              setEditingTaskIsOverride(false);
+              setConvertingNote(null);
+            }}
+            onOpenVoice={
+              convertingNote
+                ? undefined
+                : () => {
+                    setTaskSheetOpen(false);
+                    setEditingTask(null);
+                    setEditingTaskIsOverride(false);
+                    setConvertingNote(null);
+                    setVoiceSheetContext(currentTaskList);
+                  }
+            }
+            onSubmit={(values) => {
+              if (convertingNote) {
+                convertNoteMutation.mutate({
+                  noteId: convertingNote.id,
+                  list: values.list,
+                  title: values.title,
+                  task_type: values.task_type,
+                  is_general: values.is_general,
+                  owner_id: values.owner_id,
+                  work_date: values.work_date,
+                  remind_at: values.remind_at,
+                });
+              } else if (editingTask) {
+                updateTaskMutation.mutate({
+                  taskId: editingTask.task_id,
+                  list: editingTask.list,
+                  title: values.title,
+                  owner_id: values.owner_id,
+                  task_type: values.task_type,
+                  is_general: values.is_general,
+                  work_date: values.work_date,
+                  remind_at: values.remind_at,
+                  logDate: editingTask.log_date,
+                });
+              } else {
+                createTaskMutation.mutate({
+                  list: values.list,
+                  title: values.title,
+                  owner_id: values.owner_id,
+                  task_type: values.task_type,
+                  is_general: values.is_general,
+                  work_date: values.work_date,
+                  remind_at: values.remind_at,
+                  log_date: values.work_date,
+                });
               }
-        }
-        onSubmit={(values) => {
-          if (convertingNote) {
-            convertNoteMutation.mutate({
-              noteId: convertingNote.id,
-              list: values.list,
-              title: values.title,
-              task_type: values.task_type,
-              is_general: values.is_general,
-              owner_id: values.owner_id,
-              work_date: values.work_date,
-              remind_at: values.remind_at,
-            });
-          } else if (editingTask) {
-            updateTaskMutation.mutate({
-              taskId: editingTask.task_id,
-              list: editingTask.list,
-              title: values.title,
-              owner_id: values.owner_id,
-              task_type: values.task_type,
-              is_general: values.is_general,
-              work_date: values.work_date,
-              remind_at: values.remind_at,
-              logDate: editingTask.log_date,
-            });
-          } else {
-            createTaskMutation.mutate({
-              list: values.list,
-              title: values.title,
-              owner_id: values.owner_id,
-              task_type: values.task_type,
-              is_general: values.is_general,
-              work_date: values.work_date,
-              remind_at: values.remind_at,
-              log_date: values.work_date,
-            });
-          }
-        }}
-      />
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Voice Input & Editable Review Sheet (Lazy-loaded, create-only) */}
       {voiceSheetContext && (
@@ -2590,11 +2620,15 @@ function AgendaApp() {
       )}
 
       {/* Purely cosmetic, non-blocking Cairo time-aware Welcome Overlay (1.2s or tap to skip) */}
-      <WelcomeOverlay
-        open={Boolean(welcomeIdentity)}
-        identity={welcomeIdentity}
-        onDismiss={dismissWelcome}
-      />
+      {welcomeIdentity && (
+        <Suspense fallback={null}>
+          <WelcomeOverlay
+            open={Boolean(welcomeIdentity)}
+            identity={welcomeIdentity}
+            onDismiss={dismissWelcome}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

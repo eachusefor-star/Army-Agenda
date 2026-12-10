@@ -128,3 +128,78 @@ $$;
 
 revoke all on function public.claim_late_task_notifications() from public, anon, authenticated;
 grant execute on function public.claim_late_task_notifications() to service_role;
+
+-- Also ensure claim_due_reminders() ignores Dean Reception ('dean') tasks
+-- while keeping Daily Tasks and Notes reminders 100% active.
+create or replace function public.claim_due_reminders()
+returns table (
+  entity_type text,
+  entity_id uuid,
+  title text,
+  list text,
+  owner_member_id smallint,
+  owner_user_id uuid,
+  created_by_user_id uuid,
+  remind_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  return query
+  with claimed_tasks as (
+    update public.tasks t
+       set reminder_sent_at = now()
+     where t.is_active = true
+       and t.list <> 'dean'
+       and t.remind_at is not null
+       and t.remind_at <= now()
+       and t.reminder_sent_at is null
+    returning
+      'task'::text as entity_type,
+      t.id as entity_id,
+      t.title as title,
+      t.list::text as list,
+      t.owner_id as owner_member_id,
+      t.created_by_user_id as created_by_user_id,
+      t.remind_at as remind_at
+  ),
+  claimed_notes as (
+    update public.notes n
+       set reminder_sent_at = now()
+     where n.archived_at is null
+       and n.is_done = false
+       and n.remind_at is not null
+       and n.remind_at <= now()
+       and n.reminder_sent_at is null
+    returning
+      'note'::text as entity_type,
+      n.id as entity_id,
+      n.body as title,
+      'notes'::text as list,
+      n.created_by as owner_member_id,
+      n.created_by_user_id as created_by_user_id,
+      n.remind_at as remind_at
+  ),
+  combined as (
+    select * from claimed_tasks
+    union all
+    select * from claimed_notes
+  )
+  select
+    c.entity_type,
+    c.entity_id,
+    c.title,
+    c.list,
+    c.owner_member_id,
+    m.auth_user_id as owner_user_id,
+    c.created_by_user_id,
+    c.remind_at
+  from combined c
+  left join public.members m on m.id = c.owner_member_id;
+end;
+$$;
+
+revoke all on function public.claim_due_reminders() from public, anon, authenticated;
+grant execute on function public.claim_due_reminders() to service_role;

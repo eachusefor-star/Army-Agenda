@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { NoteItem, TaskLogItem, TaskStatus } from './types';
+import type { TaskLogItem, TaskStatus } from './types';
 
 /**
  * Display-only status keys.
@@ -113,26 +113,6 @@ export function isTaskOverdue(
   if (!dueStr) return false;
   const ts = Date.parse(dueStr);
   return !Number.isNaN(ts) && ts < nowMs;
-}
-
-/**
- * Pure presentation helper: returns true when an open note has a date earlier
- * than today (Cairo YYYY-MM-DD) or a past scheduled reminder.
- */
-export function isNoteOverdue(
-  note: Pick<NoteItem, 'is_done' | 'note_date' | 'remind_at'>,
-  todayCairo: string,
-  nowMs: number = Date.now()
-): boolean {
-  if (note.is_done) return false;
-  if (note.remind_at) {
-    const ts = Date.parse(note.remind_at);
-    if (!Number.isNaN(ts) && ts < nowMs) return true;
-  }
-  if (note.note_date && note.note_date < todayCairo) {
-    return true;
-  }
-  return false;
 }
 
 function readInitialLocale(): StatusLabelLocale {

@@ -66,7 +66,7 @@ export function BottomSheet({
                 onClose();
               }
             }}
-            className="relative z-10 w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-2xl max-h-[90dvh] flex flex-col overflow-hidden"
+            className="relative z-10 w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-[var(--bg-elevated)] backdrop-blur-xl border border-[var(--border-default)] shadow-2xl max-h-[90dvh] flex flex-col overflow-hidden"
           >
             {/* Swipe-down drag handle + header */}
             <div

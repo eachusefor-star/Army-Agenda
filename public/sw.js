@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'agenda-shell-v5';
+const CACHE_VERSION = 'agenda-shell-v7';
 const APP_SHELL_URLS = [
   '/',
   '/index.html',

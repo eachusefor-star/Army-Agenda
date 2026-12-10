@@ -156,25 +156,6 @@ export function msUntilNextWorkDay(now: Date = new Date()): number {
 }
 
 /**
- * Alias preserved for backwards compatibility — targets the 02:00 AM Cairo work-day rollover.
- */
-export function msUntilNextCairoMidnight(now: Date = new Date()): number {
-  return msUntilNextWorkDay(now);
-}
-
-/**
- * Returns milliseconds until 21:00 (9:00 PM) Africa/Cairo today.
- * If Cairo time is already >= 21:00 today, returns 0.
- */
-export function msUntilCairo9PM(now: Date = new Date()): number {
-  const clock = cairoClock(now);
-  if (clock.hour >= 21) return 0;
-  const secondsPassed = clock.hour * 3600 + clock.minute * 60 + clock.second;
-  const targetSeconds = 21 * 3600;
-  return Math.max(1000, (targetSeconds - secondsPassed) * 1000 + 1000);
-}
-
-/**
  * Formats an ISO YYYY-MM-DD date string in natural Arabic (e.g., "السبت ٢٨ نوفمبر").
  */
 export function formatArabicDate(isoDate: string): string {

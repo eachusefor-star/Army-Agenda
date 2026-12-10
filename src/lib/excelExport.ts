@@ -1,4 +1,4 @@
-import ExcelJS from 'exceljs';
+import type ExcelJS from 'exceljs';
 import { formatCairoTime } from '../shared/cairoTime';
 import {
   getMemberName,
@@ -136,6 +136,8 @@ export async function generateAgendaExcel(
   data: ExportDataResponse,
   sections: ExportSections
 ): Promise<void> {
+  const excelModule = await import('exceljs');
+  const ExcelJS = excelModule.default ?? excelModule;
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'أجندة اليوم';
   workbook.created = new Date();
