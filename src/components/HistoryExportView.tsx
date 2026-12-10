@@ -1,13 +1,15 @@
 import { useQuery } from '@tanstack/react-query';
 import {
+  Calendar,
   CalendarDays,
   Check,
+  ChevronDown,
   Clock,
   Download,
   FileSpreadsheet,
   Printer,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '../lib/api';
 import { generateAgendaExcel, type ExportSections } from '../lib/excelExport';
@@ -20,8 +22,8 @@ import {
   toArabicNumber,
 } from '../shared/cairoTime';
 import { getMemberName, type TaskLogItem } from '../shared/types';
+import { BottomSheet } from './BottomSheet';
 import { EmptyState } from './EmptyState';
-import { MemberChip } from './MemberChip';
 import { PrintableDayReport } from './PrintableDayReport';
 import { ProgressRing } from './ProgressRing';
 import { SkeletonCards } from './SkeletonCards';
@@ -41,7 +43,8 @@ function getStartOfMonthIso(isoDate: string): string {
 }
 
 export function HistoryExportView({ todayDate, userId }: HistoryExportViewProps) {
-  const [selectedDate, setSelectedDate] = useState<string>(() => cairoDateOffset(-1));
+  const yesterdayDate = cairoDateOffset(-1);
+  const [selectedDate, setSelectedDate] = useState<string>(yesterdayDate);
   const [rangePreset, setRangePreset] = useState<ExportRangePreset>('7d');
   const [fromDate, setFromDate] = useState<string>(() => cairoDateOffset(-6));
   const [toDate, setToDate] = useState<string>(() => todayDate);
@@ -51,6 +54,40 @@ export function HistoryExportView({ todayDate, userId }: HistoryExportViewProps)
     dean: false,
   });
   const [exporting, setExporting] = useState(false);
+
+  // Compact date selector popover/sheet for Past Day Review
+  const [historyDateOpen, setHistoryDateOpen] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 639px)').matches : false
+  );
+  const historyDateRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const sync = () => setIsMobileViewport(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+
+  useEffect(() => {
+    if (!historyDateOpen || isMobileViewport) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (historyDateRef.current && !historyDateRef.current.contains(e.target as Node)) {
+        setHistoryDateOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setHistoryDateOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [historyDateOpen, isMobileViewport]);
 
   const historyQuery = useQuery({
     queryKey: ['history', userId ?? 'anon', selectedDate],
@@ -116,44 +153,123 @@ export function HistoryExportView({ todayDate, userId }: HistoryExportViewProps)
   };
 
   const presets: Array<{ id: ExportRangePreset; label: string }> = [
-    { id: '7d', label: 'آخر ٧ أيام' },
-    { id: '30d', label: 'آخر ٣٠ يوم' },
-    { id: 'month', label: 'هذا الشهر' },
-    { id: 'custom', label: 'فترة مخصصة' },
+    { id: '7d', label: '٧ أيام' },
+    { id: '30d', label: '٣٠ يوم' },
+    { id: 'month', label: 'الشهر' },
+    { id: 'custom', label: 'مخصص' },
   ];
+
+  const selectedDayLabel =
+    selectedDate === todayDate
+      ? 'اليوم'
+      : selectedDate === yesterdayDate
+        ? 'أمس'
+        : formatArabicShortDate(selectedDate);
+
+  const renderHistoryDatePickerBody = () => (
+    <div className="space-y-3.5">
+      {availableDates.length > 0 && (
+        <div>
+          <span className="block text-[11px] font-semibold text-[var(--text-muted)] mb-2">
+            الأيام المسجّلة مؤخراً
+          </span>
+          <div className="grid grid-cols-2 gap-1.5">
+            {availableDates.slice(0, 8).map((d) => {
+              const active = d === selectedDate;
+              const label =
+                d === todayDate
+                  ? 'اليوم'
+                  : d === yesterdayDate
+                    ? 'أمس'
+                    : formatArabicShortDate(d);
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => {
+                    setSelectedDate(d);
+                    setHistoryDateOpen(false);
+                  }}
+                  className={`min-h-[42px] px-3 rounded-xl text-xs font-bold border flex items-center justify-between gap-2 transition-all cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-blue-600 dark:bg-blue-500 text-white border-transparent'
+                      : 'bg-[var(--bg-subtle)]/75 text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <span className="truncate">{label}</span>
+                  {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <div>
+        <label
+          htmlFor="history-day-picker"
+          className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1.5"
+        >
+          اختر تاريخاً من التقويم
+        </label>
+        <input
+          id="history-day-picker"
+          type="date"
+          aria-label="اختيار يوم من السجل"
+          value={selectedDate}
+          max={cairoToday()}
+          onChange={(e) => {
+            if (e.target.value) {
+              setSelectedDate(e.target.value);
+              setHistoryDateOpen(false);
+            }
+          }}
+          className="w-full min-h-[44px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 px-3 text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+        />
+      </div>
+    </div>
+  );
 
   return (
     <>
-      <section aria-label="التصدير والسجل" className="space-y-6 no-print">
+      <section aria-label="التصدير والسجل" className="space-y-4 no-print">
         {/* ===================================================================
-            CARD 1: EXCEL EXPORT (Cleanly structured into Range · Sections · Action)
+            CARD 1: COMPACT EXCEL EXPORT
            =================================================================== */}
         <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] surface-card overflow-hidden">
-          {/* Card Header */}
-          <div className="px-5 py-4 border-b border-[var(--border-subtle)]">
-            <h2 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
-              <FileSpreadsheet className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0" />
-              <span>تصدير إلى Excel (.xlsx)</span>
+          <div className="px-4 py-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+            <h2 className="text-sm sm:text-base font-bold text-[var(--text-primary)] flex items-center gap-2 min-w-0">
+              <FileSpreadsheet className="w-4 h-4 sm:w-5 sm:h-5 text-blue-600 dark:text-blue-400 shrink-0" />
+              <span className="truncate">تصدير إلى Excel (.xlsx)</span>
             </h2>
-            <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">
-              اختر الفترة الزمنية والأقسام المطلوبة لتنزيل ملف منسّق بالعربية (RTL).
-            </p>
+            <button
+              type="button"
+              onClick={() => setRangePreset((prev) => (prev === 'custom' ? '7d' : 'custom'))}
+              className="text-[11px] sm:text-xs font-medium text-[var(--text-muted)] hover:text-blue-600 dark:hover:text-blue-400 tabular-nums shrink-0 transition-colors cursor-pointer"
+              title="تعديل الفترة المخصصة"
+            >
+              {formatArabicShortDate(fromDate)} — {formatArabicShortDate(toDate)}
+            </button>
           </div>
 
-          <div className="p-5 space-y-5">
-            {/* Block 1: Date Range Presets + Clean Inputs */}
-            <div className="space-y-3">
+          <div className="p-4 space-y-4">
+            {/* Compact 1-row Period Segmented Control */}
+            <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[var(--text-secondary)]">
-                  ١. الفترة الزمنية
-                </span>
-                <span className="text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
-                  {formatArabicShortDate(fromDate)} — {formatArabicShortDate(toDate)}
-                </span>
+                <span className="text-xs font-bold text-[var(--text-secondary)]">الفترة الزمنية</span>
+                {rangePreset !== 'custom' && (
+                  <button
+                    type="button"
+                    onClick={() => setRangePreset('custom')}
+                    className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    تخصيص التواريخ
+                  </button>
+                )}
               </div>
 
               <div
-                className="grid grid-cols-2 sm:grid-cols-4 gap-1.5"
+                className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-default)]"
                 role="radiogroup"
                 aria-label="اختيار فترة التصدير السريعة"
               >
@@ -166,10 +282,10 @@ export function HistoryExportView({ todayDate, userId }: HistoryExportViewProps)
                       role="radio"
                       aria-checked={active}
                       onClick={() => applyPreset(preset.id)}
-                      className={`min-h-[42px] px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer active:scale-[0.98] ${
+                      className={`min-h-[40px] px-2 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                         active
-                          ? 'bg-blue-600 dark:bg-blue-500 text-white border-transparent shadow-xs'
-                          : 'bg-[var(--bg-subtle)]/70 text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
+                          ? 'bg-blue-600 dark:bg-blue-500 text-white shadow-xs'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                       }`}
                     >
                       {preset.label}
@@ -178,70 +294,67 @@ export function HistoryExportView({ todayDate, userId }: HistoryExportViewProps)
                 })}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                <div>
-                  <label
-                    htmlFor="export-from"
-                    className="block text-xs font-semibold text-[var(--text-muted)] mb-1.5"
-                  >
-                    من تاريخ
-                  </label>
-                  <input
-                    id="export-from"
-                    type="date"
-                    value={fromDate}
-                    max={cairoToday()}
-                    onChange={(e) => {
-                      if (e.target.value) {
-                        setFromDate(e.target.value);
-                        setRangePreset('custom');
-                      }
-                    }}
-                    className="w-full min-h-[44px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 dark:bg-slate-900 px-3 text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 transition-colors"
-                  />
-                </div>
+              {/* Expand custom From/To inputs ONLY when custom range is active */}
+              {rangePreset === 'custom' && (
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <div>
+                    <label
+                      htmlFor="export-from"
+                      className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1"
+                    >
+                      من تاريخ
+                    </label>
+                    <input
+                      id="export-from"
+                      type="date"
+                      value={fromDate}
+                      max={cairoToday()}
+                      onChange={(e) => {
+                        if (e.target.value) setFromDate(e.target.value);
+                      }}
+                      className="w-full min-h-[42px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 dark:bg-slate-900 px-2.5 text-xs sm:text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    />
+                  </div>
 
-                <div>
-                  <label
-                    htmlFor="export-to"
-                    className="block text-xs font-semibold text-[var(--text-muted)] mb-1.5"
-                  >
-                    إلى تاريخ
-                  </label>
-                  <input
-                    id="export-to"
-                    type="date"
-                    value={toDate}
-                    max={cairoToday()}
-                    onChange={(e) => {
-                      if (e.target.value) {
-                        setToDate(e.target.value);
-                        setRangePreset('custom');
-                      }
-                    }}
-                    className="w-full min-h-[44px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 dark:bg-slate-900 px-3 text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 transition-colors"
-                  />
+                  <div>
+                    <label
+                      htmlFor="export-to"
+                      className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1"
+                    >
+                      إلى تاريخ
+                    </label>
+                    <input
+                      id="export-to"
+                      type="date"
+                      value={toDate}
+                      max={cairoToday()}
+                      onChange={(e) => {
+                        if (e.target.value) setToDate(e.target.value);
+                      }}
+                      className="w-full min-h-[42px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 dark:bg-slate-900 px-2.5 text-xs sm:text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
-            {/* Block 2: Included Sections (Visually distinct from Period & Action) */}
-            <div className="pt-4 border-t border-[var(--border-subtle)] space-y-2.5">
+            {/* Compact 1-row Sections Toggle Grid */}
+            <div className="pt-3.5 border-t border-[var(--border-subtle)] space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-[var(--text-secondary)]">
-                  ٢. الأقسام المضمّنة في الملف
+                  الأقسام المضمّنة
                 </span>
                 <span className="text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
-                  {toArabicNumber(selectedSectionsCount)} من ٣ أقسام
+                  {toArabicNumber(selectedSectionsCount)} / ٣
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-3 gap-1.5">
                 {(
                   [
-                    { key: 'daily', label: 'المهام اليومية' },
+                    { key: 'daily', label: 'المهام' },
                     { key: 'notes', label: 'الملاحظات' },
-                    { key: 'dean', label: 'استقبال العميد' },
+                    { key: 'dean', label: 'العميد' },
                   ] as const
                 ).map((sec) => {
                   const checked = sections[sec.key];
@@ -252,21 +365,21 @@ export function HistoryExportView({ todayDate, userId }: HistoryExportViewProps)
                       role="checkbox"
                       aria-checked={checked}
                       onClick={() => toggleSection(sec.key)}
-                      className={`min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center justify-between gap-2 border active:scale-[0.98] transition-all cursor-pointer ${
+                      className={`min-h-[44px] px-2.5 sm:px-3 rounded-xl text-xs font-bold flex items-center justify-between gap-1.5 border active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap ${
                         checked
-                          ? 'bg-blue-600/10 dark:bg-blue-500/16 text-blue-700 dark:text-blue-200 border-blue-300 dark:border-blue-400/45'
+                          ? 'bg-blue-600/10 dark:bg-blue-500/18 text-blue-700 dark:text-blue-200 border-blue-300 dark:border-blue-400/50'
                           : 'bg-[var(--bg-subtle)]/55 text-[var(--text-muted)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
                       }`}
                     >
-                      <span>{sec.label}</span>
+                      <span className="truncate">{sec.label}</span>
                       <span
-                        className={`w-5 h-5 rounded-md flex items-center justify-center border shrink-0 transition-colors ${
+                        className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 transition-colors ${
                           checked
                             ? 'bg-blue-600 dark:bg-blue-500 border-transparent text-white'
                             : 'border-slate-300 dark:border-slate-600 bg-[var(--bg-surface)]'
                         }`}
                       >
-                        {checked && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                        {checked && <Check className="w-3 h-3 stroke-[3]" />}
                       </span>
                     </button>
                   );
@@ -274,16 +387,16 @@ export function HistoryExportView({ todayDate, userId }: HistoryExportViewProps)
               </div>
             </div>
 
-            {/* Block 3: Dedicated Download Action Footer */}
-            <div className="pt-4 border-t border-[var(--border-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <p className="text-xs text-[var(--text-muted)]">
-                يشمل ورقة ملخص تلقائية مع صف عناوين ثابت وفلاتر جاهزة.
+            {/* Download Action Row */}
+            <div className="pt-3.5 border-t border-[var(--border-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <p className="text-[11px] sm:text-xs text-[var(--text-muted)]">
+                ملف منسّق بالعربية (RTL) مع ورقة ملخص وفلاتر جاهزة.
               </p>
               <button
                 type="button"
                 onClick={handleExcelExport}
                 disabled={exporting || selectedSectionsCount === 0}
-                className="w-full sm:w-auto min-h-[46px] px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-sm shadow-sm shadow-blue-600/20 inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                className="w-full sm:w-auto min-h-[44px] px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white font-bold text-xs sm:text-sm shadow-sm shadow-blue-600/20 inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 <Download className="w-4 h-4 shrink-0" />
                 <span>{exporting ? 'جاري التجهيز...' : 'تحميل ملف Excel'}</span>
@@ -293,34 +406,55 @@ export function HistoryExportView({ todayDate, userId }: HistoryExportViewProps)
         </div>
 
         {/* ===================================================================
-            CARD 2: DAILY HISTORY VIEWER & PDF PRINT (Cleanly Separated)
+            CARD 2: COMPACT PAST DAY REVIEW & PDF PRINT
            =================================================================== */}
         <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] surface-card overflow-hidden">
-          <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
-                <CalendarDays className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0" />
-                <span>مراجعة يوم سابق وطباعة PDF</span>
+          <div className="px-4 py-3.5 border-b border-[var(--border-subtle)] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm sm:text-base font-bold text-[var(--text-primary)] flex items-center gap-2 min-w-0">
+                <CalendarDays className="w-4 h-4 sm:w-5 sm:h-5 text-blue-600 dark:text-blue-400 shrink-0" />
+                <span className="truncate">مراجعة يوم سابق وطباعة PDF</span>
               </h2>
-              <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                {formatArabicFullDate(selectedDate)}
-              </p>
             </div>
 
-            <div className="flex items-center gap-2 w-full sm:w-auto">
-              <input
-                type="date"
-                aria-label="اختيار يوم من السجل"
-                value={selectedDate}
-                max={cairoToday()}
-                onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
-                className="flex-1 sm:flex-initial min-h-[44px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 dark:bg-slate-900 px-3 text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 transition-colors"
-              />
+            {/* Single compact control row: Date Trigger ▾ + Print/PDF */}
+            <div className="flex items-center gap-2">
+              <div ref={historyDateRef} className="relative flex-1 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setHistoryDateOpen((o) => !o)}
+                  aria-expanded={historyDateOpen}
+                  aria-label="اختيار يوم من السجل"
+                  className={`w-full min-h-[44px] px-3 rounded-xl border text-xs font-bold inline-flex items-center justify-between gap-2 transition-all cursor-pointer ${
+                    historyDateOpen
+                      ? 'bg-blue-600/12 dark:bg-blue-500/20 border-blue-500/60 text-blue-700 dark:text-blue-200'
+                      : 'bg-[var(--bg-subtle)]/70 border-[var(--border-default)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <Calendar className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span className="truncate tabular-nums">
+                      {selectedDayLabel} · {formatArabicFullDate(selectedDate)}
+                    </span>
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 transition-transform ${
+                      historyDateOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {!isMobileViewport && historyDateOpen && (
+                  <div className="absolute start-0 top-full mt-2 z-40 w-80 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-xl p-3.5">
+                    {renderHistoryDatePickerBody()}
+                  </div>
+                )}
+              </div>
 
               <button
                 type="button"
                 onClick={handlePrintPdf}
-                className="min-h-[44px] px-4 py-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 hover:bg-[var(--bg-subtle)] text-xs sm:text-sm font-bold text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
+                className="min-h-[44px] px-3.5 sm:px-4 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 hover:bg-[var(--bg-subtle)] text-xs font-bold text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Printer className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
                 <span>طباعة / PDF</span>
@@ -328,52 +462,22 @@ export function HistoryExportView({ todayDate, userId }: HistoryExportViewProps)
             </div>
           </div>
 
-          <div className="p-5 space-y-5">
-            {/* Quick Recent Dates Chips */}
-            {availableDates.length > 0 && (
-              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
-                {availableDates.slice(0, 8).map((d) => {
-                  const active = d === selectedDate;
-                  const label =
-                    d === todayDate
-                      ? 'اليوم'
-                      : d === cairoDateOffset(-1)
-                        ? 'أمس'
-                        : formatArabicShortDate(d);
-                  return (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => setSelectedDate(d)}
-                      className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border active:scale-95 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                        active
-                          ? 'bg-blue-600 dark:bg-blue-500 text-white border-transparent shadow-xs'
-                          : 'bg-[var(--bg-subtle)]/65 text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Day Summary & Read-Only Task Lists */}
+          <div className="p-4 space-y-4">
             {historyQuery.isLoading ? (
               <SkeletonCards count={3} />
             ) : totalTasks === 0 ? (
               <EmptyState
                 variant="history"
                 title="لا يوجد سجل محفوظ لهذا اليوم"
-                description="اختر يوماً آخر من التقويم أو من الأيام المسجلة أعلاه لعرض تفاصيله."
+                description="اختر يوماً آخر من زر التاريخ بالأعلى لعرض تفاصيله."
               />
             ) : (
-              <div className="space-y-5">
-                <div className="rounded-xl bg-[var(--bg-subtle)]/60 border border-[var(--border-subtle)] p-3.5 flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-3">
-                    <ProgressRing completed={totalDone} total={totalTasks} size={46} strokeWidth={4.5} />
-                    <div>
-                      <div className="text-sm font-bold text-[var(--text-primary)]">
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ProgressRing completed={totalDone} total={totalTasks} size={42} strokeWidth={4} />
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-[var(--text-primary)] truncate">
                         ملخص يوم {formatArabicShortDate(selectedDate)}
                       </div>
                       <div className="text-xs text-[var(--text-muted)] tabular-nums mt-0.5">
@@ -381,7 +485,7 @@ export function HistoryExportView({ todayDate, userId }: HistoryExportViewProps)
                       </div>
                     </div>
                   </div>
-                  <span className="text-xs font-medium text-[var(--text-muted)] shrink-0">
+                  <span className="text-[11px] font-medium text-[var(--text-muted)] shrink-0">
                     للقراءة فقط
                   </span>
                 </div>
@@ -393,6 +497,15 @@ export function HistoryExportView({ todayDate, userId }: HistoryExportViewProps)
           </div>
         </div>
       </section>
+
+      {/* Mobile BottomSheet for Past Day Date Picker */}
+      <BottomSheet
+        open={isMobileViewport && historyDateOpen}
+        onClose={() => setHistoryDateOpen(false)}
+        title="اختر يوماً للمراجعة"
+      >
+        {renderHistoryDatePickerBody()}
+      </BottomSheet>
 
       {/* Dedicated Single-Day Arabic Print View (visible only in @media print) */}
       <PrintableDayReport date={selectedDate} dean={dean} daily={daily} />
@@ -406,43 +519,56 @@ function ReadOnlySection({ title, items }: { title: string; items: TaskLogItem[]
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-[var(--text-primary)]">{title}</h3>
+        <h3 className="text-xs sm:text-sm font-bold text-[var(--text-primary)]">{title}</h3>
         <span className="text-xs text-[var(--text-muted)] tabular-nums">
           {toArabicNumber(doneCount)} / {toArabicNumber(items.length)} منجزة
         </span>
       </div>
 
       {items.length === 0 ? (
-        <p className="text-xs text-[var(--text-muted)] py-3">
+        <p className="text-xs text-[var(--text-muted)] py-2">
           لا توجد مهام مسجلة في هذا القسم.
         </p>
       ) : (
         <div className="divide-y divide-[var(--border-subtle)] rounded-xl bg-[var(--bg-subtle)]/35 border border-[var(--border-subtle)] overflow-hidden">
-          {items.map((item) => (
-            <div
-              key={item.task_id}
-              className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-            >
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-[var(--text-primary)]">
-                  {item.title_snapshot}
-                </p>
-                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
-                  <MemberChip memberId={item.owner_id} prefix="المسؤول:" compact />
-                  {item.status === 'done' && item.done_by && (
-                    <span>نفّذها: {getMemberName(item.done_by)}</span>
-                  )}
-                  {item.status === 'done' && item.done_at && (
-                    <span className="inline-flex items-center gap-1 tabular-nums">
-                      <Clock className="w-3 h-3" />
-                      {formatCairoTime(item.done_at)}
-                    </span>
-                  )}
+          {items.map((item) => {
+            const ownerName = item.is_general
+              ? 'عامة'
+              : item.owner_id
+                ? getMemberName(item.owner_id)
+                : 'عامة';
+            return (
+              <div
+                key={item.task_id}
+                className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-[var(--text-primary)] leading-snug">
+                    {item.title_snapshot}
+                  </p>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--text-muted)]">
+                    <span className="font-medium text-[var(--text-secondary)]">{ownerName}</span>
+                    {item.status === 'done' && item.done_by && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>نفّذها: {getMemberName(item.done_by)}</span>
+                      </>
+                    )}
+                    {item.status === 'done' && item.done_at && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1 tabular-nums">
+                          <Clock className="w-3 h-3" />
+                          {formatCairoTime(item.done_at)}
+                        </span>
+                      </>
+                    )}
+                  </div>
                 </div>
+                <StatusBadge status={item.status} size="xs" className="self-start sm:self-center" />
               </div>
-              <StatusBadge status={item.status} size="xs" className="self-start sm:self-center" />
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

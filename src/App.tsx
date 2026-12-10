@@ -1539,6 +1539,7 @@ function AgendaApp() {
             <button
               key={item.id}
               type="button"
+              aria-current={active ? 'page' : undefined}
               onClick={() => handleSelectTab(item.id)}
               className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center justify-between gap-3 active:scale-[0.99] transition-all cursor-pointer ${
                 active
@@ -1572,6 +1573,7 @@ function AgendaApp() {
         <div className="pt-3 mt-3 border-t border-[var(--border-default)] space-y-1">
           <button
             type="button"
+            aria-current={activeTab === 'commitments' ? 'page' : undefined}
             onClick={() => handleSelectTab('commitments')}
             className={`w-full min-h-[46px] px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 active:scale-[0.99] transition-all cursor-pointer ${
               activeTab === 'commitments'
@@ -1585,6 +1587,7 @@ function AgendaApp() {
 
           <button
             type="button"
+            aria-current={activeTab === 'report' || activeTab === 'history' ? 'page' : undefined}
             onClick={() =>
               handleSelectTab(activeTab === 'report' || activeTab === 'history' ? activeTab : 'report')
             }
@@ -1606,6 +1609,7 @@ function AgendaApp() {
         <div className="grid grid-cols-2 gap-2" role="group" aria-label="أقسام إضافية">
           <button
             type="button"
+            aria-current={activeTab === 'notes' ? 'page' : undefined}
             onClick={() => handleSelectTab('notes')}
             title="الملاحظات"
             aria-label={
@@ -1630,6 +1634,7 @@ function AgendaApp() {
 
           <button
             type="button"
+            aria-current={activeTab === 'dean' ? 'page' : undefined}
             onClick={() => handleSelectTab('dean')}
             title="استقبال العميد"
             aria-label={
@@ -1659,6 +1664,7 @@ function AgendaApp() {
 
           <button
             type="button"
+            aria-label="مركز الإشعارات والإعدادات"
             onClick={() => {
               setMobileMenuOpen(false);
               setNotifSheetOpen(true);
