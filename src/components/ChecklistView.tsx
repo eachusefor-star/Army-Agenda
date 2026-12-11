@@ -1,6 +1,5 @@
 import {
   ArrowDown,
-  ArrowLeftRight,
   ArrowUp,
   Ban,
   BellRing,
@@ -67,6 +66,7 @@ import { RichArabicText } from './RichArabicText';
 import { SkeletonCards } from './SkeletonCards';
 import { StatusBadge, getStatusIcon } from './StatusBadge';
 import { SwipeableCard } from './SwipeableCard';
+import { TaskBoxMotif, resolveTaskBoxTheme } from './TaskCardChrome';
 
 type StatusFilter = 'all' | DisplayStatusKey;
 type MemberScope = 'all' | number;
@@ -198,7 +198,7 @@ export function ChecklistView({
     !isDean ? Boolean(restoredDaily?.generalOnly) : false
   );
   const [taskTypeFilter, setTaskTypeFilter] = useState<TaskTypeFilter>(() =>
-    !isDean ? (restoredDaily?.taskTypeFilter ?? 'all') : 'all'
+    !isDean && !isSuddenMode ? (restoredDaily?.taskTypeFilter ?? 'all') : 'all'
   );
   const [sortMode, setSortMode] = useState<DailySortMode>(() => readDailySortMode());
 
@@ -276,7 +276,7 @@ export function ChecklistView({
           statusFilter: filter,
           memberScope: userChangedScopeRef.current ? memberScope : null,
           generalOnly,
-          taskTypeFilter,
+          taskTypeFilter: 'all',
         },
       });
     } else {
@@ -351,25 +351,27 @@ export function ChecklistView({
     [members]
   );
 
-  // Base items: in 'sudden' tab mode, show sudden + general tasks only
+  // Sudden tab shows strictly Sudden tasks only; Daily tab shows Daily routine + Sudden tasks together
   const modeBaseItems = useMemo(() => {
-    if (!isSuddenMode) return items;
-    return items.filter((item) => item.task_type === 'sudden' || Boolean(item.is_general));
-  }, [items, isSuddenMode]);
+    if (isDean) return items;
+    if (isSuddenMode) {
+      return items.filter((item) => item.task_type === 'sudden');
+    }
+    return items;
+  }, [items, isDean, isSuddenMode]);
 
-  // Member-scoped base list (Daily: selected member's tasks + all general tasks; Dean / All: everything)
+  // Member-scoped base list (selected member's tasks + general tasks in current tab; Dean / All: everything)
   const memberScopedItems = useMemo(() => {
     if (isDean || memberScope === 'all') return modeBaseItems;
     return modeBaseItems.filter((item) => Boolean(item.is_general) || item.owner_id === memberScope);
   }, [modeBaseItems, isDean, memberScope]);
 
   // Dynamic unfinished counts for member picker & filter sheet
-  const { generalOpenCount, routineOpenCount, suddenOpenCount, allTeamOpenCount, memberOpenCounts } =
+  const { generalOpenCount, suddenOpenCount, allTeamOpenCount, memberOpenCounts } =
     useMemo(() => {
       if (isDean) {
         return {
           generalOpenCount: 0,
-          routineOpenCount: 0,
           suddenOpenCount: 0,
           allTeamOpenCount: 0,
           memberOpenCounts: new Map<number, number>(),
@@ -379,11 +381,15 @@ export function ChecklistView({
       const memberMap = new Map<number, number>();
       let allOpen = 0;
       let genOpen = 0;
+      let sudOpen = 0;
 
       for (const item of modeBaseItems) {
         if (!isTaskUnfinished(item)) continue;
         allOpen += 1;
 
+        if (item.task_type === 'sudden') {
+          sudOpen += 1;
+        }
         if (item.is_general) {
           genOpen += 1;
         } else if (item.owner_id != null) {
@@ -391,37 +397,25 @@ export function ChecklistView({
         }
       }
 
-      let routineOpen = 0;
-      let suddenOpen = 0;
-      for (const item of memberScopedItems) {
-        if (!isTaskUnfinished(item)) continue;
-        if (item.task_type === 'sudden') {
-          suddenOpen += 1;
-        } else {
-          routineOpen += 1;
-        }
-      }
-
       return {
         generalOpenCount: genOpen,
-        routineOpenCount: routineOpen,
-        suddenOpenCount: suddenOpen,
+        suddenOpenCount: sudOpen,
         allTeamOpenCount: allOpen,
         memberOpenCounts: memberMap,
       };
-    }, [modeBaseItems, memberScopedItems, isDean]);
+    }, [modeBaseItems, isDean]);
 
-  // Items narrowed by member scope + general-only + routine/sudden
+  // Items narrowed by member scope + general-only + task type
   const scopedItems = useMemo(() => {
     if (isDean) return modeBaseItems;
     return memberScopedItems.filter((item) => {
       if (generalOnly && !item.is_general) return false;
-      if (taskTypeFilter !== 'all' && (item.task_type ?? 'routine') !== taskTypeFilter) {
+      if (!isSuddenMode && taskTypeFilter !== 'all' && (item.task_type ?? 'routine') !== taskTypeFilter) {
         return false;
       }
       return true;
     });
-  }, [modeBaseItems, memberScopedItems, isDean, generalOnly, taskTypeFilter]);
+  }, [modeBaseItems, memberScopedItems, isDean, isSuddenMode, generalOnly, taskTypeFilter]);
 
   const counts = useMemo(() => {
     const todo = scopedItems.filter((i) => i.status === 'todo').length;
@@ -499,13 +493,14 @@ export function ChecklistView({
   const activeFilterCount =
     (filter !== 'all' ? 1 : 0) +
     (!isDean && generalOnly ? 1 : 0) +
-    (!isDean && taskTypeFilter !== 'all' ? 1 : 0) +
+    (!isDean && !isSuddenMode && taskTypeFilter !== 'all' ? 1 : 0) +
     (searchQuery.trim().length > 0 ? 1 : 0) +
     (!isDean && sortMode !== 'time' ? 1 : 0);
 
   const hasSecondaryFilters =
     filter !== 'all' ||
-    (!isDean && (generalOnly || taskTypeFilter !== 'all')) ||
+    (!isDean && generalOnly) ||
+    (!isDean && !isSuddenMode && taskTypeFilter !== 'all') ||
     searchQuery.trim().length > 0;
 
   // Manual drag-and-drop reorder is enabled on Dean when unfiltered
@@ -898,13 +893,13 @@ export function ChecklistView({
         </div>
       </div>
 
-      {/* Type & Scope Filters (Daily & Sudden modes) */}
+      {/* Type & Scope Filter (Daily shows Routine + Sudden + General; Sudden tab shows General filter) */}
       {!isDean && (
         <div>
           <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-            النوع
+            {isSuddenMode ? 'النطاق' : 'النوع والنطاق'}
           </span>
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="تصفية حسب النوع">
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="تصفية حسب النوع والنطاق">
             <button
               type="button"
               aria-pressed={!generalOnly && taskTypeFilter === 'all'}
@@ -921,57 +916,58 @@ export function ChecklistView({
               الكل
             </button>
 
+            {!isSuddenMode && (
+              <>
+                <button
+                  type="button"
+                  aria-pressed={taskTypeFilter === 'routine'}
+                  onClick={() =>
+                    setTaskTypeFilter((prev) => (prev === 'routine' ? 'all' : 'routine'))
+                  }
+                  className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer active:scale-[0.97] ${
+                    taskTypeFilter === 'routine'
+                      ? 'bg-blue-600 text-white border-blue-600 dark:bg-blue-500 dark:border-blue-400'
+                      : 'bg-[var(--bg-subtle)]/65 text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  يومية روتينية
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={taskTypeFilter === 'sudden'}
+                  onClick={() =>
+                    setTaskTypeFilter((prev) => (prev === 'sudden' ? 'all' : 'sudden'))
+                  }
+                  className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 transition-all cursor-pointer active:scale-[0.97] ${
+                    taskTypeFilter === 'sudden'
+                      ? 'bg-amber-600 text-white border-amber-600 dark:bg-amber-500 dark:border-amber-400'
+                      : 'bg-[var(--bg-subtle)]/65 text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <span>مفاجئة</span>
+                  {suddenOpenCount > 0 && (
+                    <span className="tabular-nums opacity-85">
+                      {toArabicNumber(suddenOpenCount)}
+                    </span>
+                  )}
+                </button>
+              </>
+            )}
+
             <button
               type="button"
               aria-pressed={generalOnly}
               onClick={() => setGeneralOnly((prev) => !prev)}
               className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 transition-all cursor-pointer active:scale-[0.97] ${
                 generalOnly
-                  ? 'bg-red-600 text-white border-red-600 dark:bg-red-500 dark:border-red-400'
+                  ? 'bg-teal-600 text-white border-teal-600 dark:bg-teal-500 dark:border-teal-400'
                   : 'bg-[var(--bg-subtle)]/65 text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
               }`}
             >
               <span>عامة فقط</span>
               {generalOpenCount > 0 && (
                 <span className="tabular-nums opacity-85">{toArabicNumber(generalOpenCount)}</span>
-              )}
-            </button>
-
-            {!isSuddenMode && (
-              <button
-                type="button"
-                aria-pressed={taskTypeFilter === 'routine'}
-                onClick={() =>
-                  setTaskTypeFilter((prev) => (prev === 'routine' ? 'all' : 'routine'))
-                }
-                className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 transition-all cursor-pointer active:scale-[0.97] ${
-                  taskTypeFilter === 'routine'
-                    ? 'bg-blue-600/12 dark:bg-blue-500/20 text-blue-700 dark:text-blue-200 border-blue-400/60'
-                    : 'bg-[var(--bg-subtle)]/65 text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <span>روتينية</span>
-                {routineOpenCount > 0 && (
-                  <span className="tabular-nums opacity-80">{toArabicNumber(routineOpenCount)}</span>
-                )}
-              </button>
-            )}
-
-            <button
-              type="button"
-              aria-pressed={taskTypeFilter === 'sudden'}
-              onClick={() =>
-                setTaskTypeFilter((prev) => (prev === 'sudden' ? 'all' : 'sudden'))
-              }
-              className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 transition-all cursor-pointer active:scale-[0.97] ${
-                taskTypeFilter === 'sudden'
-                  ? 'bg-amber-500/15 dark:bg-amber-500/22 text-amber-800 dark:text-amber-200 border-amber-400/75'
-                  : 'bg-[var(--bg-subtle)]/65 text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <span>مفاجئة فقط</span>
-              {suddenOpenCount > 0 && (
-                <span className="tabular-nums opacity-80">{toArabicNumber(suddenOpenCount)}</span>
               )}
             </button>
           </div>
@@ -1040,9 +1036,9 @@ export function ChecklistView({
   // Build concise human-readable active filter summary items ONLY when secondary filters are active
   const activeSummaryParts: string[] = [];
   if (filter !== 'all') activeSummaryParts.push(getLabel(filter));
+  if (!isDean && !isSuddenMode && taskTypeFilter === 'routine') activeSummaryParts.push('يومية روتينية');
+  if (!isDean && !isSuddenMode && taskTypeFilter === 'sudden') activeSummaryParts.push('مفاجئة');
   if (!isDean && generalOnly) activeSummaryParts.push('عامة فقط');
-  if (!isDean && taskTypeFilter === 'routine') activeSummaryParts.push('روتينية');
-  if (!isDean && taskTypeFilter === 'sudden') activeSummaryParts.push('مفاجئة فقط');
   if (!isDean && sortMode !== 'time') {
     const sortLabel = DAILY_SORT_OPTIONS.find((o) => o.id === sortMode)?.label;
     if (sortLabel) activeSummaryParts.push(`ترتيب: ${sortLabel}`);
@@ -1297,8 +1293,8 @@ export function ChecklistView({
         ) : isSuddenMode ? (
           <EmptyState
             variant="tasks"
-            title="لا توجد مهام مفاجئة أو عامة اليوم"
-            description="أي مهمة مفاجئة أو مهمة عامة للفريق ستظهر هنا تلقائياً بشارة واضحة."
+            title="لا توجد مهام مفاجئة اليوم"
+            description="المهام المفاجئة الطارئة منفصلة تماماً عن المهام اليومية وتظهر هنا فقط."
             actionLabel={!effectiveReadOnly ? 'إضافة مهمة مفاجئة' : undefined}
             onAction={!effectiveReadOnly ? onAddClick : undefined}
           />
@@ -1415,6 +1411,24 @@ export function ChecklistView({
               }
             };
 
+            const boxTheme = resolveTaskBoxTheme(item, list, {
+              isViewingFutureDay,
+              viewingDate,
+            });
+            const BoxTypeIcon = boxTheme.Icon;
+
+            const cardFrameClass = isDragTarget
+              ? 'bg-[var(--bg-surface)] border-blue-500 ring-2 ring-blue-500/25'
+              : isCancelled
+                ? 'bg-zinc-100/75 dark:bg-zinc-900/55 border-zinc-300/75 dark:border-zinc-700/75'
+                : isDone
+                  ? boxTheme.doneSurfaceClass
+                  : overdue
+                    ? `${boxTheme.cardSurfaceClass} ring-1 ring-orange-400/55 dark:ring-orange-500/40`
+                    : isAdminOverride
+                      ? `${boxTheme.cardSurfaceClass} ring-1 ring-amber-400/60`
+                      : boxTheme.cardSurfaceClass;
+
             return (
               <div
                 key={item.task_id}
@@ -1469,21 +1483,31 @@ export function ChecklistView({
                         handleDrop(e as unknown as DragEvent<HTMLElement>, item.task_id)
                       }
                       onDragEnd={handleDragEnd}
-                      className={`rounded-2xl bg-[var(--bg-surface)] border surface-card-interactive p-4 sm:p-5 ${
-                        isDragTarget
-                          ? 'border-blue-500 ring-2 ring-blue-500/25'
-                          : isCancelled
-                            ? 'border-zinc-300/70 dark:border-zinc-700/80'
-                            : overdue
-                              ? 'border-orange-300/90 dark:border-orange-500/45'
-                              : item.carried_from && !isDone
-                                ? 'border-amber-300/80 dark:border-amber-500/40'
-                                : isAdminOverride
-                                  ? 'border-amber-300/90 dark:border-amber-500/45'
-                                  : 'border-[var(--border-default)]'
-                      }`}
+                      className={`relative overflow-hidden rounded-2xl border surface-card-interactive p-4 sm:p-5 ${cardFrameClass}`}
                     >
-                      <div className="flex items-start gap-3">
+                      {/* Top-edge signature color bar per task type */}
+                      {!isCancelled && (
+                        <div
+                          aria-hidden="true"
+                          className={`absolute inset-x-0 top-0 h-[3px] ${
+                            isDone ? boxTheme.doneTopBarClass : boxTheme.topBarClass
+                          }`}
+                        />
+                      )}
+
+                      {/* Custom subtle geometric corner SVG graphic per task type */}
+                      {!isCancelled && (
+                        <TaskBoxMotif
+                          kind={boxTheme.kind}
+                          className={
+                            isDone
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : boxTheme.motifColorClass
+                          }
+                        />
+                      )}
+
+                      <div className="relative z-10 flex items-start gap-3">
                         {/* Drag Handle (desktop) + Animated Check / Lock Circle */}
                         <div className="flex items-center gap-1.5 pt-0.5 shrink-0">
                           {canReorder && (
@@ -1517,10 +1541,39 @@ export function ChecklistView({
                           />
                         </div>
 
-                        {/* Title, Badges & Metadata Column */}
+                        {/* Title, Category Kicker & Metadata Column */}
                         <div className="flex-1 min-w-0">
                           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 sm:gap-3">
-                            <div className="min-w-0 space-y-1.5">
+                            <div className="min-w-0 space-y-1">
+                              {/* Clean unboxed typographic type kicker with distinctive icon */}
+                              <div
+                                className={`flex items-center gap-1.5 flex-wrap text-[11px] font-bold tracking-tight ${
+                                  isCancelled || isDone
+                                    ? 'text-[var(--text-muted)]'
+                                    : boxTheme.kickerTextClass
+                                }`}
+                              >
+                                <BoxTypeIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>{boxTheme.label}</span>
+                                {boxTheme.secondaryTags.map((tag) => (
+                                  <span key={tag} className="inline-flex items-center gap-1.5">
+                                    <span aria-hidden="true" className="opacity-50">
+                                      ·
+                                    </span>
+                                    <span>{tag}</span>
+                                  </span>
+                                ))}
+                                {isAdminOverride && (
+                                  <span className="inline-flex items-center gap-1 text-amber-800 dark:text-amber-300">
+                                    <span aria-hidden="true" className="opacity-50">
+                                      ·
+                                    </span>
+                                    <ShieldAlert className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                    <span>تجاوز الإدارة</span>
+                                  </span>
+                                )}
+                              </div>
+
                               <h2
                                 className={`text-[15px] sm:text-base font-semibold leading-relaxed break-words text-[var(--text-primary)] transition-colors ${
                                   isDone
@@ -1532,40 +1585,6 @@ export function ChecklistView({
                               >
                                 <RichArabicText text={item.title_snapshot} />
                               </h2>
-
-                              {/* Contextual Task Badges: Carried Over / Future Scheduled / Sudden / Admin Override */}
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                {item.carried_from && (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border border-orange-300/80 dark:border-orange-500/40 bg-orange-50 dark:bg-orange-500/15 text-orange-800 dark:text-orange-300">
-                                    <ArrowLeftRight className="w-3 h-3 shrink-0" aria-hidden="true" />
-                                    <span>
-                                      مرحّلة من {formatArabicShortDate(item.carried_from)}
-                                    </span>
-                                  </span>
-                                )}
-
-                                {isViewingFutureDay && viewingDate && (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border border-sky-300/80 dark:border-sky-500/35 bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300">
-                                    <CalendarClock className="w-3 h-3 shrink-0" aria-hidden="true" />
-                                    <span>مجدولة لـ {formatArabicShortDate(viewingDate)}</span>
-                                  </span>
-                                )}
-
-                                {item.task_type === 'sudden' && (
-                                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold border border-purple-200 dark:border-purple-500/35 bg-purple-50 dark:bg-purple-500/15 text-purple-700 dark:text-purple-300">
-                                    مفاجئة
-                                  </span>
-                                )}
-
-                                {isAdminOverride && (
-                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border border-amber-300/80 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300">
-                                    <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                                    <span>
-                                      تجاوز الإدارة (<bdi dir="ltr">Admin override</bdi>)
-                                    </span>
-                                  </span>
-                                )}
-                              </div>
                             </div>
 
                             {/* Status Control + Quick Cancel on Carried-over Tasks */}
@@ -1687,13 +1706,19 @@ export function ChecklistView({
                             </div>
                           )}
 
-                          {/* Metadata Row: Owner / General Chip, Due Chip, Lock Attribution, Reason & Actions */}
-                          <div className="mt-3.5 pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-y-2.5 gap-x-3">
+                          {/* Metadata Row: Owner / General, Due Time, Lock Attribution, Reason & Actions */}
+                          <div
+                            className={`mt-3.5 pt-3 border-t flex flex-wrap items-center justify-between gap-y-2.5 gap-x-3 ${
+                              isDone || isCancelled
+                                ? 'border-[var(--border-subtle)]'
+                                : boxTheme.dividerClass
+                            }`}
+                          >
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                               {isGeneral ? (
-                                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 ring-1 ring-inset ring-indigo-500/25">
+                                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-700 dark:text-teal-300">
                                   <Users className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                                  <span>عامة</span>
+                                  <span>عامة للفريق</span>
                                 </span>
                               ) : effectiveOwnerId ? (
                                 <MemberChip

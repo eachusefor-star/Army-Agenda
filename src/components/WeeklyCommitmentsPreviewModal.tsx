@@ -2,7 +2,11 @@ import { FileDown, Loader2, Printer, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
 import { formatPdfFileName, type WeekDayGroup } from '../shared/weeklyCommitments';
-import { WeeklyCommitmentsPrintPage } from './WeeklyCommitmentsPrintPage';
+import {
+  WEEKLY_PDF_TEMPLATES,
+  WeeklyCommitmentsPrintPage,
+  type WeeklyPdfTemplateId,
+} from './WeeklyCommitmentsPrintPage';
 
 interface WeeklyCommitmentsPreviewModalProps {
   open: boolean;
@@ -12,6 +16,8 @@ interface WeeklyCommitmentsPreviewModalProps {
   totalRows: number;
   balancedRowHeightPx: number | null;
   savingPdf: boolean;
+  template: WeeklyPdfTemplateId;
+  onSelectTemplate: (next: WeeklyPdfTemplateId) => void;
   onDownloadPdf: () => void;
   onPrint: () => void;
 }
@@ -28,6 +34,8 @@ export function WeeklyCommitmentsPreviewModal({
   totalRows,
   balancedRowHeightPx,
   savingPdf,
+  template,
+  onSelectTemplate,
   onDownloadPdf,
   onPrint,
 }: WeeklyCommitmentsPreviewModalProps) {
@@ -35,6 +43,8 @@ export function WeeklyCommitmentsPreviewModal({
   const [scale, setScale] = useState(0.45);
 
   const suggestedFileName = `${formatPdfFileName(weekStartSaturday)}.pdf`;
+  const activeTemplateMeta =
+    WEEKLY_PDF_TEMPLATES.find((t) => t.id === template) ?? WEEKLY_PDF_TEMPLATES[0];
 
   useEffect(() => {
     if (!open) return;
@@ -75,17 +85,17 @@ export function WeeklyCommitmentsPreviewModal({
     <AnimatePresence>
       {open && (
         <div
-          className="fixed inset-0 z-50 flex flex-col bg-slate-950/85 backdrop-blur-sm no-print"
+          className="fixed inset-0 z-50 flex flex-col bg-slate-950/88 backdrop-blur-sm no-print"
           role="dialog"
           aria-modal="true"
           aria-label="معاينة طباعة جدول الالتزامات الأسبوعية"
         >
-          {/* Top Action Bar */}
-          <div className="shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-default)] px-3 sm:px-5 py-2.5 pt-safe">
+          {/* Top Action Bar + 4 Ink-Saving PDF Template Switcher */}
+          <div className="shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-default)] px-3 sm:px-5 py-2.5 pt-safe space-y-2.5">
             <div className="max-w-4xl mx-auto flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h2 className="text-sm sm:text-base font-bold text-[var(--text-primary)] truncate">
-                  معاينة صفحة PDF (A4)
+                  معاينة وتصاميم PDF (A4 — موفّر للحبر)
                 </h2>
                 <p className="text-[11px] text-[var(--text-muted)] truncate tabular-nums">
                   {suggestedFileName}
@@ -128,6 +138,38 @@ export function WeeklyCommitmentsPreviewModal({
                 </button>
               </div>
             </div>
+
+            {/* 4 Ink-Saving PDF Design Tabs */}
+            <div className="max-w-4xl mx-auto space-y-1.5">
+              <div
+                className="grid grid-cols-2 sm:grid-cols-4 gap-1.5"
+                role="tablist"
+                aria-label="اختيار تصميم ملف PDF"
+              >
+                {WEEKLY_PDF_TEMPLATES.map((item) => {
+                  const active = template === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => onSelectTemplate(item.id)}
+                      className={`min-h-[40px] px-2.5 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer whitespace-nowrap truncate ${
+                        active
+                          ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-950 dark:border-white shadow-xs'
+                          : 'bg-[var(--bg-subtle)]/80 text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)] hover:border-slate-400 dark:hover:border-slate-500'
+                      }`}
+                    >
+                      {item.num}. {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-[var(--text-muted)] truncate">
+                {activeTemplateMeta.shortDesc}
+              </p>
+            </div>
           </div>
 
           {/* Scrollable Scaled A4 Paper Stage */}
@@ -136,15 +178,16 @@ export function WeeklyCommitmentsPreviewModal({
             className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-4 sm:py-6 flex flex-col items-center"
           >
             <motion.div
-              initial={{ opacity: 0, y: 10 }}
+              key={template}
+              initial={{ opacity: 0.75, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 10 }}
-              transition={{ duration: 0.18 }}
+              exit={{ opacity: 0.75, y: 6 }}
+              transition={{ duration: 0.16 }}
               style={{
                 width: `${scaledWidth}px`,
                 height: `${scaledHeight}px`,
               }}
-              className="relative shrink-0 rounded-lg shadow-2xl ring-1 ring-black/20 overflow-hidden bg-white"
+              className="relative shrink-0 rounded-md shadow-2xl ring-1 ring-black/25 overflow-hidden bg-white"
             >
               <div
                 style={{
@@ -158,6 +201,7 @@ export function WeeklyCommitmentsPreviewModal({
                   weekStartSaturday={weekStartSaturday}
                   dayGroups={dayGroups}
                   totalRows={totalRows}
+                  template={template}
                   mode="full"
                   balancedRowHeightPx={balancedRowHeightPx}
                 />
@@ -165,7 +209,7 @@ export function WeeklyCommitmentsPreviewModal({
             </motion.div>
 
             <p className="mt-3 pb-safe text-[11px] text-slate-300 text-center">
-              صفحة A4 عمودية واحدة · اضغط «حفظ PDF» لتنزيل الملف مباشرة أو «طباعة» للطباعة الفورية
+              جميع التصاميم الأربعة بخلفية بيضاء صافية وحدود سوداء حادة لتوفير الحبر · اختر التصميم المناسب وأخبرني برقمه لنثبته
             </p>
           </div>
         </div>

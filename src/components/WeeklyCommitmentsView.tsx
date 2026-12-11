@@ -1,9 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
+  CalendarRange,
   ChevronLeft,
   ChevronRight,
+  Clock,
   FileText,
+  Pencil,
   Plus,
   RefreshCw,
 } from 'lucide-react';
@@ -27,8 +30,10 @@ import { SkeletonCards } from './SkeletonCards';
 import { WeeklyCommitmentFormSheet } from './WeeklyCommitmentFormSheet';
 import { WeeklyCommitmentsPreviewModal } from './WeeklyCommitmentsPreviewModal';
 import {
+  WEEKLY_PDF_TEMPLATES,
   WeeklyCommitmentsPrintPage,
   computeBalancedRowHeightPx,
+  type WeeklyPdfTemplateId,
 } from './WeeklyCommitmentsPrintPage';
 
 interface WeeklyCommitmentsViewProps {
@@ -60,6 +65,25 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
   // Print preview modal & direct PDF generation state
   const [previewOpen, setPreviewOpen] = useState(false);
   const [savingPdf, setSavingPdf] = useState(false);
+
+  // Selected ink-saving PDF template (1–4)
+  const [pdfTemplate, setPdfTemplate] = useState<WeeklyPdfTemplateId>(() => {
+    if (typeof window === 'undefined') return 'classic';
+    const saved = localStorage.getItem('agenda-weekly-pdf-template');
+    if (saved === 'classic' || saved === 'minimal' || saved === 'grid' || saved === 'framed') {
+      return saved;
+    }
+    return 'classic';
+  });
+
+  const handleSelectPdfTemplate = useCallback((next: WeeklyPdfTemplateId) => {
+    setPdfTemplate(next);
+    try {
+      localStorage.setItem('agenda-weekly-pdf-template', next);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   // Mark body print mode while Weekly Commitments screen is mounted so Ctrl+P / Print isolates the A4 portal
   useEffect(() => {
@@ -116,14 +140,29 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
 
     if (!innerEl || !headerEl || !theadEl || !tbodyEl) return;
 
-    const innerHeight = innerEl.getBoundingClientRect().height;
+    const innerStyle = window.getComputedStyle(innerEl);
+    const padTop = Number.parseFloat(innerStyle.paddingTop) || 0;
+    const padBottom = Number.parseFloat(innerStyle.paddingBottom) || 0;
+    const borderTop = Number.parseFloat(innerStyle.borderTopWidth) || 0;
+    const borderBottom = Number.parseFloat(innerStyle.borderBottomWidth) || 0;
+    const innerUsableHeight =
+      innerEl.getBoundingClientRect().height - padTop - padBottom - borderTop - borderBottom;
+
     const headerStyle = window.getComputedStyle(headerEl);
     const headerMarginBottom = Number.parseFloat(headerStyle.marginBottom) || 0;
     const headerTotalHeight = headerEl.getBoundingClientRect().height + headerMarginBottom;
     const theadHeight = theadEl.getBoundingClientRect().height;
+    const footerEl = innerEl.querySelector<HTMLElement>('.weekly-a4-footer');
+    const footerHeight = footerEl
+      ? footerEl.getBoundingClientRect().height +
+        (Number.parseFloat(window.getComputedStyle(footerEl).marginTop) || 0)
+      : 0;
 
-    // 2px outer table border safety margin
-    const availableBodyHeight = Math.max(0, innerHeight - headerTotalHeight - theadHeight - 2);
+    // 4px safety margin for double/thick outer table borders
+    const availableBodyHeight = Math.max(
+      0,
+      innerUsableHeight - headerTotalHeight - theadHeight - footerHeight - 4
+    );
     if (availableBodyHeight <= 0) return;
 
     const rowEls = Array.from(
@@ -172,9 +211,9 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
 
   useLayoutEffect(() => {
     measureRenderedA4();
-  }, [measureRenderedA4, dayGroups, weekStart]);
+  }, [measureRenderedA4, dayGroups, weekStart, pdfTemplate]);
 
-  // Re-measure once web fonts finish loading so measurements use actual IBM Plex Sans Arabic metrics
+  // Re-measure once web fonts finish loading
   useEffect(() => {
     let active = true;
     if (typeof document !== 'undefined' && document.fonts?.ready) {
@@ -194,14 +233,11 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
       if (!targetGroup) return false;
 
       if (!editing) {
-        // Adding to an empty day fills its existing 1 empty row (delta = 0)
-        // Adding to a non-empty day appends 1 new row (delta = +1)
         const deltaRows = targetGroup.items.length === 0 ? 0 : 1;
         if (deltaRows === 0) return measurement.isOverflowing;
         return measurement.remainingExtraRows < deltaRows;
       }
 
-      // Editing on the same day never adds a new row
       if (editing.commitment_date === targetDate) {
         return false;
       }
@@ -215,11 +251,8 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
     [dayGroups, measurement.isOverflowing, measurement.remainingExtraRows]
   );
 
-  // Page is full for adding new rows when no extra row capacity remains
   const isPageFull = measurement.remainingExtraRows <= 0;
-  // Every single day already has at least 1 commitment AND no extra rows remain
-  const isCompletelyFull =
-    isPageFull && dayGroups.every((g) => g.items.length > 0);
+  const isCompletelyFull = isPageFull && dayGroups.every((g) => g.items.length > 0);
 
   // Mutations
   const createMutation = useMutation({
@@ -318,7 +351,7 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
     setSavingPdf(true);
     try {
       const { downloadWeeklyCommitmentsPdf } = await import('../lib/weeklyCommitmentsPdf');
-      const { fileName } = await downloadWeeklyCommitmentsPdf(weekStart, dayGroups);
+      const { fileName } = await downloadWeeklyCommitmentsPdf(weekStart, dayGroups, pdfTemplate);
       toast.success(`تم حفظ الملف: ${fileName}`);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'تعذر إنشاء ملف PDF.';
@@ -326,7 +359,7 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
     } finally {
       setSavingPdf(false);
     }
-  }, [dayGroups, savingPdf, weekStart]);
+  }, [dayGroups, pdfTemplate, savingPdf, weekStart]);
 
   const handlePrint = useCallback(() => {
     const previousTitle = document.title;
@@ -345,108 +378,107 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
     };
 
     window.addEventListener('afterprint', restore);
-    // Call window.print() synchronously inside the click gesture so mobile browsers never block it
     window.print();
     window.setTimeout(restore, 3000);
   }, [weekStart]);
 
   const isCurrentWeek = weekStart === currentWeekStart;
   const weekRangeLabel = formatWeekRangeLabel(weekStart);
+  const activeTemplateMeta =
+    WEEKLY_PDF_TEMPLATES.find((t) => t.id === pdfTemplate) ?? WEEKLY_PDF_TEMPLATES[0];
 
   return (
     <>
       {/* =====================================================================
-          INTERACTIVE MOBILE-FIRST SCREEN (hidden during print)
+          ORIGINAL INTERACTIVE ENTRY SCREEN (restored cleanly; hidden during print)
          ===================================================================== */}
-      <section aria-label="جدول الالتزامات الأسبوعية" className="space-y-3.5 no-print">
-        {/* Compact Header Row: Title + Capacity Counter + PDF Button */}
-        <div className="space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
+      <section aria-label="جدول الالتزامات الأسبوعية" className="space-y-4 no-print">
+        {/* Header & Week Switcher Card */}
+        <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] surface-card p-4 sm:p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="min-w-0">
-              <h1 className="text-lg sm:text-xl font-bold text-[var(--text-primary)] tracking-tight leading-snug truncate">
-                جدول الالتزامات الأسبوعية
-              </h1>
-              <div className="flex items-center gap-2 text-xs mt-0.5 tabular-nums">
+              <div className="flex items-center gap-2">
+                <CalendarRange className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0" />
+                <h1 className="text-lg sm:text-xl font-bold text-[var(--text-primary)] truncate">
+                  جدول الالتزامات الأسبوعية
+                </h1>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-muted)] tabular-nums">
                 <span
                   className={
                     isPageFull
-                      ? 'font-bold text-amber-600 dark:text-amber-400'
-                      : 'font-medium text-[var(--text-muted)]'
+                      ? 'font-bold text-amber-700 dark:text-amber-300'
+                      : 'font-medium'
                   }
                 >
-                  {toArabicDigits(totalRows)} / {toArabicDigits(measurement.capacityRows)} صف
+                  {toArabicDigits(totalRows)} / {toArabicDigits(measurement.capacityRows)} صف في صفحة A4
                 </span>
-                {isPageFull && (
-                  <>
-                    <span className="text-[var(--text-muted)]" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="font-bold text-red-600 dark:text-red-400">
-                      {isCompletelyFull ? 'الصفحة ممتلئة' : 'الصفحة ممتلئة (يمكن تعبئة الأيام الفارغة فقط)'}
-                    </span>
-                  </>
-                )}
+                <span aria-hidden="true">·</span>
+                <span>تصميم PDF: {activeTemplateMeta.num}. {activeTemplateMeta.label}</span>
               </div>
             </div>
 
             <button
               type="button"
               onClick={() => setPreviewOpen(true)}
-              className="min-h-[42px] px-3.5 sm:px-4 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 shadow-sm shadow-blue-600/20 active:scale-[0.97] transition-all cursor-pointer shrink-0 whitespace-nowrap"
+              className="min-h-[44px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm shadow-blue-600/20 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
             >
-              <FileText className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>PDF</span>
+              <FileText className="w-4 h-4 shrink-0" />
+              <span>معاينة وتصاميم PDF (٤)</span>
             </button>
           </div>
 
-          {/* Compact Week Navigator (matches DailyDayHeader rhythm) */}
-          <div className="flex items-center gap-1.5 sm:gap-2 w-full min-w-0">
+          {/* Week Navigator */}
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-subtle)]/75 border border-[var(--border-default)] p-1.5">
             <button
               type="button"
-              onClick={() => setWeekStart(currentWeekStart)}
-              className={`min-h-[42px] px-3 sm:px-3.5 rounded-full text-xs font-bold border transition-all cursor-pointer shrink-0 whitespace-nowrap active:scale-[0.97] ${
-                isCurrentWeek
-                  ? 'bg-blue-600 dark:bg-blue-500 text-white border-transparent shadow-xs'
-                  : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
-              }`}
+              onClick={() => setWeekStart((prev) => shiftIsoDate(prev, -7))}
+              aria-label="الأسبوع السابق"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] active:scale-95 transition-all cursor-pointer"
             >
-              هذا الأسبوع
+              <ChevronRight className="w-4 h-4" />
             </button>
 
-            <div className="flex-1 min-w-0 min-h-[44px] rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] flex items-center justify-between px-0.5">
-              <button
-                type="button"
-                onClick={() => setWeekStart((prev) => shiftIsoDate(prev, -7))}
-                aria-label="الأسبوع السابق"
-                title="الأسبوع السابق"
-                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer shrink-0"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-
-              <span className="flex-1 min-w-0 text-center text-xs sm:text-[13px] font-bold text-[var(--text-primary)] tabular-nums truncate px-1">
+            <div className="flex-1 min-w-0 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2.5 text-center px-1">
+              <span className="text-xs sm:text-sm font-bold text-[var(--text-primary)] tabular-nums truncate">
                 {weekRangeLabel}
               </span>
-
-              <button
-                type="button"
-                onClick={() => setWeekStart((prev) => shiftIsoDate(prev, 7))}
-                aria-label="الأسبوع التالي"
-                title="الأسبوع التالي"
-                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:scale-95 transition-all cursor-pointer shrink-0"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
+              {!isCurrentWeek && (
+                <button
+                  type="button"
+                  onClick={() => setWeekStart(currentWeekStart)}
+                  className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer shrink-0"
+                >
+                  الأسبوع الحالي
+                </button>
+              )}
             </div>
+
+            <button
+              type="button"
+              onClick={() => setWeekStart((prev) => shiftIsoDate(prev, 7))}
+              aria-label="الأسبوع التالي"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] active:scale-95 transition-all cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
           </div>
+
+          {isPageFull && (
+            <div className="rounded-xl bg-amber-50 dark:bg-amber-500/12 border border-amber-200 dark:border-amber-500/30 px-3 py-2 text-xs font-medium text-amber-800 dark:text-amber-200">
+              {isCompletelyFull
+                ? 'اكتملت سعة صفحة A4 الواحدة لهذا الأسبوع. يمكنك تعديل أو حذف التزام لإضافة آخر.'
+                : 'اكتملت الصفوف الإضافية في صفحة A4 — يمكنك الإضافة فقط في الأيام الفارغة حالياً.'}
+            </div>
+          )}
         </div>
 
-        {/* Loading / Error / 7 Day Sections */}
+        {/* Loading / Error / 7 Day Cards (Saturday to Friday) */}
         {commitmentsQuery.isLoading ? (
           <SkeletonCards count={4} />
         ) : commitmentsQuery.isError ? (
-          <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] surface-card p-6 text-center space-y-3">
-            <div className="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-red-500/15 text-red-400">
+          <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-6 text-center space-y-3">
+            <div className="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-red-50 dark:bg-red-500/15 text-red-600 dark:text-red-400">
               <AlertCircle className="w-5 h-5" />
             </div>
             <div className="space-y-1">
@@ -470,30 +502,36 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
           </div>
         ) : (
           <div className="space-y-2.5">
-            {dayGroups.map(({ day, items }) => {
-              const isTodayDay = day.isoDate === calendarToday;
-              const dayAddBlocked = wouldOverflowForDate(day.isoDate, null);
+            {dayGroups.map((group) => {
+              const isToday = group.day.isoDate === calendarToday;
+              const disabledAdd = wouldOverflowForDate(group.day.isoDate, null);
 
               return (
-                <div
-                  key={day.isoDate}
-                  className={`rounded-2xl bg-[var(--bg-surface)] border surface-card overflow-hidden ${
-                    isTodayDay
-                      ? 'border-blue-500/50 dark:border-blue-400/45'
+                <article
+                  key={group.day.isoDate}
+                  className={`rounded-2xl bg-[var(--bg-surface)] border surface-card overflow-hidden transition-colors ${
+                    isToday
+                      ? 'border-blue-400/85 dark:border-blue-500/55 ring-1 ring-blue-500/20'
                       : 'border-[var(--border-default)]'
                   }`}
                 >
-                  {/* Day Header Strip */}
-                  <div className="px-3.5 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 bg-[var(--bg-subtle)]/45">
-                    <div className="flex items-baseline gap-2 min-w-0">
-                      <h2 className="text-sm font-bold text-[var(--text-primary)] whitespace-nowrap">
-                        {day.weekdayName}
+                  {/* Day Card Header */}
+                  <div
+                    className={`px-4 py-3 flex items-center justify-between gap-2 border-b ${
+                      isToday
+                        ? 'bg-blue-50/75 dark:bg-blue-500/12 border-blue-200/70 dark:border-blue-500/25'
+                        : 'bg-[var(--bg-subtle)]/55 border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h2 className="text-sm sm:text-base font-bold text-[var(--text-primary)]">
+                        {group.day.weekdayName}
                       </h2>
-                      <span className="text-xs text-[var(--text-muted)] tabular-nums truncate">
-                        {day.shortLabel}
+                      <span className="text-xs font-semibold text-[var(--text-muted)] tabular-nums">
+                        {group.day.slashDate}
                       </span>
-                      {isTodayDay && (
-                        <span className="text-[11px] font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
+                      {isToday && (
+                        <span className="text-[11px] font-bold text-blue-700 dark:text-blue-300">
                           · اليوم
                         </span>
                       )}
@@ -501,47 +539,47 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
 
                     <button
                       type="button"
-                      onClick={() => handleOpenAddForDay(day.isoDate)}
-                      aria-disabled={dayAddBlocked}
-                      aria-label={`إضافة التزام ليوم ${day.weekdayName}`}
-                      title={dayAddBlocked ? 'الصفحة ممتلئة' : `إضافة التزام ليوم ${day.weekdayName}`}
-                      className={`min-h-[40px] min-w-[40px] -my-1 -me-1 inline-flex items-center justify-center rounded-xl transition-all cursor-pointer shrink-0 ${
-                        dayAddBlocked
-                          ? 'text-[var(--text-muted)] opacity-45 hover:opacity-70'
-                          : 'text-blue-600 dark:text-blue-400 hover:bg-blue-600/10 dark:hover:bg-blue-500/15 active:scale-95'
-                      }`}
+                      disabled={disabledAdd}
+                      onClick={() => handleOpenAddForDay(group.day.isoDate)}
+                      aria-label={`إضافة التزام ليوم ${group.day.weekdayName}`}
+                      className="min-h-[38px] px-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-blue-50 dark:hover:bg-blue-500/15 hover:border-blue-300 dark:hover:border-blue-500/40 text-xs font-bold text-blue-700 dark:text-blue-300 inline-flex items-center gap-1 active:scale-95 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
                     >
-                      <Plus className="w-5 h-5" />
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>إضافة</span>
                     </button>
                   </div>
 
-                  {/* Day Commitments List or Empty State */}
-                  {items.length === 0 ? (
-                    <div className="px-3.5 py-3 text-xs text-[var(--text-muted)]">
-                      لا توجد التزامات
+                  {/* Commitments List for Day */}
+                  {group.items.length === 0 ? (
+                    <div className="px-4 py-3 text-xs text-[var(--text-muted)]">
+                      لا توجد التزامات مسجلة لهذا اليوم
                     </div>
                   ) : (
                     <ul className="divide-y divide-[var(--border-subtle)]">
-                      {items.map((item) => {
-                        const militaryTime = formatMilitaryTimeArabic(item.commitment_time);
+                      {group.items.map((item) => {
+                        const timeStr = formatMilitaryTimeArabic(item.commitment_time);
                         return (
                           <li key={item.id}>
                             <button
                               type="button"
                               onClick={() => handleOpenEdit(item)}
-                              className="w-full min-h-[48px] px-3.5 py-2.5 text-start flex items-center justify-between gap-3 hover:bg-[var(--bg-subtle)]/65 active:bg-[var(--bg-subtle)] transition-colors cursor-pointer"
+                              className="w-full px-4 py-3 text-right hover:bg-[var(--bg-subtle)]/65 active:bg-[var(--bg-subtle)] transition-colors flex items-center justify-between gap-3 cursor-pointer group"
                             >
-                              <span className="flex-1 min-w-0 text-sm font-medium text-[var(--text-primary)] leading-relaxed break-words">
+                              <span className="text-sm font-semibold text-[var(--text-primary)] leading-relaxed break-words flex-1 min-w-0">
                                 {item.title}
                               </span>
-                              <span
-                                className={`shrink-0 text-sm tabular-nums ${
-                                  militaryTime
-                                    ? 'font-bold text-blue-600 dark:text-blue-300'
-                                    : 'text-xs font-medium text-[var(--text-muted)]'
-                                }`}
-                              >
-                                {militaryTime ? <bdi dir="ltr">{militaryTime}</bdi> : '—'}
+
+                              <span className="flex items-center gap-2 shrink-0">
+                                {timeStr && (
+                                  <span className="inline-flex items-center gap-1 text-xs font-bold text-blue-700 dark:text-blue-300 tabular-nums">
+                                    <Clock className="w-3.5 h-3.5 opacity-75" aria-hidden="true" />
+                                    <bdi dir="ltr">{timeStr}</bdi>
+                                  </span>
+                                )}
+                                <Pencil
+                                  className="w-3.5 h-3.5 text-[var(--text-muted)] opacity-60 group-hover:opacity-100 transition-opacity"
+                                  aria-hidden="true"
+                                />
                               </span>
                             </button>
                           </li>
@@ -549,7 +587,7 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
                       })}
                     </ul>
                   )}
-                </div>
+                </article>
               );
             })}
           </div>
@@ -576,7 +614,7 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
       />
 
       {/* =====================================================================
-          PRINT PREVIEW MODAL (EXACT SCALED A4 PAGE + "حفظ PDF" + "طباعة")
+          PRINT PREVIEW MODAL (4 INK-SAVING A4 PDF TEMPLATES + "حفظ PDF" + "طباعة")
          ===================================================================== */}
       <WeeklyCommitmentsPreviewModal
         open={previewOpen}
@@ -586,6 +624,8 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
         totalRows={totalRows}
         balancedRowHeightPx={measurement.balancedRowHeightPx}
         savingPdf={savingPdf}
+        template={pdfTemplate}
+        onSelectTemplate={handleSelectPdfTemplate}
         onDownloadPdf={() => void handleDownloadPdf()}
         onPrint={handlePrint}
       />
@@ -609,13 +649,14 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
           weekStartSaturday={weekStart}
           dayGroups={dayGroups}
           totalRows={totalRows}
+          template={pdfTemplate}
           mode="measure"
           innerRef={measureInnerRef}
           headerRef={measureHeaderRef}
           theadRef={measureTheadRef}
           tbodyRef={measureTbodyRef}
         />
-        {/* Single-line added-row height probe using exact same table CSS at fixed 19pt/20pt */}
+        {/* Single-line added-row height probe */}
         <table className="weekly-a4-table weekly-a4-table--measure" style={{ width: '190mm' }}>
           <colgroup>
             <col style={{ width: '22%' }} />
@@ -642,6 +683,7 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
               weekStartSaturday={weekStart}
               dayGroups={dayGroups}
               totalRows={totalRows}
+              template={pdfTemplate}
               mode="full"
               balancedRowHeightPx={measurement.balancedRowHeightPx}
             />

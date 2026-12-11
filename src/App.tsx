@@ -1417,10 +1417,10 @@ function AgendaApp() {
     return Boolean(t.is_general) || t.owner_id === boundMemberId;
   }).length;
 
-  const suddenGeneralOpenCount = viewingDailyTasks.filter(
+  const suddenOpenCount = viewingDailyTasks.filter(
     (t) =>
       (t.status === 'todo' || t.status === 'doing') &&
-      (t.task_type === 'sudden' || Boolean(t.is_general))
+      t.task_type === 'sudden'
   ).length;
 
   const deanOpenCount = deanTasks.filter(
@@ -1478,14 +1478,14 @@ function AgendaApp() {
       id: 'sudden',
       label: 'المفاجئة',
       icon: Zap,
-      badge: suddenGeneralOpenCount,
+      badge: suddenOpenCount,
       urgentBadge: true,
     },
   ];
 
   const activeScreenTitle: string | null =
     activeTab === 'sudden'
-      ? 'المهام المفاجئة والعامة'
+      ? 'المهام المفاجئة'
       : activeTab === 'notes'
         ? 'الملاحظات'
         : activeTab === 'dean'
@@ -2064,8 +2064,8 @@ function AgendaApp() {
                 title={activeTab === 'sudden' ? 'المهام المفاجئة' : 'المهام اليومية'}
                 subtitle={
                   activeTab === 'sudden'
-                    ? 'المهام المفاجئة والعامة للفريق — يبدأ يوم العمل الساعة ٢:٠٠ صباحاً بتوقيت القاهرة.'
-                    : 'المهام الروتينية والمفاجئة والعامة للفريق — يبدأ يوم العمل الساعة ٢:٠٠ صباحاً بتوقيت القاهرة.'
+                    ? 'المهام المفاجئة الطارئة ليوم واحد فقط — مخصّصة للمهام المفاجئة فقط.'
+                    : 'المهام اليومية الروتينية والمفاجئة للفريق — يبدأ يوم العمل الساعة ٢:٠٠ صباحاً بتوقيت القاهرة.'
                 }
                 items={viewingDailyTasks}
                 members={dailyDayMembers}
@@ -2336,7 +2336,7 @@ function AgendaApp() {
             editingTask={editingTask}
             initialTitle={convertingNote?.body}
             convertingNote={Boolean(convertingNote)}
-            defaultTaskType={activeTab === 'sudden' ? 'sudden' : undefined}
+            defaultTaskType={activeTab === 'sudden' ? 'sudden' : 'routine'}
             defaultWorkDate={
               convertingNote
                 ? todayDate

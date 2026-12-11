@@ -4,15 +4,18 @@ import {
   formatPdfPeriodLine,
   type WeekDayGroup,
 } from '../shared/weeklyCommitments';
-import { computeBalancedRowHeightPx } from '../components/WeeklyCommitmentsPrintPage';
+import {
+  computeBalancedRowHeightPx,
+  type WeeklyPdfTemplateId,
+} from '../components/WeeklyCommitmentsPrintPage';
 
 /**
  * Generates and downloads a true, standards-compliant single-page A4 portrait PDF
- * rendered at 240 DPI using the browser's own native RTL / Arabic HarfBuzz shaping
- * engine and the self-hosted IBM Plex Sans Arabic font.
+ * rendered at 240 DPI using the browser's own native RTL / Arabic shaping engine
+ * and Times New Roman typography.
  *
- * Works reliably across Android Chrome installed PWAs, iOS Safari, desktop browsers,
- * and sandboxed iframes — without depending on window.print() dialogs.
+ * All 4 selectable templates use 100% pure white (#FFFFFF) backgrounds with crisp
+ * black borders and zero heavy fills to minimize printer ink consumption.
  */
 
 const A4_WIDTH_MM = 210;
@@ -27,19 +30,13 @@ const PT_TO_PX = RENDER_DPI / 72;
 const FONT_FAMILY =
   '"Times New Roman", Times, "Simplified Arabic", "Traditional Arabic", Georgia, serif';
 
-const COLORS = {
+const INK = {
   pageBg: '#FFFFFF',
-  accent: '#0F172A',
-  ink: '#000000',
-  muted: '#1E293B',
-  headerFill: '#E2E8F0',
-  bandEven: '#FFFFFF',
-  bandOdd: '#F1F5F9',
-  borderOuter: '#0F172A',
-  borderHeader: '#0F172A',
-  borderCol: '#334155',
-  borderDay: '#334155',
-  borderSubRow: '#94A3B8',
+  black: '#000000',
+  dark: '#111111',
+  muted: '#222222',
+  subLine: '#4B5563',
+  hairLine: '#6B7280',
 } as const;
 
 function wrapArabicText(
@@ -70,7 +67,6 @@ function wrapArabicText(
         current = '';
       }
 
-      // Single word wider than column: break cleanly by characters
       if (ctx.measureText(word).width > maxWidth) {
         let chunk = '';
         for (const ch of word) {
@@ -108,7 +104,8 @@ interface RenderRow {
 
 function renderScheduleToCanvas(
   weekStartSaturday: string,
-  dayGroups: WeekDayGroup[]
+  dayGroups: WeekDayGroup[],
+  template: WeeklyPdfTemplateId
 ): HTMLCanvasElement {
   const widthPx = Math.round(A4_WIDTH_MM * MM_TO_PX);
   const heightPx = Math.round(A4_HEIGHT_MM * MM_TO_PX);
@@ -122,22 +119,65 @@ function renderScheduleToCanvas(
     throw new Error('تعذر تهيئة محرك إنشاء ملف PDF.');
   }
 
-  // White A4 paper background
-  ctx.fillStyle = COLORS.pageBg;
+  // Pure white ink-saving paper background
+  ctx.fillStyle = INK.pageBg;
   ctx.fillRect(0, 0, widthPx, heightPx);
 
   ctx.direction = 'rtl';
   ctx.textBaseline = 'middle';
 
-  const marginPx = 10 * MM_TO_PX;
-  const contentLeft = marginPx;
-  const contentRight = widthPx - marginPx;
-  const contentWidth = contentRight - contentLeft;
-  const contentBottom = heightPx - marginPx;
+  const pxScale = RENDER_DPI / 96;
+  const thinLine = Math.max(1.4, 0.85 * pxScale);
+  const stdLine = Math.max(2.2, 1.3 * pxScale);
+  const boldLine = Math.max(3.6, 2.0 * pxScale);
 
-  // Typography metrics (Times New Roman, high legibility at 40–50 cm viewing distance)
-  const titleFont = `700 ${26 * PT_TO_PX}px ${FONT_FAMILY}`;
-  const periodFont = `700 ${16 * PT_TO_PX}px ${FONT_FAMILY}`;
+  const marginPx = 10 * MM_TO_PX;
+  const frameInset = template === 'framed' ? 4.5 * MM_TO_PX : 0;
+
+  // Template 4 ('framed'): crisp full-page outer frame
+  if (template === 'framed') {
+    const outerX = marginPx;
+    const outerY = marginPx;
+    const outerW = widthPx - marginPx * 2;
+    const outerH = heightPx - marginPx * 2;
+    ctx.strokeStyle = INK.black;
+    ctx.lineWidth = stdLine;
+    ctx.strokeRect(outerX, outerY, outerW, outerH);
+
+    // Subtle inset corner ticks (pure black lines, zero fill)
+    const tick = 3.5 * MM_TO_PX;
+    const gap = 1.4 * MM_TO_PX;
+    ctx.lineWidth = thinLine;
+    // Top-left
+    ctx.beginPath();
+    ctx.moveTo(outerX + gap, outerY + gap + tick);
+    ctx.lineTo(outerX + gap, outerY + gap);
+    ctx.lineTo(outerX + gap + tick, outerY + gap);
+    // Top-right
+    ctx.moveTo(outerX + outerW - gap - tick, outerY + gap);
+    ctx.lineTo(outerX + outerW - gap, outerY + gap);
+    ctx.lineTo(outerX + outerW - gap, outerY + gap + tick);
+    // Bottom-left
+    ctx.moveTo(outerX + gap, outerY + outerH - gap - tick);
+    ctx.lineTo(outerX + gap, outerY + outerH - gap);
+    ctx.lineTo(outerX + gap + tick, outerY + outerH - gap);
+    // Bottom-right
+    ctx.moveTo(outerX + outerW - gap - tick, outerY + outerH - gap);
+    ctx.lineTo(outerX + outerW - gap, outerY + outerH - gap);
+    ctx.lineTo(outerX + outerW - gap, outerY + outerH - gap - tick);
+    ctx.stroke();
+  }
+
+  const contentLeft = marginPx + frameInset;
+  const contentRight = widthPx - marginPx - frameInset;
+  const contentWidth = contentRight - contentLeft;
+  const footerReserve = template === 'framed' ? 7.5 * MM_TO_PX : 0;
+  const contentBottom = heightPx - marginPx - frameInset - footerReserve;
+
+  const titlePt = template === 'minimal' || template === 'framed' ? 24 : 26;
+  const periodPt = template === 'minimal' || template === 'framed' ? 15 : 16;
+  const titleFont = `700 ${titlePt * PT_TO_PX}px ${FONT_FAMILY}`;
+  const periodFont = `700 ${periodPt * PT_TO_PX}px ${FONT_FAMILY}`;
   const thFont = `700 ${20 * PT_TO_PX}px ${FONT_FAMILY}`;
   const dayNameFont = `700 ${21 * PT_TO_PX}px ${FONT_FAMILY}`;
   const dayDateFont = `700 ${16 * PT_TO_PX}px ${FONT_FAMILY}`;
@@ -145,54 +185,151 @@ function renderScheduleToCanvas(
   const bodyTimeFont = `700 ${21 * PT_TO_PX}px ${FONT_FAMILY}`;
 
   // ---------------------------------------------------------------------------
-  // 1. Header
+  // 1. Header (Distinct per template, 100% pure white background)
   // ---------------------------------------------------------------------------
-  const centerX = widthPx / 2;
-  let cursorY = marginPx;
+  const centerX = (contentLeft + contentRight) / 2;
+  let cursorY = marginPx + frameInset;
+  const periodText = formatPdfPeriodLine(weekStartSaturday);
 
-  const titleLineH = 26 * PT_TO_PX * 1.22;
-  ctx.font = titleFont;
-  ctx.fillStyle = COLORS.accent;
-  ctx.textAlign = 'center';
-  ctx.fillText('جدول الالتزامات الأسبوعية', centerX, cursorY + titleLineH * 0.5);
-  cursorY += titleLineH + 1.2 * MM_TO_PX;
+  if (template === 'minimal') {
+    // Split editorial header: Title on right, Period on left, clean bottom rule
+    const rowH = titlePt * PT_TO_PX * 1.28;
+    ctx.font = titleFont;
+    ctx.fillStyle = INK.black;
+    ctx.textAlign = 'right';
+    ctx.fillText('جدول الالتزامات الأسبوعية', contentRight, cursorY + rowH * 0.5);
 
-  const periodLineH = 16 * PT_TO_PX * 1.28;
-  ctx.font = periodFont;
-  ctx.fillStyle = COLORS.muted;
-  ctx.textAlign = 'center';
-  ctx.fillText(formatPdfPeriodLine(weekStartSaturday), centerX, cursorY + periodLineH * 0.5);
-  cursorY += periodLineH + 2.8 * MM_TO_PX;
+    ctx.font = periodFont;
+    ctx.fillStyle = INK.dark;
+    ctx.textAlign = 'left';
+    ctx.fillText(periodText, contentLeft, cursorY + rowH * 0.56);
 
-  // Header accent divider
-  ctx.strokeStyle = COLORS.accent;
-  ctx.lineWidth = Math.max(3, 2 * (RENDER_DPI / 96));
-  ctx.beginPath();
-  ctx.moveTo(contentLeft, cursorY);
-  ctx.lineTo(contentRight, cursorY);
-  ctx.stroke();
+    cursorY += rowH + 3.2 * MM_TO_PX;
+  } else if (template === 'grid') {
+    // Boxed masthead joined directly above the grid table
+    const boxTop = cursorY;
+    const titleLineH = titlePt * PT_TO_PX * 1.2;
+    const periodLineH = periodPt * PT_TO_PX * 1.24;
+    const padY = 3 * MM_TO_PX;
+    const ruleGap = 2.2 * MM_TO_PX;
+    const boxH = padY + titleLineH + ruleGap + periodLineH + padY;
 
-  cursorY += 3.5 * MM_TO_PX;
+    ctx.font = titleFont;
+    ctx.fillStyle = INK.black;
+    ctx.textAlign = 'center';
+    ctx.fillText('جدول الالتزامات الأسبوعية', centerX, boxTop + padY + titleLineH * 0.5);
+
+    // Short centered accent hairline between title and period
+    const shortRuleY = boxTop + padY + titleLineH + ruleGap * 0.5;
+    const halfRule = 22 * MM_TO_PX;
+    ctx.strokeStyle = INK.black;
+    ctx.lineWidth = thinLine;
+    ctx.beginPath();
+    ctx.moveTo(centerX - halfRule, shortRuleY);
+    ctx.lineTo(centerX + halfRule, shortRuleY);
+    ctx.stroke();
+
+    ctx.font = periodFont;
+    ctx.fillStyle = INK.dark;
+    ctx.textAlign = 'center';
+    ctx.fillText(
+      periodText,
+      centerX,
+      boxTop + padY + titleLineH + ruleGap + periodLineH * 0.5
+    );
+
+    ctx.strokeStyle = INK.black;
+    ctx.lineWidth = boldLine;
+    ctx.strokeRect(contentLeft, boxTop, contentWidth, boxH);
+
+    // Seamless join with table below
+    cursorY = boxTop + boxH;
+  } else if (template === 'framed') {
+    // Centered decree banner bounded by thin top & bottom rules
+    const padY = 2.6 * MM_TO_PX;
+    const titleLineH = titlePt * PT_TO_PX * 1.2;
+    const periodLineH = periodPt * PT_TO_PX * 1.25;
+    const bannerTop = cursorY;
+    const bannerH = padY + titleLineH + 1.4 * MM_TO_PX + periodLineH + padY;
+
+    ctx.strokeStyle = INK.black;
+    ctx.lineWidth = thinLine;
+    ctx.beginPath();
+    ctx.moveTo(contentLeft, bannerTop);
+    ctx.lineTo(contentRight, bannerTop);
+    ctx.moveTo(contentLeft, bannerTop + bannerH);
+    ctx.lineTo(contentRight, bannerTop + bannerH);
+    ctx.stroke();
+
+    ctx.font = titleFont;
+    ctx.fillStyle = INK.black;
+    ctx.textAlign = 'center';
+    ctx.fillText('جدول الالتزامات الأسبوعية', centerX, bannerTop + padY + titleLineH * 0.5);
+
+    ctx.font = periodFont;
+    ctx.fillStyle = INK.dark;
+    ctx.fillText(
+      periodText,
+      centerX,
+      bannerTop + padY + titleLineH + 1.4 * MM_TO_PX + periodLineH * 0.5
+    );
+
+    cursorY = bannerTop + bannerH + 3.6 * MM_TO_PX;
+  } else {
+    // 'classic': Centered formal title with classic double rule underneath
+    const titleLineH = titlePt * PT_TO_PX * 1.22;
+    ctx.font = titleFont;
+    ctx.fillStyle = INK.black;
+    ctx.textAlign = 'center';
+    ctx.fillText('جدول الالتزامات الأسبوعية', centerX, cursorY + titleLineH * 0.5);
+    cursorY += titleLineH + 1.2 * MM_TO_PX;
+
+    const periodLineH = periodPt * PT_TO_PX * 1.28;
+    ctx.font = periodFont;
+    ctx.fillStyle = INK.dark;
+    ctx.fillText(periodText, centerX, cursorY + periodLineH * 0.5);
+    cursorY += periodLineH + 2.6 * MM_TO_PX;
+
+    // Double horizontal header underline
+    ctx.strokeStyle = INK.black;
+    ctx.lineWidth = boldLine;
+    ctx.beginPath();
+    ctx.moveTo(contentLeft, cursorY);
+    ctx.lineTo(contentRight, cursorY);
+    ctx.stroke();
+
+    ctx.lineWidth = thinLine;
+    ctx.beginPath();
+    ctx.moveTo(contentLeft, cursorY + 1.3 * MM_TO_PX);
+    ctx.lineTo(contentRight, cursorY + 1.3 * MM_TO_PX);
+    ctx.stroke();
+
+    cursorY += 4.6 * MM_TO_PX;
+  }
 
   // ---------------------------------------------------------------------------
-  // 2. Column Geometry (RTL order: Right = اليوم 22%, Center = الالتزام 62%, Left = التوقيت 16%)
+  // 2. Column Geometry (RTL: Right = اليوم 22%, Center = الالتزام 62%, Left = التوقيت 16%)
   // ---------------------------------------------------------------------------
-  const tableTop = cursorY;
-  const tableHeight = contentBottom - tableTop;
+  const outerDoubleGap = template === 'classic' ? 1.4 * MM_TO_PX : 0;
+  const tableLeft = contentLeft + outerDoubleGap;
+  const tableRight = contentRight - outerDoubleGap;
+  const tableWidth = tableRight - tableLeft;
+  const tableTop = cursorY + outerDoubleGap;
+  const tableBottom = contentBottom - outerDoubleGap;
+  const tableHeight = tableBottom - tableTop;
 
-  const dayColW = contentWidth * 0.22;
-  const titleColW = contentWidth * 0.62;
-  const timeColW = contentWidth - dayColW - titleColW;
+  const dayColW = tableWidth * 0.22;
+  const titleColW = tableWidth * 0.62;
+  const timeColW = tableWidth - dayColW - titleColW;
 
-  // X boundaries from left (0) to right (widthPx)
-  const xTimeLeft = contentLeft;
+  const xTimeLeft = tableLeft;
   const xTimeRight = xTimeLeft + timeColW;
   const xTitleLeft = xTimeRight;
   const xTitleRight = xTitleLeft + titleColW;
   const xDayLeft = xTitleRight;
-  const xDayRight = contentRight;
+  const xDayRight = tableRight;
 
-  const theadH = 14 * MM_TO_PX;
+  const theadH = 13.5 * MM_TO_PX;
   const availableBodyH = Math.max(100, tableHeight - theadH);
 
   // ---------------------------------------------------------------------------
@@ -203,7 +340,7 @@ function renderScheduleToCanvas(
   const bodyLineH = 20 * PT_TO_PX * 1.3;
   const dayNameLineH = 21 * PT_TO_PX * 1.2;
   const dayDateLineH = 16 * PT_TO_PX * 1.18;
-  const dayGapPx = 1.0 * MM_TO_PX;
+  const dayGapPx = (template === 'grid' ? 2.0 : 1.0) * MM_TO_PX;
   const minDayCellH = dayNameLineH + dayGapPx + dayDateLineH + 4.0 * MM_TO_PX;
   const maxTitleTextW = titleColW - titlePadX * 2;
 
@@ -241,7 +378,6 @@ function renderScheduleToCanvas(
       };
     });
 
-    // Ensure spanned rows are collectively tall enough for the Day+Date cell
     const dayNaturalSum = dayRows.reduce((s, r) => s + r.naturalHeightPx, 0);
     if (dayNaturalSum < minDayCellH) {
       const extraPerRow = (minDayCellH - dayNaturalSum) / dayRows.length;
@@ -260,26 +396,21 @@ function renderScheduleToCanvas(
   if (balancedTarget !== null) {
     rowHeights = naturalHeights.map((h) => Math.max(h, balancedTarget));
   } else {
-    // Safety normalization if text was unusually dense: proportionally fit within 1 page
     const sum = naturalHeights.reduce((s, h) => s + h, 0) || 1;
     const scale = availableBodyH / sum;
     rowHeights = naturalHeights.map((h) => h * scale);
   }
 
-  // Eliminate sub-pixel rounding drift so last row lands cleanly on contentBottom
   const computedSum = rowHeights.reduce((s, h) => s + h, 0);
   if (rowHeights.length > 0 && Math.abs(availableBodyH - computedSum) > 0.1) {
     rowHeights[rowHeights.length - 1] += availableBodyH - computedSum;
   }
 
   // ---------------------------------------------------------------------------
-  // 4. Draw Table Header
+  // 4. Draw Pure White Table Header Labels (Zero ink fill!)
   // ---------------------------------------------------------------------------
-  ctx.fillStyle = COLORS.headerFill;
-  ctx.fillRect(contentLeft, tableTop, contentWidth, theadH);
-
   ctx.font = thFont;
-  ctx.fillStyle = COLORS.accent;
+  ctx.fillStyle = INK.black;
   const thMidY = tableTop + theadH / 2;
 
   ctx.textAlign = 'center';
@@ -292,12 +423,8 @@ function renderScheduleToCanvas(
   ctx.fillText('التوقيت', (xTimeLeft + xTimeRight) / 2, thMidY);
 
   // ---------------------------------------------------------------------------
-  // 5. Draw Alternating Day Bands, Horizontal Rules & Row Contents
+  // 5. Draw Horizontal Rules & Row Contents (100% white cells!)
   // ---------------------------------------------------------------------------
-  const thinLine = Math.max(1.5, 1.0 * (RENDER_DPI / 96));
-  const stdLine = Math.max(2.5, 1.5 * (RENDER_DPI / 96));
-  const headerRule = Math.max(3.5, 2.0 * (RENDER_DPI / 96));
-
   let rowY = tableTop + theadH;
   const rowTops: number[] = [];
 
@@ -306,34 +433,38 @@ function renderScheduleToCanvas(
     const rowH = rowHeights[i];
     rowTops.push(rowY);
 
-    // Alternating band fill
-    ctx.fillStyle = row.dayIndex % 2 === 0 ? COLORS.bandEven : COLORS.bandOdd;
-    ctx.fillRect(contentLeft, rowY, contentWidth, rowH);
-
-    // Row top border (skip very first row because header bottom rule draws it)
     if (i > 0) {
       if (row.isFirstOfDay) {
-        ctx.strokeStyle = COLORS.borderDay;
+        ctx.save();
+        ctx.strokeStyle = INK.black;
         ctx.lineWidth = stdLine;
         ctx.beginPath();
-        ctx.moveTo(contentLeft, rowY);
-        ctx.lineTo(contentRight, rowY);
+        ctx.moveTo(tableLeft, rowY);
+        ctx.lineTo(tableRight, rowY);
         ctx.stroke();
+        ctx.restore();
       } else {
         // Sub-row divider stops at Day column boundary (merged Day cell)
-        ctx.strokeStyle = COLORS.borderSubRow;
+        ctx.save();
+        ctx.strokeStyle = INK.subLine;
         ctx.lineWidth = thinLine;
+        if (template === 'classic') {
+          ctx.setLineDash([4 * pxScale, 3 * pxScale]);
+        } else if (template === 'framed') {
+          ctx.setLineDash([1.6 * pxScale, 2.5 * pxScale]);
+        }
         ctx.beginPath();
-        ctx.moveTo(contentLeft, rowY);
+        ctx.moveTo(tableLeft, rowY);
         ctx.lineTo(xDayLeft, rowY);
         ctx.stroke();
+        ctx.restore();
       }
     }
 
-    // Commitment Title (right-aligned, vertically centered multi-line)
+    // Commitment Title
     if (row.titleLines.length > 0) {
       ctx.font = bodyTitleFont;
-      ctx.fillStyle = COLORS.ink;
+      ctx.fillStyle = INK.black;
       ctx.textAlign = 'right';
       const blockH = row.titleLines.length * bodyLineH;
       const startY = rowY + (rowH - blockH) / 2 + bodyLineH / 2;
@@ -342,10 +473,10 @@ function renderScheduleToCanvas(
       }
     }
 
-    // Time (centered, bold 20pt, no colon)
+    // Military Time
     if (row.timeText) {
       ctx.font = bodyTimeFont;
-      ctx.fillStyle = COLORS.ink;
+      ctx.fillStyle = INK.black;
       ctx.textAlign = 'center';
       ctx.fillText(row.timeText, (xTimeLeft + xTimeRight) / 2, rowY + rowH / 2);
     }
@@ -353,7 +484,7 @@ function renderScheduleToCanvas(
     rowY += rowH;
   }
 
-  // Draw merged Day cells (centered vertically across each day's full spanned height)
+  // Draw merged Day cells
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i];
     if (!row.isFirstOfDay) continue;
@@ -370,11 +501,22 @@ function renderScheduleToCanvas(
 
     ctx.textAlign = 'center';
     ctx.font = dayNameFont;
-    ctx.fillStyle = COLORS.ink;
+    ctx.fillStyle = INK.black;
     ctx.fillText(row.weekdayName, dayCenterX, labelStartY + dayNameLineH / 2);
 
+    if (template === 'grid') {
+      const sepY = labelStartY + dayNameLineH + dayGapPx * 0.5;
+      const sepHalf = 8 * MM_TO_PX;
+      ctx.strokeStyle = INK.black;
+      ctx.lineWidth = thinLine;
+      ctx.beginPath();
+      ctx.moveTo(dayCenterX - sepHalf, sepY);
+      ctx.lineTo(dayCenterX + sepHalf, sepY);
+      ctx.stroke();
+    }
+
     ctx.font = dayDateFont;
-    ctx.fillStyle = COLORS.muted;
+    ctx.fillStyle = INK.dark;
     ctx.fillText(
       row.slashDate,
       dayCenterX,
@@ -383,31 +525,68 @@ function renderScheduleToCanvas(
   }
 
   // ---------------------------------------------------------------------------
-  // 6. Crisp Vertical Column Dividers, Header Rule & Bold Outer Frame
+  // 6. Crisp Black Vertical Column Dividers, Header Rule & Template Borders
   // ---------------------------------------------------------------------------
-  ctx.strokeStyle = COLORS.borderCol;
-  ctx.lineWidth = stdLine;
-
-  // Vertical dividers (full table height)
+  ctx.strokeStyle = template === 'minimal' ? INK.subLine : INK.black;
+  ctx.lineWidth = template === 'minimal' ? thinLine : stdLine;
   ctx.beginPath();
   ctx.moveTo(xDayLeft, tableTop);
-  ctx.lineTo(xDayLeft, contentBottom);
+  ctx.lineTo(xDayLeft, tableBottom);
   ctx.moveTo(xTitleLeft, tableTop);
-  ctx.lineTo(xTitleLeft, contentBottom);
+  ctx.lineTo(xTitleLeft, tableBottom);
   ctx.stroke();
 
-  // Header bottom rule
-  ctx.strokeStyle = COLORS.borderHeader;
-  ctx.lineWidth = headerRule;
+  // Header bottom separator
+  ctx.strokeStyle = INK.black;
+  ctx.lineWidth = boldLine;
   ctx.beginPath();
-  ctx.moveTo(contentLeft, tableTop + theadH);
-  ctx.lineTo(contentRight, tableTop + theadH);
+  ctx.moveTo(tableLeft, tableTop + theadH);
+  ctx.lineTo(tableRight, tableTop + theadH);
   ctx.stroke();
 
-  // Outer table rectangle
-  ctx.strokeStyle = COLORS.borderOuter;
-  ctx.lineWidth = headerRule;
-  ctx.strokeRect(contentLeft, tableTop, contentWidth, tableHeight);
+  if (template === 'classic') {
+    // Second fine line below header rule
+    ctx.lineWidth = thinLine;
+    ctx.beginPath();
+    ctx.moveTo(tableLeft, tableTop + theadH + 1.1 * MM_TO_PX);
+    ctx.lineTo(tableRight, tableTop + theadH + 1.1 * MM_TO_PX);
+    ctx.stroke();
+
+    // Inner + Outer double rectangle frame
+    ctx.lineWidth = thinLine;
+    ctx.strokeRect(tableLeft, tableTop, tableWidth, tableHeight);
+    ctx.lineWidth = boldLine;
+    ctx.strokeRect(
+      contentLeft,
+      cursorY,
+      contentWidth,
+      contentBottom - cursorY
+    );
+  } else if (template === 'minimal') {
+    // Open sides: strong top & bottom booktabs rules ONLY
+    ctx.lineWidth = boldLine;
+    ctx.beginPath();
+    ctx.moveTo(tableLeft, tableTop);
+    ctx.lineTo(tableRight, tableTop);
+    ctx.moveTo(tableLeft, tableBottom);
+    ctx.lineTo(tableRight, tableBottom);
+    ctx.stroke();
+  } else {
+    // 'grid' & 'framed': crisp outer rectangle
+    ctx.lineWidth = boldLine;
+    ctx.strokeRect(tableLeft, tableTop, tableWidth, tableHeight);
+  }
+
+  // Quiet footer inside 'framed' template
+  if (template === 'framed') {
+    const footerY = contentBottom + footerReserve * 0.56;
+    ctx.font = `700 ${11 * PT_TO_PX}px ${FONT_FAMILY}`;
+    ctx.fillStyle = INK.muted;
+    ctx.textAlign = 'right';
+    ctx.fillText('أجندة اليوم — جدول الالتزامات الأسبوعية', contentRight, footerY);
+    ctx.textAlign = 'left';
+    ctx.fillText('صفحة ١ من ١', contentLeft, footerY);
+  }
 
   return canvas;
 }
@@ -423,7 +602,7 @@ export function buildSinglePageA4Pdf(
 ): Uint8Array {
   const encoder = new TextEncoder();
   const chunks: Uint8Array[] = [];
-  const offsets: number[] = [0]; // object 0 is the free head entry
+  const offsets: number[] = [0];
   let currentOffset = 0;
 
   const pushText = (text: string) => {
@@ -437,24 +616,19 @@ export function buildSinglePageA4Pdf(
     currentOffset += bytes.length;
   };
 
-  // PDF header + binary marker comment
   pushText('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
 
-  // Object 1: Document Catalog
   offsets.push(currentOffset);
   pushText('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
 
-  // Object 2: Pages Tree
   offsets.push(currentOffset);
   pushText('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
 
-  // Object 3: Single A4 Portrait Page
   offsets.push(currentOffset);
   pushText(
     `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${A4_WIDTH_PT} ${A4_HEIGHT_PT}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n`
   );
 
-  // Object 4: Embedded JPEG Image XObject
   offsets.push(currentOffset);
   pushText(
     `4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${pixelWidth} /Height ${pixelHeight} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\nstream\n`
@@ -462,7 +636,6 @@ export function buildSinglePageA4Pdf(
   pushBytes(jpegBytes);
   pushText('\nendstream\nendobj\n');
 
-  // Object 5: Page Content Stream (draws image across full A4 page)
   const contentStream = `q\n${A4_WIDTH_PT} 0 0 ${A4_HEIGHT_PT} 0 0 cm\n/Im0 Do\nQ\n`;
   const contentBytes = encoder.encode(contentStream);
   offsets.push(currentOffset);
@@ -470,7 +643,6 @@ export function buildSinglePageA4Pdf(
   pushBytes(contentBytes);
   pushText('endstream\nendobj\n');
 
-  // Cross-reference table
   const xrefOffset = currentOffset;
   pushText(`xref\n0 ${offsets.length}\n`);
   pushText('0000000000 65535 f \n');
@@ -478,7 +650,6 @@ export function buildSinglePageA4Pdf(
     pushText(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
   }
 
-  // Trailer
   pushText(
     `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`
   );
@@ -508,19 +679,19 @@ async function canvasToJpegBytes(canvas: HTMLCanvasElement, quality = 0.94): Pro
 }
 
 /**
- * Generates the 1-page A4 PDF file and triggers an immediate file download
- * (or native share sheet fallback if needed).
+ * Generates the 1-page A4 PDF file in the selected ink-saving template
+ * and triggers an immediate download.
  */
 export async function downloadWeeklyCommitmentsPdf(
   weekStartSaturday: string,
-  dayGroups: WeekDayGroup[]
+  dayGroups: WeekDayGroup[],
+  template: WeeklyPdfTemplateId = 'classic'
 ): Promise<{ fileName: string }> {
-  // Wait for document fonts so Times New Roman / system serif metrics are ready
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     await document.fonts.ready;
   }
 
-  const canvas = renderScheduleToCanvas(weekStartSaturday, dayGroups);
+  const canvas = renderScheduleToCanvas(weekStartSaturday, dayGroups, template);
   const jpegBytes = await canvasToJpegBytes(canvas, 0.94);
   const pdfBytes = buildSinglePageA4Pdf(jpegBytes, canvas.width, canvas.height);
 
@@ -538,7 +709,6 @@ export async function downloadWeeklyCommitmentsPdf(
     link.click();
     document.body.removeChild(link);
   } finally {
-    // Keep URL alive long enough for mobile browsers / download managers to consume it
     window.setTimeout(() => {
       URL.revokeObjectURL(blobUrl);
     }, 60_000);

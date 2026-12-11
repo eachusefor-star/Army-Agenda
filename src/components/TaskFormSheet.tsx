@@ -108,7 +108,11 @@ export function TaskFormSheet({
     }
   }, [open, editingTask, list, initialTitle, convertingNote, defaultTaskType, defaultWorkDate, todayDate]);
 
-  const listLabel = isDean ? 'استقبال العميد' : 'المهام اليومية';
+  const listLabel = isDean
+    ? 'استقبال العميد'
+    : taskType === 'sudden'
+      ? 'المهام المفاجئة'
+      : 'المهام اليومية';
 
   const insertMention = (name: string) => {
     setTitle((prev) => {

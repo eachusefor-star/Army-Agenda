@@ -5,10 +5,45 @@ import {
   type WeekDayGroup,
 } from '../shared/weeklyCommitments';
 
+export type WeeklyPdfTemplateId = 'classic' | 'minimal' | 'grid' | 'framed';
+
+export const WEEKLY_PDF_TEMPLATES: Array<{
+  id: WeeklyPdfTemplateId;
+  num: string;
+  label: string;
+  shortDesc: string;
+}> = [
+  {
+    id: 'classic',
+    num: '١',
+    label: 'الإطار المزدوج',
+    shortDesc: 'إطار خارجي مزدوج رسمي وخطوط متقطعة فرعية على خلفية بيضاء صافية بدون أي تعبئة حبر.',
+  },
+  {
+    id: 'minimal',
+    num: '٢',
+    label: 'السجل النظيف',
+    shortDesc: 'أطراف جانبية مفتوحة وخطوط أفقية صريحة ورأس صفحة جانبي موفّر لأقصى قدر من الحبر.',
+  },
+  {
+    id: 'grid',
+    num: '٣',
+    label: 'الشبكة الهندسية',
+    shortDesc: 'صندوق عنوان مدمج أعلى جدول شبكي صريح مع فاصل دقيق بين اسم اليوم والتاريخ.',
+  },
+  {
+    id: 'framed',
+    num: '٤',
+    label: 'الوثيقة المؤطّرة',
+    shortDesc: 'برواز رسمي كامل حول صفحة A4 مع ترويسة مؤطّرة وتذييل طباعة رسمي بدون أي خلفيات داكنة.',
+  },
+];
+
 export interface WeeklyCommitmentsPrintPageProps {
   weekStartSaturday: string;
   dayGroups: WeekDayGroup[];
   totalRows: number;
+  template?: WeeklyPdfTemplateId;
   /**
    * 'measure': renders table with height:auto so callers can measure natural row heights & capacity.
    * 'full': renders the exact one-page A4 sheet with rows filling the full usable page height.
@@ -60,13 +95,14 @@ export function computeBalancedRowHeightPx(
 
 /**
  * Dedicated one-page A4 portrait RTL schedule sheet.
- * Light background with dark ink regardless of app dark mode, prints crisply in B&W.
- * Always shows all 7 days (Saturday to Friday), with at least 1 row per day.
+ * 100% ink-saving pure white paper (#FFFFFF) with crisp black borders & typography.
+ * Supports 4 selectable formal print templates ('classic' | 'minimal' | 'grid' | 'framed').
  */
 export function WeeklyCommitmentsPrintPage({
   weekStartSaturday,
   dayGroups,
   totalRows,
+  template = 'classic',
   mode = 'full',
   balancedRowHeightPx,
   innerRef,
@@ -78,7 +114,7 @@ export function WeeklyCommitmentsPrintPage({
   const isMeasure = mode === 'measure';
 
   // Fallback equal-share height in mm before first measurement completes
-  const fallbackRowHeightMm = totalRows > 0 ? Number((237 / totalRows).toFixed(3)) : 33.8;
+  const fallbackRowHeightMm = totalRows > 0 ? Number((232 / totalRows).toFixed(3)) : 33.1;
 
   const rowStyle = isMeasure
     ? undefined
@@ -87,11 +123,17 @@ export function WeeklyCommitmentsPrintPage({
       : { height: `${fallbackRowHeightMm}mm` };
 
   return (
-    <div className="weekly-a4-paper" dir="rtl" lang="ar">
+    <div
+      className={`weekly-a4-paper weekly-pdf-tpl--${template}`}
+      data-pdf-template={template}
+      dir="rtl"
+      lang="ar"
+    >
       <div ref={innerRef} className="weekly-a4-inner">
         {/* Document Header */}
         <header ref={headerRef} className="weekly-a4-header">
           <h1 className="weekly-a4-title">جدول الالتزامات الأسبوعية</h1>
+          {template === 'grid' && <div className="weekly-a4-title-rule" aria-hidden="true" />}
           <p className="weekly-a4-period">{periodLine}</p>
         </header>
 
@@ -116,20 +158,20 @@ export function WeeklyCommitmentsPrintPage({
             </thead>
             <tbody ref={tbodyRef}>
               {dayGroups.map((group) => {
-                const bandClass =
-                  group.day.index % 2 === 0 ? 'weekly-a4-band-even' : 'weekly-a4-band-odd';
-
                 // Empty day: always render exactly ONE empty row
                 if (group.items.length === 0) {
                   return (
                     <tr
                       key={`${group.day.isoDate}-empty`}
                       data-weekly-row="empty"
-                      className={`weekly-a4-row-day-start ${bandClass}`}
+                      className="weekly-a4-row-day-start"
                       style={rowStyle}
                     >
-                      <td className={`weekly-a4-day-cell ${bandClass}`}>
+                      <td className="weekly-a4-day-cell">
                         <div className="weekly-a4-day-name">{group.day.weekdayName}</div>
+                        {template === 'grid' && (
+                          <div className="weekly-a4-day-sep" aria-hidden="true" />
+                        )}
                         <div className="weekly-a4-day-date">{group.day.slashDate}</div>
                       </td>
                       <td className="weekly-a4-title-cell">&nbsp;</td>
@@ -147,15 +189,17 @@ export function WeeklyCommitmentsPrintPage({
                     <tr
                       key={item.id}
                       data-weekly-row="item"
-                      className={`${isFirstOfDay ? 'weekly-a4-row-day-start' : 'weekly-a4-row-day-cont'} ${bandClass}`}
+                      className={
+                        isFirstOfDay ? 'weekly-a4-row-day-start' : 'weekly-a4-row-day-cont'
+                      }
                       style={rowStyle}
                     >
                       {isFirstOfDay && (
-                        <td
-                          rowSpan={group.items.length}
-                          className={`weekly-a4-day-cell ${bandClass}`}
-                        >
+                        <td rowSpan={group.items.length} className="weekly-a4-day-cell">
                           <div className="weekly-a4-day-name">{group.day.weekdayName}</div>
+                          {template === 'grid' && (
+                            <div className="weekly-a4-day-sep" aria-hidden="true" />
+                          )}
                           <div className="weekly-a4-day-date">{group.day.slashDate}</div>
                         </td>
                       )}
@@ -170,6 +214,14 @@ export function WeeklyCommitmentsPrintPage({
             </tbody>
           </table>
         </div>
+
+        {/* Quiet ink-saving footer bar for the Bordered Executive Document template */}
+        {template === 'framed' && (
+          <footer className="weekly-a4-footer">
+            <span>أجندة اليوم — جدول الالتزامات الأسبوعية</span>
+            <span>صفحة ١ من ١</span>
+          </footer>
+        )}
       </div>
     </div>
   );
