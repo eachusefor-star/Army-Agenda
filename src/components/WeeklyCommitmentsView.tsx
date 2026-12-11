@@ -70,7 +70,7 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
   const [pdfTemplate, setPdfTemplate] = useState<WeeklyPdfTemplateId>(() => {
     if (typeof window === 'undefined') return 'classic';
     const saved = localStorage.getItem('agenda-weekly-pdf-template');
-    if (saved === 'classic' || saved === 'minimal' || saved === 'grid' || saved === 'framed') {
+    if (saved === 'classic' || saved === 'editorial' || saved === 'strips' || saved === 'framed') {
       return saved;
     }
     return 'classic';
@@ -99,7 +99,7 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
   const measureInnerRef = useRef<HTMLDivElement | null>(null);
   const measureHeaderRef = useRef<HTMLDivElement | null>(null);
   const measureTheadRef = useRef<HTMLTableSectionElement | null>(null);
-  const measureTbodyRef = useRef<HTMLTableSectionElement | null>(null);
+  const measureTbodyRef = useRef<HTMLElement | null>(null);
   const singleRowProbeRef = useRef<HTMLTableRowElement | null>(null);
 
   const [measurement, setMeasurement] = useState<PageMeasurement>({
@@ -158,10 +158,53 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
         (Number.parseFloat(window.getComputedStyle(footerEl).marginTop) || 0)
       : 0;
 
-    // 4px safety margin for double/thick outer table borders
+    const closingRuleEl = innerEl.querySelector<HTMLElement>('.weekly-a4-closing-double-rule');
+    const closingRuleHeight = closingRuleEl
+      ? closingRuleEl.getBoundingClientRect().height +
+        (Number.parseFloat(window.getComputedStyle(closingRuleEl).marginTop) || 0)
+      : 0;
+
+    // Account for outer wrapper padding/borders or inter-card gaps in 'strips' template
+    let extraChromeHeight = 5;
+    if (pdfTemplate === 'strips') {
+      const stripsBodyStyle = window.getComputedStyle(tbodyEl);
+      const cardGap = Number.parseFloat(stripsBodyStyle.rowGap || stripsBodyStyle.gap) || 8;
+      const stripsHeadEl = innerEl.querySelector<HTMLElement>('.weekly-a4-strips-head');
+      const headMarginBottom = stripsHeadEl
+        ? Number.parseFloat(window.getComputedStyle(stripsHeadEl).marginBottom) || 0
+        : 0;
+      const cards = tbodyEl.querySelectorAll<HTMLElement>('.weekly-a4-strip-card');
+      const cardBorders = Array.from(cards).reduce((sum, card) => {
+        const cs = window.getComputedStyle(card);
+        return (
+          sum +
+          (Number.parseFloat(cs.borderTopWidth) || 0) +
+          (Number.parseFloat(cs.borderBottomWidth) || 0)
+        );
+      }, 0);
+      extraChromeHeight =
+        headMarginBottom + Math.max(0, cards.length - 1) * cardGap + cardBorders + 6;
+    } else if (pdfTemplate === 'classic') {
+      const wrapEl = innerEl.querySelector<HTMLElement>('.weekly-a4-table-wrap');
+      if (wrapEl) {
+        const ws = window.getComputedStyle(wrapEl);
+        extraChromeHeight =
+          (Number.parseFloat(ws.paddingTop) || 0) +
+          (Number.parseFloat(ws.paddingBottom) || 0) +
+          (Number.parseFloat(ws.borderTopWidth) || 0) +
+          (Number.parseFloat(ws.borderBottomWidth) || 0) +
+          4;
+      }
+    }
+
     const availableBodyHeight = Math.max(
       0,
-      innerUsableHeight - headerTotalHeight - theadHeight - footerHeight - 4
+      innerUsableHeight -
+        headerTotalHeight -
+        theadHeight -
+        footerHeight -
+        closingRuleHeight -
+        extraChromeHeight
     );
     if (availableBodyHeight <= 0) return;
 
@@ -207,7 +250,7 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
         balancedRowHeightPx,
       };
     });
-  }, [totalRows]);
+  }, [totalRows, pdfTemplate]);
 
   useLayoutEffect(() => {
     measureRenderedA4();

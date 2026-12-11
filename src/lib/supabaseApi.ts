@@ -27,9 +27,11 @@ import { isSupabaseEnabled, supabase } from './supabase';
 
 // Strictly non-identity UI preferences preserved across logouts
 const PRESERVED_UI_STORAGE_KEYS = new Set([
+  'agenda-theme',
   'agenda-theme-preference',
   'agenda-status-label-locale',
   'agenda-daily-sort-v1',
+  'agenda-weekly-pdf-template',
 ]);
 
 const LEGACY_SELECTED_MEMBER_KEY = 'agenda-selected-member-id-v1';
@@ -108,16 +110,9 @@ export async function clearAllUserClientState(): Promise<void> {
     // ignore
   }
 
-  // 5. Purge Cache Storage & notify active Service Worker
-  try {
-    if ('caches' in window) {
-      const keys = await window.caches.keys();
-      await Promise.all(keys.map((k) => window.caches.delete(k)));
-    }
-  } catch {
-    // ignore
-  }
-
+  // 5. Ask active Service Worker to prune any legacy caches while preserving
+  //    the active static shell cache (sw.js strictly never caches API/Supabase data,
+  //    and keeping static JS/CSS chunks avoids post-logout blank screens on mobile).
   try {
     if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
       navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_USER_CACHES' });
@@ -348,8 +343,27 @@ async function getVerifiedAuthUser(forceFresh = false): Promise<VerifiedUserReco
     return verifiedUserInFlight.promise;
   }
 
-  const promise = client.auth
-    .getUser()
+  const AUTH_VERIFY_TIMEOUT_MS = 12_000;
+  const promise = new Promise<Awaited<ReturnType<typeof client.auth.getUser>>>(
+    (resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        const timeoutErr = new Error('انتهت مهلة التحقق من الجلسة، يرجى التحقق من الاتصال.');
+        timeoutErr.name = 'AuthRetryableFetchError';
+        reject(timeoutErr);
+      }, AUTH_VERIFY_TIMEOUT_MS);
+
+      client.auth
+        .getUser()
+        .then((res) => {
+          window.clearTimeout(timer);
+          resolve(res);
+        })
+        .catch((err) => {
+          window.clearTimeout(timer);
+          reject(err);
+        });
+    }
+  )
     .then(({ data, error }) => {
       if (error) {
         if (isRetryableAuthError(error)) {

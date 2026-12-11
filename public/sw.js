@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'agenda-shell-v7';
+const CACHE_VERSION = 'agenda-shell-v8';
 const APP_SHELL_URLS = [
   '/',
   '/index.html',
@@ -9,8 +9,6 @@ const APP_SHELL_URLS = [
 ];
 
 // Install: pre-cache static public app shell assets.
-// Only skip waiting automatically on first install (no existing controller);
-// on updates, wait for the client's SKIP_WAITING message so active tabs never hit chunk mismatches.
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
@@ -41,7 +39,7 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Handle explicit commands from the app (logout cache purge & safe update activation)
+// Handle explicit commands from the app
 self.addEventListener('message', (event) => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
@@ -51,11 +49,19 @@ self.addEventListener('message', (event) => {
     return;
   }
 
+  // Only purge legacy non-shell caches if requested; keep the current immutable static app shell intact
+  // so post-logout navigation on mobile networks never fails to load UI assets.
   if (data.type === 'CLEAR_USER_CACHES') {
     event.waitUntil(
       caches
         .keys()
-        .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+        .then((keys) =>
+          Promise.all(
+            keys
+              .filter((key) => key !== CACHE_VERSION)
+              .map((key) => caches.delete(key))
+          )
+        )
         .catch(() => {})
     );
   }
@@ -92,7 +98,7 @@ function isStaticAsset(url) {
     url.origin === self.location.origin &&
     (url.pathname.startsWith('/assets/') ||
       url.pathname.startsWith('/icons/') ||
-      /\.(?:js|mjs|css|png|svg|ico|woff2?|webmanifest)$/i.test(url.pathname))
+      /\.(?:js|mjs|css|png|jpg|jpeg|webp|svg|ico|woff2?|webmanifest)$/i.test(url.pathname))
   );
 }
 
@@ -111,7 +117,14 @@ function isValidAssetResponse(url, response) {
   if (path.endsWith('.woff2') || path.endsWith('.woff')) {
     return !ct.includes('text/html');
   }
-  if (path.endsWith('.png') || path.endsWith('.svg') || path.endsWith('.ico')) {
+  if (
+    path.endsWith('.png') ||
+    path.endsWith('.jpg') ||
+    path.endsWith('.jpeg') ||
+    path.endsWith('.webp') ||
+    path.endsWith('.svg') ||
+    path.endsWith('.ico')
+  ) {
     return !ct.includes('text/html');
   }
   if (path.endsWith('.webmanifest')) {
@@ -127,15 +140,19 @@ function isValidHtmlResponse(response) {
   return ct.includes('text/html');
 }
 
-async function notifyClientsOfShellUpdate() {
-  try {
-    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: false });
-    for (const client of clients) {
-      client.postMessage({ type: 'APP_SHELL_UPDATED' });
-    }
-  } catch {
-    // ignore client messaging errors
-  }
+function fetchWithTimeout(request, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Network timeout')), timeoutMs);
+    fetch(request)
+      .then((res) => {
+        clearTimeout(timer);
+        resolve(res);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
 }
 
 self.addEventListener('fetch', (event) => {
@@ -148,46 +165,34 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation requests (HTML): Stale-While-Revalidate for instant app shell open,
-  // with background revalidation & update notification when a newer deployment is detected.
+  // Navigation requests (HTML): Network-First (2.5s timeout) with cached fallback for offline boot.
+  // Prevents stale index.html -> missing hashed lazy JS chunk blank screens after deployments.
   if (request.mode === 'navigate') {
     event.respondWith(
       (async () => {
         const cache = await caches.open(CACHE_VERSION);
-        const cached = (await cache.match('/index.html')) || (await cache.match('/'));
-
-        const revalidatePromise = fetch('/index.html', { cache: 'no-cache' })
-          .then(async (networkResponse) => {
-            if (!isValidHtmlResponse(networkResponse)) {
-              return networkResponse;
-            }
-            const responseForCache = networkResponse.clone();
-            const freshText = await networkResponse.clone().text().catch(() => null);
-            const cachedText = cached ? await cached.clone().text().catch(() => null) : null;
-
-            await cache.put('/index.html', responseForCache).catch(() => {});
-
-            // If we served an older cached shell and the server now has a newer build, inform the page
-            if (cached && freshText && cachedText && freshText !== cachedText) {
-              await notifyClientsOfShellUpdate();
-            }
+        try {
+          const networkResponse = await fetchWithTimeout(
+            new Request('/index.html', { cache: 'no-cache' }),
+            2500
+          );
+          if (isValidHtmlResponse(networkResponse)) {
+            cache.put('/index.html', networkResponse.clone()).catch(() => {});
             return networkResponse;
-          })
-          .catch(() => null);
-
-        if (cached) {
-          event.waitUntil(revalidatePromise);
-          return cached;
+          }
+        } catch {
+          // Offline or slow network — fall back to cached app shell
         }
 
-        const fresh = await revalidatePromise;
-        return fresh || fetch(request);
+        const cached = (await cache.match('/index.html')) || (await cache.match('/'));
+        if (cached) return cached;
+        return fetch(request);
       })()
     );
     return;
   }
 
-  // Content-hashed Vite build assets (/assets/*.js, .css, .woff2): Cache-First (immutable)
+  // Content-hashed Vite build assets (/assets/*.js, .css, .woff2, .jpg): Cache-First (immutable)
   if (isHashedBuildAsset(url)) {
     event.respondWith(
       caches.open(CACHE_VERSION).then(async (cache) => {
@@ -229,9 +234,7 @@ self.addEventListener('fetch', (event) => {
 });
 
 // =============================================================================
-// Server-Side Web Push Handler — delivers native OS notifications even when
-// the app, browser, and laptop are completely CLOSED.
-// Uses a stable `tag` to prevent duplicate notification stacking.
+// Server-Side Web Push Handler
 // =============================================================================
 self.addEventListener('push', (event) => {
   let payload = {

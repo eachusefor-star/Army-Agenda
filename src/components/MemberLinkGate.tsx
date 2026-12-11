@@ -1,5 +1,4 @@
 import { CheckCircle2, Lock, LogOut, UserCheck } from 'lucide-react';
-import { motion } from 'motion/react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '../lib/api';
@@ -55,12 +54,7 @@ export function MemberLinkGate({
   return (
     <div className="min-h-dvh bg-transparent flex flex-col items-center justify-center p-5 relative overflow-hidden">
 
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.22, ease: 'easeOut' }}
-        className="w-full max-w-md relative z-10"
-      >
+      <div className="w-full max-w-md relative z-10">
         <div className="rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-default)] surface-card p-6 sm:p-7 space-y-5">
           <div className="text-center space-y-2">
             <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400">
@@ -154,7 +148,7 @@ export function MemberLinkGate({
             </button>
           </div>
         </div>
-      </motion.div>
+      </div>
     </div>
   );
 }

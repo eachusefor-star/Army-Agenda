@@ -30,10 +30,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import { Toaster, toast } from 'sonner';
+import { AuthGate } from './components/AuthGate';
 import { BottomSheet } from './components/BottomSheet';
 import { ChecklistView } from './components/ChecklistView';
+import { MemberLinkGate } from './components/MemberLinkGate';
 import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
 import { ProgressRing } from './components/ProgressRing';
 import { AppShellSkeleton, SkeletonCards } from './components/SkeletonCards';
@@ -60,7 +62,12 @@ import {
 } from './lib/startupCache';
 import { isSupabaseEnabled, supabase } from './lib/supabase';
 import { clearSessionRuntimeCaches, primeVerifiedSession } from './lib/supabaseApi';
-import { applyPendingAppUpdate, onAppUpdateAvailable } from './lib/swUpdate';
+import {
+  applyPendingAppUpdate,
+  isChunkLoadError,
+  onAppUpdateAvailable,
+  recoverFromChunkErrorOnce,
+} from './lib/swUpdate';
 import {
   cairoToday,
   formatArabicDate,
@@ -84,41 +91,52 @@ import {
 
 import type { VoiceSourceContext } from './shared/voiceSchema';
 
-// Lazy-load secondary views, gates, and modal sheets to keep initial mobile startup fast
-const AuthGate = lazy(() =>
-  import('./components/AuthGate').then((m) => ({ default: m.AuthGate }))
-);
-const MemberLinkGate = lazy(() =>
-  import('./components/MemberLinkGate').then((m) => ({ default: m.MemberLinkGate }))
-);
-const DeanDayHeader = lazy(() =>
+/**
+ * Wraps React.lazy so stale hashed JS chunks after a new deploy automatically
+ * trigger a single clean reload instead of crashing with a blank screen.
+ */
+function lazyWithRetry<T extends ComponentType<any>>(
+  factory: () => Promise<{ default: T }>
+) {
+  return lazy(() =>
+    factory().catch((err) => {
+      if (isChunkLoadError(err) && recoverFromChunkErrorOnce()) {
+        return new Promise<{ default: T }>(() => {});
+      }
+      throw err;
+    })
+  );
+}
+
+// Lazy-load secondary views & modal sheets (AuthGate & MemberLinkGate are static so logout never needs a network chunk)
+const DeanDayHeader = lazyWithRetry(() =>
   import('./components/DeanDayHeader').then((m) => ({ default: m.DeanDayHeader }))
 );
-const NotesView = lazy(() =>
+const NotesView = lazyWithRetry(() =>
   import('./components/NotesView').then((m) => ({ default: m.NotesView }))
 );
-const TaskFormSheet = lazy(() =>
+const TaskFormSheet = lazyWithRetry(() =>
   import('./components/TaskFormSheet').then((m) => ({ default: m.TaskFormSheet }))
 );
-const WelcomeOverlay = lazy(() =>
+const WelcomeOverlay = lazyWithRetry(() =>
   import('./components/WelcomeOverlay').then((m) => ({ default: m.WelcomeOverlay }))
 );
-const HistoryExportView = lazy(() =>
+const HistoryExportView = lazyWithRetry(() =>
   import('./components/HistoryExportView').then((m) => ({ default: m.HistoryExportView }))
 );
-const YesterdayReportView = lazy(() =>
+const YesterdayReportView = lazyWithRetry(() =>
   import('./components/YesterdayReportView').then((m) => ({ default: m.YesterdayReportView }))
 );
-const WeeklyCommitmentsView = lazy(() =>
+const WeeklyCommitmentsView = lazyWithRetry(() =>
   import('./components/WeeklyCommitmentsView').then((m) => ({ default: m.WeeklyCommitmentsView }))
 );
-const NotificationSheet = lazy(() =>
+const NotificationSheet = lazyWithRetry(() =>
   import('./components/NotificationPopover').then((m) => ({ default: m.NotificationSheet }))
 );
-const AdminAuditSheet = lazy(() =>
+const AdminAuditSheet = lazyWithRetry(() =>
   import('./components/AdminAuditSheet').then((m) => ({ default: m.AdminAuditSheet }))
 );
-const VoiceInputSheet = lazy(() =>
+const VoiceInputSheet = lazyWithRetry(() =>
   import('./components/VoiceInputSheet').then((m) => ({ default: m.VoiceInputSheet }))
 );
 
@@ -391,6 +409,7 @@ function AgendaApp() {
   const prevUserIdRef = useRef<string | null>(bootContext.localUid);
   const hasInitializedAuthRef = useRef(false);
   const authTransitionInFlightRef = useRef<Promise<void> | null>(null);
+  const logoutInFlightRef = useRef(false);
 
   // Deterministic transition to logged-out state without destroying the active ['auth-status'] observer
   const transitionToLoggedOut = useCallback(async () => {
@@ -471,7 +490,9 @@ function AgendaApp() {
       hasInitializedAuthRef.current = true;
 
       if (event === 'SIGNED_OUT') {
-        void transitionToLoggedOut();
+        if (!logoutInFlightRef.current) {
+          void transitionToLoggedOut();
+        }
         return;
       }
 
@@ -1289,11 +1310,19 @@ function AgendaApp() {
   });
 
   const handleLogout = async () => {
+    if (logoutInFlightRef.current) return;
+    logoutInFlightRef.current = true;
     try {
       await api.logout();
+    } catch {
+      // Even if remote signOut fails offline, still complete local logout cleanly
     } finally {
-      await transitionToLoggedOut();
-      toast.info('تم تسجيل الخروج ومسح بيانات الجلسة.');
+      try {
+        await transitionToLoggedOut();
+        toast.info('تم تسجيل الخروج ومسح بيانات الجلسة.');
+      } finally {
+        logoutInFlightRef.current = false;
+      }
     }
   };
 
@@ -1309,7 +1338,7 @@ function AgendaApp() {
         ? authQuery.error.message
         : 'تعذر الاتصال بالخادم لتحميل بيانات حسابك.';
     return (
-      <div className="min-h-dvh bg-[var(--bg-canvas)] flex flex-col items-center justify-center p-5">
+      <div className="min-h-dvh bg-transparent flex flex-col items-center justify-center p-5">
         <div className="w-full max-w-sm rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-default)] surface-card p-6 text-center space-y-4">
           <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-red-500/15 text-red-400 border border-red-500/25">
             <AlertCircle className="w-6 h-6" />
@@ -1348,36 +1377,36 @@ function AgendaApp() {
     return <AppShellSkeleton />;
   }
 
-  // Auth Gate (Supabase Email + Password only)
+  // Auth Gate (Supabase Email + Password only — eager import, never blank on logout)
   if (!isAuthenticated) {
     return (
-      <Suspense fallback={<AppShellSkeleton />}>
-        <AuthGate
-          status={authQuery.data}
-          onAuthenticated={async () => {
-            pendingWelcomeRef.current = true;
-            const cached = qc.getQueryData<AuthStatusResponse>(['auth-status']);
-            // If onAuthStateChange(SIGNED_IN) already completed and populated authenticated status,
-            // don't reset again — simply trigger the welcome overlay if ready.
-            if (cached?.authenticated && cached.userId) {
-              if (cached.boundMemberId !== null || cached.isMaster) {
-                pendingWelcomeRef.current = false;
-                setWelcomeIdentity({
-                  profileName: cached.profileName ?? null,
-                  displayName: cached.displayName ?? null,
-                  email: cached.email ?? null,
-                });
-              }
-              return;
+      <AuthGate
+        status={authQuery.data}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onAuthenticated={async () => {
+          pendingWelcomeRef.current = true;
+          const cached = qc.getQueryData<AuthStatusResponse>(['auth-status']);
+          // If onAuthStateChange(SIGNED_IN) already completed and populated authenticated status,
+          // don't reset again — simply trigger the welcome overlay if ready.
+          if (cached?.authenticated && cached.userId) {
+            if (cached.boundMemberId !== null || cached.isMaster) {
+              pendingWelcomeRef.current = false;
+              setWelcomeIdentity({
+                profileName: cached.profileName ?? null,
+                displayName: cached.displayName ?? null,
+                email: cached.email ?? null,
+              });
             }
-            await transitionToAuthenticatedSession({
-              showWelcome: true,
-              resetNav: true,
-              showSkeleton: true,
-            });
-          }}
-        />
-      </Suspense>
+            return;
+          }
+          await transitionToAuthenticatedSession({
+            showWelcome: true,
+            resetNav: true,
+            showSkeleton: true,
+          });
+        }}
+      />
     );
   }
 
@@ -1385,22 +1414,20 @@ function AgendaApp() {
   // Dedicated Master admin accounts bypass this gate so they can manage all 4 members without taking a seat.
   if (currentUserId && !isMaster && authQuery.data.boundMemberId === null) {
     return (
-      <Suspense fallback={<AppShellSkeleton />}>
-        <MemberLinkGate
-          userId={currentUserId}
-          email={authQuery.data.email ?? null}
-          members={authMembers}
-          onLinked={() => {
-            void qc.invalidateQueries({ queryKey: ['bound-member-id'] });
-            void transitionToAuthenticatedSession({
-              showWelcome: true,
-              resetNav: false,
-              showSkeleton: false,
-            });
-          }}
-          onLogout={() => void handleLogout()}
-        />
-      </Suspense>
+      <MemberLinkGate
+        userId={currentUserId}
+        email={authQuery.data.email ?? null}
+        members={authMembers}
+        onLinked={() => {
+          void qc.invalidateQueries({ queryKey: ['bound-member-id'] });
+          void transitionToAuthenticatedSession({
+            showWelcome: true,
+            resetNav: false,
+            showSkeleton: false,
+          });
+        }}
+        onLogout={() => void handleLogout()}
+      />
     );
   }
 

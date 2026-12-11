@@ -506,6 +506,14 @@
   white-space: nowrap;
 }
 
+.weekly-a4-closing-double-rule {
+  flex: 0 0 auto;
+  width: 100%;
+  height: 0;
+  margin-top: 3.4mm;
+  border-top: 4px double #000000;
+}
+
 .weekly-a4-footer {
   flex: 0 0 auto;
   margin-top: 2.5mm;
@@ -518,11 +526,11 @@
   color: #222222;
 }
 
-/* --- PDF Template 1: Classic Double Frame (الإطار المزدوج) --- */
+/* --- PDF Template 1: Classic Double Frame (الإطار المزدوج + تقفيلة مزدوجة من أسفل) --- */
 .weekly-pdf-tpl--classic .weekly-a4-header {
   border-bottom: 4px double #000000;
-  padding-bottom: 2.8mm;
-  margin-bottom: 3.8mm;
+  padding-bottom: 2.6mm;
+  margin-bottom: 3.4mm;
 }
 
 .weekly-pdf-tpl--classic .weekly-a4-table-wrap {
@@ -542,90 +550,245 @@
   border-top: 0.9px dashed #4B5563;
 }
 
-/* --- PDF Template 2: Clean Modern Ledger (السجل النظيف — مفتوح الجوانب) --- */
-.weekly-pdf-tpl--minimal .weekly-a4-header {
+/* --- PDF Template 2: Royal Architectural Frame (اللوحة الملكية — حواف مستديرة وصندوق توقيت) --- */
+.weekly-pdf-tpl--editorial .weekly-a4-header {
+  position: relative;
+  padding: 3.2mm 8mm 3mm 8mm;
+  margin-bottom: 4mm;
+}
+
+.weekly-pdf-tpl--editorial .weekly-a4-corner {
+  position: absolute;
+  width: 6.5mm;
+  height: 4.5mm;
+  border-color: #000000;
+  border-style: solid;
+  border-width: 0;
+}
+
+.weekly-pdf-tpl--editorial .weekly-a4-corner--tr {
+  top: 0;
+  right: 0;
+  border-top-width: 2px;
+  border-right-width: 2px;
+}
+
+.weekly-pdf-tpl--editorial .weekly-a4-corner--tl {
+  top: 0;
+  left: 0;
+  border-top-width: 2px;
+  border-left-width: 2px;
+}
+
+.weekly-pdf-tpl--editorial .weekly-a4-corner--br {
+  bottom: 0;
+  right: 0;
+  border-bottom-width: 1.4px;
+  border-right-width: 1.4px;
+}
+
+.weekly-pdf-tpl--editorial .weekly-a4-corner--bl {
+  bottom: 0;
+  left: 0;
+  border-bottom-width: 1.4px;
+  border-left-width: 1.4px;
+}
+
+.weekly-pdf-tpl--editorial .weekly-a4-title {
+  font-size: 25pt;
+}
+
+.weekly-pdf-tpl--editorial .weekly-a4-period-flanked {
+  margin-top: 1.5mm;
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6mm;
-  text-align: right;
-  padding-bottom: 2.8mm;
-  margin-bottom: 0;
-  border-bottom: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4mm;
 }
 
-.weekly-pdf-tpl--minimal .weekly-a4-title {
-  font-size: 24pt;
+.weekly-pdf-tpl--editorial .weekly-a4-period-dash {
+  width: 16mm;
+  height: 0;
+  border-top: 1.1px solid #000000;
+  flex-shrink: 0;
 }
 
-.weekly-pdf-tpl--minimal .weekly-a4-period {
+.weekly-pdf-tpl--editorial .weekly-a4-period {
   margin-top: 0;
-  font-size: 15pt;
-  text-align: left;
-  white-space: nowrap;
+  font-size: 15.5pt;
 }
 
-.weekly-pdf-tpl--minimal .weekly-a4-table {
-  border-left: none;
-  border-right: none;
-  border-top: 2.2px solid #000000;
-  border-bottom: 2.2px solid #000000;
+.weekly-pdf-tpl--editorial .weekly-a4-table-wrap {
+  border: 2px solid #000000;
+  border-radius: 3.5mm;
+  overflow: hidden;
 }
 
-.weekly-pdf-tpl--minimal .weekly-a4-table thead th {
-  border-inline-end: 0.9px solid #4B5563;
+.weekly-pdf-tpl--editorial .weekly-a4-table {
+  border: none;
+}
+
+.weekly-pdf-tpl--editorial .weekly-a4-table thead th {
   border-bottom: 1.8px solid #000000;
+  border-inline-end: 1.2px solid #000000;
 }
 
-.weekly-pdf-tpl--minimal .weekly-a4-table tbody td {
-  border-inline-end: 0.9px solid #4B5563;
+.weekly-pdf-tpl--editorial .weekly-a4-table tbody td {
+  border-inline-end: 1.2px solid #000000;
 }
 
-.weekly-pdf-tpl--minimal .weekly-a4-table thead th:last-child,
-.weekly-pdf-tpl--minimal .weekly-a4-table tbody td:last-child {
+.weekly-pdf-tpl--editorial .weekly-a4-table thead th:last-child,
+.weekly-pdf-tpl--editorial .weekly-a4-table tbody td:last-child {
   border-inline-end: none;
 }
 
-.weekly-pdf-tpl--minimal .weekly-a4-row-day-start td {
+.weekly-pdf-tpl--editorial .weekly-a4-row-day-start td {
   border-top: 1.3px solid #000000;
 }
 
-.weekly-pdf-tpl--minimal .weekly-a4-row-day-cont td {
-  border-top: 0.75px solid #6B7280;
+.weekly-pdf-tpl--editorial .weekly-a4-row-day-cont td {
+  border-top: 0.9px dotted #4B5563;
 }
 
-/* --- PDF Template 3: Crisp Architectural Grid (الشبكة الهندسية الصريحة) --- */
-.weekly-pdf-tpl--grid .weekly-a4-header {
-  border: 2px solid #000000;
-  border-bottom: none;
-  padding: 2.8mm 4mm;
-  margin-bottom: 0;
+.weekly-pdf-tpl--editorial .weekly-a4-day-sep {
+  width: 12mm;
+  border-top: 1px solid #000000;
+  margin: 1.2mm auto 1mm auto;
 }
 
-.weekly-pdf-tpl--grid .weekly-a4-period {
+.weekly-pdf-tpl--editorial .weekly-a4-day-date {
   margin-top: 0;
 }
 
-.weekly-pdf-tpl--grid .weekly-a4-table {
-  border: 2px solid #000000;
+.weekly-a4-time-box {
+  display: inline-block;
+  border: 1.1px solid #000000;
+  border-radius: 1.5mm;
+  padding: 0.4mm 2.4mm;
+  line-height: 1.15;
+  background-color: #FFFFFF;
 }
 
-.weekly-pdf-tpl--grid .weekly-a4-table thead th {
-  border-bottom: 2px solid #000000;
-  border-inline-end: 1.4px solid #000000;
+/* --- PDF Template 3: Separated Day Cards (البطاقات اليومية المنفصلة بحدود حادة) --- */
+.weekly-pdf-tpl--strips .weekly-a4-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5mm;
+  text-align: right;
+  padding-bottom: 0;
+  margin-bottom: 3.5mm;
 }
 
-.weekly-pdf-tpl--grid .weekly-a4-table tbody td {
-  border-inline-end: 1.4px solid #000000;
+.weekly-pdf-tpl--strips .weekly-a4-title {
+  font-size: 23.5pt;
 }
 
-.weekly-pdf-tpl--grid .weekly-a4-table thead th:last-child,
-.weekly-pdf-tpl--grid .weekly-a4-table tbody td:last-child {
+.weekly-pdf-tpl--strips .weekly-a4-period {
+  margin-top: 0;
+  font-size: 13.5pt;
+  white-space: nowrap;
+  border: 1.4px solid #000000;
+  border-radius: 1.8mm;
+  padding: 1.5mm 3.4mm;
+  background-color: #FFFFFF;
+}
+
+.weekly-a4-strips-wrap {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: #FFFFFF;
+}
+
+.weekly-a4-strips-head {
+  flex: 0 0 auto;
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  border: 1.8px solid #000000;
+  border-radius: 2mm;
+  overflow: hidden;
+  margin-bottom: 2.6mm;
+  background-color: #FFFFFF;
+}
+
+.weekly-a4-strips-head th {
+  height: 11.5mm;
+  background-color: #FFFFFF;
+  color: #000000;
+  font-family: "Times New Roman", Times, "Simplified Arabic", "Traditional Arabic", Georgia, serif;
+  font-size: 19pt;
+  font-weight: 700;
+  padding: 1.5mm 3mm;
+  vertical-align: middle;
+  border-inline-end: 1.2px solid #000000;
+}
+
+.weekly-a4-strips-head th:first-child {
+  border-inline-end: 3.5px double #000000;
+}
+
+.weekly-a4-strips-head th:last-child {
   border-inline-end: none;
 }
 
-.weekly-pdf-tpl--grid .weekly-a4-day-date {
-  margin-top: 0;
+.weekly-a4-strips-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2.3mm;
+}
+
+.weekly-a4-strips-body--measure {
+  flex: 0 0 auto;
+}
+
+.weekly-a4-strip-card {
+  width: 100%;
+  border: 1.5px solid #000000;
+  border-radius: 2mm;
+  overflow: hidden;
+  background-color: #FFFFFF;
+  box-sizing: border-box;
+}
+
+.weekly-a4-strip-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  background-color: #FFFFFF;
+  font-family: "Times New Roman", Times, "Simplified Arabic", "Traditional Arabic", Georgia, serif;
+}
+
+.weekly-a4-strip-table td {
+  font-family: "Times New Roman", Times, "Simplified Arabic", "Traditional Arabic", Georgia, serif;
+  font-size: 20pt;
+  line-height: 1.3;
+  vertical-align: middle;
+  padding: 1.8mm 3.4mm;
+  background-color: #FFFFFF;
+  border-inline-end: 1px solid #4B5563;
+  box-sizing: border-box;
+}
+
+.weekly-a4-strip-table td.weekly-a4-day-cell {
+  border-inline-end: 3.5px double #000000;
+}
+
+.weekly-a4-strip-table td:last-child {
+  border-inline-end: none;
+}
+
+.weekly-a4-strip-table .weekly-a4-row-day-start td {
+  border-top: none;
+}
+
+.weekly-a4-strip-table .weekly-a4-row-day-cont td {
+  border-top: 0.9px dashed #4B5563;
 }
 
 /* --- PDF Template 4: Bordered Executive Document (الوثيقة المؤطّرة) --- */

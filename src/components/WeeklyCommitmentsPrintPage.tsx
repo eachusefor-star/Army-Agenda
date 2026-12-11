@@ -5,7 +5,7 @@ import {
   type WeekDayGroup,
 } from '../shared/weeklyCommitments';
 
-export type WeeklyPdfTemplateId = 'classic' | 'minimal' | 'grid' | 'framed';
+export type WeeklyPdfTemplateId = 'classic' | 'editorial' | 'strips' | 'framed';
 
 export const WEEKLY_PDF_TEMPLATES: Array<{
   id: WeeklyPdfTemplateId;
@@ -17,19 +17,19 @@ export const WEEKLY_PDF_TEMPLATES: Array<{
     id: 'classic',
     num: '١',
     label: 'الإطار المزدوج',
-    shortDesc: 'إطار خارجي مزدوج رسمي وخطوط متقطعة فرعية على خلفية بيضاء صافية بدون أي تعبئة حبر.',
+    shortDesc: 'إطار خارجي مزدوج رسمي وتقفيلة سفلية بالخطين المزدوجين على ورق أبيض صافٍ موفّر للحبر.',
   },
   {
-    id: 'minimal',
+    id: 'editorial',
     num: '٢',
-    label: 'السجل النظيف',
-    shortDesc: 'أطراف جانبية مفتوحة وخطوط أفقية صريحة ورأس صفحة جانبي موفّر لأقصى قدر من الحبر.',
+    label: 'اللوحة الملكية',
+    shortDesc: 'ترويسة بزوايا معمارية وجدول بحواف مستديرة ناعمة مع إطار أنيق يبرز كل توقيت بدون أي تعبئة.',
   },
   {
-    id: 'grid',
+    id: 'strips',
     num: '٣',
-    label: 'الشبكة الهندسية',
-    shortDesc: 'صندوق عنوان مدمج أعلى جدول شبكي صريح مع فاصل دقيق بين اسم اليوم والتاريخ.',
+    label: 'البطاقات اليومية',
+    shortDesc: 'سبع بطاقات يومية منفصلة بحدود سوداء حادة وفاصل مزدوج لليوم لسهولة القراءة والطباعة الموفّرة.',
   },
   {
     id: 'framed',
@@ -57,7 +57,7 @@ export interface WeeklyCommitmentsPrintPageProps {
   innerRef?: RefObject<HTMLDivElement | null>;
   headerRef?: RefObject<HTMLDivElement | null>;
   theadRef?: RefObject<HTMLTableSectionElement | null>;
-  tbodyRef?: RefObject<HTMLTableSectionElement | null>;
+  tbodyRef?: RefObject<HTMLElement | null>;
 }
 
 /**
@@ -96,7 +96,7 @@ export function computeBalancedRowHeightPx(
 /**
  * Dedicated one-page A4 portrait RTL schedule sheet.
  * 100% ink-saving pure white paper (#FFFFFF) with crisp black borders & typography.
- * Supports 4 selectable formal print templates ('classic' | 'minimal' | 'grid' | 'framed').
+ * Supports 4 selectable formal print templates ('classic' | 'editorial' | 'strips' | 'framed').
  */
 export function WeeklyCommitmentsPrintPage({
   weekStartSaturday,
@@ -114,13 +114,70 @@ export function WeeklyCommitmentsPrintPage({
   const isMeasure = mode === 'measure';
 
   // Fallback equal-share height in mm before first measurement completes
-  const fallbackRowHeightMm = totalRows > 0 ? Number((232 / totalRows).toFixed(3)) : 33.1;
+  const usableFallbackMm = template === 'strips' ? 210 : template === 'classic' ? 226 : 230;
+  const fallbackRowHeightMm =
+    totalRows > 0 ? Number((usableFallbackMm / totalRows).toFixed(3)) : 31.5;
 
   const rowStyle = isMeasure
     ? undefined
     : balancedRowHeightPx && balancedRowHeightPx > 0
       ? { height: `${balancedRowHeightPx}px` }
       : { height: `${fallbackRowHeightMm}mm` };
+
+  const renderTimeContent = (formattedTime: string) => {
+    if (!formattedTime) return null;
+    if (template === 'editorial') {
+      return (
+        <span className="weekly-a4-time-box">
+          <bdi dir="ltr">{formattedTime}</bdi>
+        </span>
+      );
+    }
+    return <bdi dir="ltr">{formattedTime}</bdi>;
+  };
+
+  const renderDayCell = (group: WeekDayGroup, rowSpan?: number) => (
+    <td rowSpan={rowSpan} className="weekly-a4-day-cell">
+      <div className="weekly-a4-day-name">{group.day.weekdayName}</div>
+      {template === 'editorial' && <div className="weekly-a4-day-sep" aria-hidden="true" />}
+      <div className="weekly-a4-day-date">{group.day.slashDate}</div>
+    </td>
+  );
+
+  const renderDayRows = (group: WeekDayGroup) => {
+    if (group.items.length === 0) {
+      return (
+        <tr
+          key={`${group.day.isoDate}-empty`}
+          data-weekly-row="empty"
+          className="weekly-a4-row-day-start"
+          style={rowStyle}
+        >
+          {renderDayCell(group)}
+          <td className="weekly-a4-title-cell">&nbsp;</td>
+          <td className="weekly-a4-time-cell">&nbsp;</td>
+        </tr>
+      );
+    }
+
+    return group.items.map((item, itemIdx) => {
+      const isFirstOfDay = itemIdx === 0;
+      const formattedTime = formatMilitaryTimeArabic(item.commitment_time);
+
+      return (
+        <tr
+          key={item.id}
+          data-weekly-row="item"
+          className={isFirstOfDay ? 'weekly-a4-row-day-start' : 'weekly-a4-row-day-cont'}
+          style={rowStyle}
+        >
+          {isFirstOfDay && renderDayCell(group, group.items.length)}
+          <td className="weekly-a4-title-cell">{item.title}</td>
+          <td className="weekly-a4-time-cell">{renderTimeContent(formattedTime)}</td>
+        </tr>
+      );
+    });
+  };
 
   return (
     <div
@@ -132,90 +189,104 @@ export function WeeklyCommitmentsPrintPage({
       <div ref={innerRef} className="weekly-a4-inner">
         {/* Document Header */}
         <header ref={headerRef} className="weekly-a4-header">
+          {template === 'editorial' && (
+            <>
+              <span className="weekly-a4-corner weekly-a4-corner--tr" aria-hidden="true" />
+              <span className="weekly-a4-corner weekly-a4-corner--tl" aria-hidden="true" />
+              <span className="weekly-a4-corner weekly-a4-corner--br" aria-hidden="true" />
+              <span className="weekly-a4-corner weekly-a4-corner--bl" aria-hidden="true" />
+            </>
+          )}
           <h1 className="weekly-a4-title">جدول الالتزامات الأسبوعية</h1>
-          {template === 'grid' && <div className="weekly-a4-title-rule" aria-hidden="true" />}
-          <p className="weekly-a4-period">{periodLine}</p>
+          {template === 'editorial' ? (
+            <div className="weekly-a4-period-flanked">
+              <span className="weekly-a4-period-dash" aria-hidden="true" />
+              <p className="weekly-a4-period">{periodLine}</p>
+              <span className="weekly-a4-period-dash" aria-hidden="true" />
+            </div>
+          ) : (
+            <p className="weekly-a4-period">{periodLine}</p>
+          )}
         </header>
 
-        {/* Three-Column RTL Schedule Table (اليوم | الالتزام | التوقيت) */}
-        <div className="weekly-a4-table-wrap">
-          <table
-            className={
-              isMeasure ? 'weekly-a4-table weekly-a4-table--measure' : 'weekly-a4-table'
-            }
-          >
-            <colgroup>
-              <col style={{ width: '22%' }} />
-              <col style={{ width: '62%' }} />
-              <col style={{ width: '16%' }} />
-            </colgroup>
-            <thead ref={theadRef}>
-              <tr>
-                <th style={{ textAlign: 'center' }}>اليوم</th>
-                <th style={{ textAlign: 'right' }}>الالتزام</th>
-                <th style={{ textAlign: 'center' }}>التوقيت</th>
-              </tr>
-            </thead>
-            <tbody ref={tbodyRef}>
-              {dayGroups.map((group) => {
-                // Empty day: always render exactly ONE empty row
-                if (group.items.length === 0) {
-                  return (
-                    <tr
-                      key={`${group.day.isoDate}-empty`}
-                      data-weekly-row="empty"
-                      className="weekly-a4-row-day-start"
-                      style={rowStyle}
-                    >
-                      <td className="weekly-a4-day-cell">
-                        <div className="weekly-a4-day-name">{group.day.weekdayName}</div>
-                        {template === 'grid' && (
-                          <div className="weekly-a4-day-sep" aria-hidden="true" />
-                        )}
-                        <div className="weekly-a4-day-date">{group.day.slashDate}</div>
-                      </td>
-                      <td className="weekly-a4-title-cell">&nbsp;</td>
-                      <td className="weekly-a4-time-cell">&nbsp;</td>
-                    </tr>
-                  );
-                }
+        {/* Three-Column RTL Schedule Body (اليوم | الالتزام | التوقيت) */}
+        {template === 'strips' ? (
+          <div className="weekly-a4-strips-wrap">
+            <table className="weekly-a4-strips-head">
+              <colgroup>
+                <col style={{ width: '22%' }} />
+                <col style={{ width: '62%' }} />
+                <col style={{ width: '16%' }} />
+              </colgroup>
+              <thead ref={theadRef}>
+                <tr>
+                  <th style={{ textAlign: 'center' }}>اليوم</th>
+                  <th style={{ textAlign: 'right' }}>الالتزام</th>
+                  <th style={{ textAlign: 'center' }}>التوقيت</th>
+                </tr>
+              </thead>
+            </table>
 
-                // Day with 1+ commitments: merged day cell spans all rows for that day
-                return group.items.map((item, itemIdx) => {
-                  const isFirstOfDay = itemIdx === 0;
-                  const formattedTime = formatMilitaryTimeArabic(item.commitment_time);
+            <div
+              ref={tbodyRef as RefObject<HTMLDivElement | null>}
+              className={
+                isMeasure
+                  ? 'weekly-a4-strips-body weekly-a4-strips-body--measure'
+                  : 'weekly-a4-strips-body'
+              }
+            >
+              {dayGroups.map((group) => (
+                <div key={group.day.isoDate} className="weekly-a4-strip-card">
+                  <table
+                    className={
+                      isMeasure
+                        ? 'weekly-a4-strip-table weekly-a4-table--measure'
+                        : 'weekly-a4-strip-table'
+                    }
+                  >
+                    <colgroup>
+                      <col style={{ width: '22%' }} />
+                      <col style={{ width: '62%' }} />
+                      <col style={{ width: '16%' }} />
+                    </colgroup>
+                    <tbody>{renderDayRows(group)}</tbody>
+                  </table>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="weekly-a4-table-wrap">
+            <table
+              className={
+                isMeasure ? 'weekly-a4-table weekly-a4-table--measure' : 'weekly-a4-table'
+              }
+            >
+              <colgroup>
+                <col style={{ width: '22%' }} />
+                <col style={{ width: '62%' }} />
+                <col style={{ width: '16%' }} />
+              </colgroup>
+              <thead ref={theadRef}>
+                <tr>
+                  <th style={{ textAlign: 'center' }}>اليوم</th>
+                  <th style={{ textAlign: 'right' }}>الالتزام</th>
+                  <th style={{ textAlign: 'center' }}>التوقيت</th>
+                </tr>
+              </thead>
+              <tbody ref={tbodyRef as RefObject<HTMLTableSectionElement | null>}>
+                {dayGroups.map((group) => renderDayRows(group))}
+              </tbody>
+            </table>
+          </div>
+        )}
 
-                  return (
-                    <tr
-                      key={item.id}
-                      data-weekly-row="item"
-                      className={
-                        isFirstOfDay ? 'weekly-a4-row-day-start' : 'weekly-a4-row-day-cont'
-                      }
-                      style={rowStyle}
-                    >
-                      {isFirstOfDay && (
-                        <td rowSpan={group.items.length} className="weekly-a4-day-cell">
-                          <div className="weekly-a4-day-name">{group.day.weekdayName}</div>
-                          {template === 'grid' && (
-                            <div className="weekly-a4-day-sep" aria-hidden="true" />
-                          )}
-                          <div className="weekly-a4-day-date">{group.day.slashDate}</div>
-                        </td>
-                      )}
-                      <td className="weekly-a4-title-cell">{item.title}</td>
-                      <td className="weekly-a4-time-cell">
-                        {formattedTime ? <bdi dir="ltr">{formattedTime}</bdi> : ''}
-                      </td>
-                    </tr>
-                  );
-                });
-              })}
-            </tbody>
-          </table>
-        </div>
+        {/* Symmetrical bottom double-line closing rule for Template 1 ('classic') */}
+        {template === 'classic' && (
+          <div className="weekly-a4-closing-double-rule" aria-hidden="true" />
+        )}
 
-        {/* Quiet ink-saving footer bar for the Bordered Executive Document template */}
+        {/* Quiet ink-saving footer bar for Template 4 ('framed') */}
         {template === 'framed' && (
           <footer className="weekly-a4-footer">
             <span>أجندة اليوم — جدول الالتزامات الأسبوعية</span>

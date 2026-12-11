@@ -1,5 +1,4 @@
-import { KeyRound, Lock, Mail, UserPlus } from 'lucide-react';
-import { motion } from 'motion/react';
+import { Eye, EyeOff, KeyRound, Lock, Mail, Moon, Sun, UserPlus } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import { api, type AuthStatusResponse } from '../lib/api';
@@ -9,12 +8,15 @@ import { MEMBER_STYLES, TEAM_MEMBERS } from '../shared/types';
 interface AuthGateProps {
   status: AuthStatusResponse;
   onAuthenticated: (mode: 'login' | 'signup') => Promise<void> | void;
+  theme?: 'light' | 'dark';
+  onToggleTheme?: () => void;
 }
 
-export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
+export function AuthGate({ status, onAuthenticated, theme, onToggleTheme }: AuthGateProps) {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const todayFormatted = formatArabicFullDate(cairoToday());
@@ -55,14 +57,22 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
   };
 
   return (
-    <div className="min-h-dvh bg-transparent flex flex-col items-center justify-center p-5 relative overflow-hidden">
+    <div className="min-h-dvh bg-transparent flex flex-col items-center justify-center px-5 py-8 pt-safe pb-safe relative overflow-x-clip">
+      {/* Quick Theme Switcher on Login Screen */}
+      {onToggleTheme && (
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          aria-label={theme === 'dark' ? 'التبديل إلى الوضع الفاتح' : 'التبديل إلى الوضع الداكن'}
+          title={theme === 'dark' ? 'الوضع الفاتح' : 'الوضع الداكن'}
+          className="fixed top-[calc(1rem+env(safe-area-inset-top))] end-4 z-20 min-h-[42px] min-w-[42px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)] surface-card text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 text-xs font-bold active:scale-95 transition-all cursor-pointer"
+        >
+          {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          <span className="hidden sm:inline">{theme === 'dark' ? 'فاتح' : 'داكن'}</span>
+        </button>
+      )}
 
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.22, ease: 'easeOut' }}
-        className="w-full max-w-md relative z-10"
-      >
+      <div className="w-full max-w-md relative z-10">
         {/* Brand Header */}
         <div className="text-center mb-7">
           <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-blue-600 dark:bg-blue-500 text-white mb-4 shadow-md shadow-blue-600/25">
@@ -115,7 +125,10 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                 يعتمد التطبيق حصرياً على حسابات Supabase Auth الفردية، ولم يتم ضبط متغيرات الاتصال بعد.
               </p>
               <ol className="text-xs text-[var(--text-secondary)] space-y-2 list-decimal list-inside leading-relaxed bg-[var(--bg-subtle)] rounded-2xl p-4 border border-[var(--border-default)]">
-                <li>أضف المتغيرين <bdi dir="ltr" className="font-mono">VITE_SUPABASE_URL</bdi> و <bdi dir="ltr" className="font-mono">VITE_SUPABASE_ANON_KEY</bdi> في إعدادات البيئة.</li>
+                <li>
+                  أضف المتغيرين <bdi dir="ltr" className="font-mono">VITE_SUPABASE_URL</bdi> و{' '}
+                  <bdi dir="ltr" className="font-mono">VITE_SUPABASE_ANON_KEY</bdi> في إعدادات البيئة.
+                </li>
                 <li>أعد تشغيل/نشر التطبيق ثم سجّل الدخول بحسابك الشخصي.</li>
               </ol>
             </div>
@@ -166,8 +179,11 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                   >
                     البريد الإلكتروني
                   </label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 text-[var(--text-muted)] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <div className="relative" dir="ltr">
+                    <Mail
+                      className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
                     <input
                       id="team-email"
                       type="email"
@@ -177,7 +193,7 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="name@army.com"
                       autoComplete="email"
-                      className="w-full min-h-[44px] ps-10 pe-3.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 text-sm text-[var(--text-primary)] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 text-end transition-colors"
+                      className="w-full min-h-[44px] pl-10 pr-3.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 text-sm text-[var(--text-primary)] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 text-left transition-colors"
                     />
                   </div>
                 </div>
@@ -189,19 +205,35 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
                   >
                     كلمة المرور
                   </label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-[var(--text-muted)] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <div className="relative" dir="ltr">
+                    <Lock
+                      className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
                     <input
                       id="team-password"
-                      type="password"
+                      type={showPassword ? 'text' : 'password'}
+                      dir="ltr"
                       required
                       minLength={6}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="••••••••"
                       autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                      className="w-full min-h-[44px] ps-10 pe-3.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 text-sm text-[var(--text-primary)] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 transition-colors"
+                      className="w-full min-h-[44px] pl-10 pr-11 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 text-sm text-[var(--text-primary)] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 text-left transition-colors"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      {showPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
                   </div>
                 </div>
 
@@ -227,7 +259,7 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
             </>
           )}
         </div>
-      </motion.div>
+      </div>
     </div>
   );
 }

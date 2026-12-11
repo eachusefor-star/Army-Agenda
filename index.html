@@ -27,7 +27,7 @@
     <script>
       (function () {
         try {
-          var stored = localStorage.getItem('agenda-theme-preference') || localStorage.getItem('agenda-theme');
+          var stored = localStorage.getItem('agenda-theme') || localStorage.getItem('agenda-theme-preference');
           var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
           if (stored === 'dark' || ((!stored || stored === 'system') && prefersDark)) {
             document.documentElement.classList.add('dark');
