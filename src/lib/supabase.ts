@@ -19,11 +19,15 @@ function isConfiguredValue(val: string): boolean {
   return true;
 }
 
-export const isSupabaseEnabled =
-  isConfiguredValue(rawUrl) && isConfiguredValue(rawAnonKey);
-
-export const supabase: SupabaseClient | null = isSupabaseEnabled
-  ? createClient(rawUrl.trim(), rawAnonKey.trim(), {
+function initSupabaseClient(): SupabaseClient | null {
+  if (!isConfiguredValue(rawUrl) || !isConfiguredValue(rawAnonKey)) {
+    return null;
+  }
+  try {
+    const cleanedUrl = rawUrl.trim();
+    // Validate URL syntax before passing to Supabase so malformed env vars never crash module boot
+    new URL(cleanedUrl);
+    return createClient(cleanedUrl, rawAnonKey.trim(), {
       auth: {
         persistSession: true,
         autoRefreshToken: true,
@@ -34,5 +38,11 @@ export const supabase: SupabaseClient | null = isSupabaseEnabled
           eventsPerSecond: 10,
         },
       },
-    })
-  : null;
+    });
+  } catch {
+    return null;
+  }
+}
+
+export const supabase: SupabaseClient | null = initSupabaseClient();
+export const isSupabaseEnabled = Boolean(supabase);

@@ -78,6 +78,14 @@ export class AppErrorBoundary extends Component<Props, State> {
             <p className="text-xs text-[var(--text-muted)] leading-relaxed">
               قد يكون هناك تحديث جديد للتطبيق أو انقطاع مؤقت في الاتصال. اضغط لإعادة التحميل بأمان.
             </p>
+            {this.state.message && (
+              <p
+                dir="ltr"
+                className="text-[11px] font-mono text-[var(--text-muted)]/80 bg-[var(--bg-subtle)] rounded-lg px-2.5 py-1.5 break-words"
+              >
+                {this.state.message}
+              </p>
+            )}
           </div>
           <div className="space-y-2 pt-1">
             <button

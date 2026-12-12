@@ -109,7 +109,7 @@ export function initServiceWorkerAndRecovery(): void {
 
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!hadControllerAtBoot) return;
-    triggerSingleSafeReload();
+    recoverFromChunkErrorOnce();
   });
 
   navigator.serviceWorker.addEventListener('message', (event) => {

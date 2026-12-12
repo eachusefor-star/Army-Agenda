@@ -29,6 +29,7 @@ import { isSupabaseEnabled, supabase } from './supabase';
 const PRESERVED_UI_STORAGE_KEYS = new Set([
   'agenda-theme',
   'agenda-theme-preference',
+  'agenda-status-locale',
   'agenda-status-label-locale',
   'agenda-daily-sort-v1',
   'agenda-weekly-pdf-template',

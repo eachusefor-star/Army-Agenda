@@ -35,6 +35,111 @@
             document.documentElement.classList.remove('dark');
           }
         } catch (e) {}
+
+        // Zero-dependency boot watchdog: if JS chunks fail to load or crash before React mounts,
+        // self-heal once by clearing stale SW/caches and reloading; otherwise render a clean Arabic recovery UI.
+        window.__AGENDA_BOOTED__ = false;
+        var bootErrorMsg = '';
+        var recoveryShown = false;
+
+        function clearSwAndReload(forceCacheBust) {
+          var finish = function () {
+            try {
+              if (forceCacheBust) {
+                var u = new URL(window.location.href);
+                u.searchParams.set('__r', String(Date.now()));
+                window.location.replace(u.toString());
+              } else {
+                window.location.reload();
+              }
+            } catch (e) {
+              window.location.reload();
+            }
+          };
+          var tasks = [];
+          try {
+            if ('caches' in window) {
+              tasks.push(
+                window.caches.keys().then(function (keys) {
+                  return Promise.all(keys.map(function (k) { return window.caches.delete(k); }));
+                }).catch(function () {})
+              );
+            }
+            if ('serviceWorker' in navigator) {
+              tasks.push(
+                navigator.serviceWorker.getRegistrations().then(function (regs) {
+                  return Promise.all(regs.map(function (r) { return r.unregister(); }));
+                }).catch(function () {})
+              );
+            }
+          } catch (e) {}
+          Promise.all(tasks).finally(finish);
+        }
+
+        window.__AGENDA_SHOW_BOOT_RECOVERY__ = function (reason) {
+          if (recoveryShown || window.__AGENDA_BOOTED__) return;
+          recoveryShown = true;
+          var root = document.getElementById('root');
+          if (!root) return;
+          var isDark = document.documentElement.classList.contains('dark');
+          var bg = isDark ? '#0B1634' : '#FFFFFF';
+          var border = isDark ? 'rgba(59,130,246,0.28)' : '#CBD5E1';
+          var fg = isDark ? '#F8FAFC' : '#0F172A';
+          var muted = isDark ? '#94A8C7' : '#475569';
+          var detail = reason || bootErrorMsg || 'تأخر تحميل ملفات التطبيق أو توجد نسخة قديمة مخزّنة.';
+          root.innerHTML =
+            '<div style="min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:20px;box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif;direction:rtl;text-align:center;">' +
+              '<div style="width:100%;max-width:360px;background:' + bg + ';border:1px solid ' + border + ';border-radius:24px;padding:24px;box-shadow:0 20px 50px rgba(0,0,0,0.25);">' +
+                '<div style="font-size:20px;font-weight:700;color:' + fg + ';margin-bottom:8px;">تعذر فتح التطبيق</div>' +
+                '<div style="font-size:13px;line-height:1.6;color:' + muted + ';margin-bottom:18px;">قد يكون المتصفح محتفظاً بنسخة قديمة بعد التحديث. اضغط لتحديث التطبيق ومسح النسخة القديمة.</div>' +
+                '<button id="agenda-boot-reset-btn" type="button" style="width:100%;min-height:46px;border:none;border-radius:12px;background:#2563EB;color:#FFFFFF;font-size:14px;font-weight:700;cursor:pointer;margin-bottom:10px;">تحديث التطبيق الآن</button>' +
+                '<div style="font-size:11px;color:' + muted + ';word-break:break-word;direction:ltr;opacity:0.85;">' + String(detail).replace(/[<>&"]/g, '') + '</div>' +
+              '</div>' +
+            '</div>';
+          var btn = document.getElementById('agenda-boot-reset-btn');
+          if (btn) {
+            btn.addEventListener('click', function () {
+              btn.textContent = 'جاري التحديث...';
+              clearSwAndReload(true);
+            });
+          }
+        };
+
+        function handleBootFailure(reason) {
+          if (window.__AGENDA_BOOTED__) return;
+          bootErrorMsg = reason || bootErrorMsg;
+          try {
+            var lastAuto = Number(sessionStorage.getItem('agenda-boot-autoheal-ts') || '0');
+            if (Date.now() - lastAuto > 30000) {
+              sessionStorage.setItem('agenda-boot-autoheal-ts', String(Date.now()));
+              clearSwAndReload(true);
+              return;
+            }
+          } catch (e) {}
+          window.__AGENDA_SHOW_BOOT_RECOVERY__(bootErrorMsg);
+        }
+
+        window.addEventListener('error', function (ev) {
+          if (window.__AGENDA_BOOTED__) return;
+          var target = ev && ev.target;
+          if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+            handleBootFailure('Asset load failed: ' + (target.src || target.href || 'script'));
+          } else if (ev && ev.message) {
+            handleBootFailure(ev.message);
+          }
+        }, true);
+
+        window.addEventListener('unhandledrejection', function (ev) {
+          if (window.__AGENDA_BOOTED__) return;
+          var msg = ev && ev.reason ? (ev.reason.message || String(ev.reason)) : 'Unhandled rejection';
+          handleBootFailure(msg);
+        });
+
+        window.setTimeout(function () {
+          if (!window.__AGENDA_BOOTED__) {
+            window.__AGENDA_SHOW_BOOT_RECOVERY__(bootErrorMsg || 'Boot timeout (6s)');
+          }
+        }, 6500);
       })();
     </script>
     <style>

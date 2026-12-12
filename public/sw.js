@@ -1,29 +1,24 @@
-const CACHE_VERSION = 'agenda-shell-v8';
+const CACHE_VERSION = 'agenda-shell-v9';
 const APP_SHELL_URLS = [
-  '/',
-  '/index.html',
   '/manifest.webmanifest',
   '/icon.svg',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
 ];
 
-// Install: pre-cache static public app shell assets.
+// Install: activate IMMEDIATELY (unconditional skipWaiting) so any older broken/stale
+// Service Worker on mobile browsers is replaced right away instead of deadlocking in "waiting".
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_VERSION)
       .then((cache) => cache.addAll(APP_SHELL_URLS))
       .catch(() => {})
-      .then(() => {
-        if (!self.registration.active) {
-          return self.skipWaiting();
-        }
-      })
+      .then(() => self.skipWaiting())
   );
 });
 
-// Activate: remove outdated caches from older deployments and claim clients cleanly
+// Activate: purge ALL older caches from previous deployments and immediately claim all clients
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
@@ -49,8 +44,8 @@ self.addEventListener('message', (event) => {
     return;
   }
 
-  // Only purge legacy non-shell caches if requested; keep the current immutable static app shell intact
-  // so post-logout navigation on mobile networks never fails to load UI assets.
+  // Only prune legacy caches; keep the active static shell cache intact
+  // (API/Supabase/private requests are strictly never cached).
   if (data.type === 'CLEAR_USER_CACHES') {
     event.waitUntil(
       caches
@@ -96,9 +91,8 @@ function isHashedBuildAsset(url) {
 function isStaticAsset(url) {
   return (
     url.origin === self.location.origin &&
-    (url.pathname.startsWith('/assets/') ||
-      url.pathname.startsWith('/icons/') ||
-      /\.(?:js|mjs|css|png|jpg|jpeg|webp|svg|ico|woff2?|webmanifest)$/i.test(url.pathname))
+    (url.pathname.startsWith('/icons/') ||
+      /\.(?:png|jpg|jpeg|webp|svg|ico|woff2?|webmanifest)$/i.test(url.pathname))
   );
 }
 
@@ -161,30 +155,29 @@ self.addEventListener('fetch', (event) => {
 
   // Never cache authentication, Supabase, API, or user-specific requests — strictly network-only
   if (isApiOrPrivateRequest(url, request)) {
-    event.respondWith(fetch(request));
     return;
   }
 
-  // Navigation requests (HTML): Network-First (2.5s timeout) with cached fallback for offline boot.
-  // Prevents stale index.html -> missing hashed lazy JS chunk blank screens after deployments.
+  // Navigation requests (HTML): Strict Network-First (`cache: 'no-store'`) with offline cache fallback.
+  // Guarantees every online load gets the exact latest index.html matching Vercel's live /assets/ hashes.
   if (request.mode === 'navigate') {
     event.respondWith(
       (async () => {
         const cache = await caches.open(CACHE_VERSION);
         try {
           const networkResponse = await fetchWithTimeout(
-            new Request('/index.html', { cache: 'no-cache' }),
-            2500
+            new Request('/index.html', { cache: 'no-store' }),
+            4000
           );
           if (isValidHtmlResponse(networkResponse)) {
             cache.put('/index.html', networkResponse.clone()).catch(() => {});
             return networkResponse;
           }
         } catch {
-          // Offline or slow network — fall back to cached app shell
+          // Offline or timeout — fall back to last known good index.html
         }
 
-        const cached = (await cache.match('/index.html')) || (await cache.match('/'));
+        const cached = await cache.match('/index.html');
         if (cached) return cached;
         return fetch(request);
       })()
@@ -192,7 +185,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Content-hashed Vite build assets (/assets/*.js, .css, .woff2, .jpg): Cache-First (immutable)
+  // Content-hashed Vite build assets (/assets/*.js, .css, .woff2, .jpg): Cache-First with strict MIME guard
   if (isHashedBuildAsset(url)) {
     event.respondWith(
       caches.open(CACHE_VERSION).then(async (cache) => {
@@ -202,6 +195,16 @@ self.addEventListener('fetch', (event) => {
         const response = await fetch(request);
         if (isValidAssetResponse(url, response)) {
           cache.put(request, response.clone()).catch(() => {});
+          return response;
+        }
+        // Never hand back a rewritten text/html page when a JS/CSS asset is missing on the server
+        const ct = (response.headers.get('content-type') || '').toLowerCase();
+        if (ct.includes('text/html')) {
+          return new Response('Asset not found', {
+            status: 404,
+            statusText: 'Not Found',
+            headers: { 'Content-Type': 'text/plain' },
+          });
         }
         return response;
       })
