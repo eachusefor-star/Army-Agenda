@@ -49,7 +49,7 @@ export function BottomSheet({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.16 }}
             onClick={onClose}
-            className="fixed inset-0 bg-slate-950/55 backdrop-blur-[3px]"
+            className="fixed inset-0 bg-slate-950/55"
           />
 
           <motion.div
@@ -67,7 +67,7 @@ export function BottomSheet({
                 onClose();
               }
             }}
-            className="relative z-10 w-full max-w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-[var(--bg-elevated)] backdrop-blur-xl border border-[var(--border-default)] shadow-2xl max-h-[88dvh] flex flex-col overflow-hidden"
+            className="relative z-10 w-full max-w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-2xl max-h-[88dvh] flex flex-col overflow-hidden"
           >
             {/* Swipe-down drag handle + header */}
             <div

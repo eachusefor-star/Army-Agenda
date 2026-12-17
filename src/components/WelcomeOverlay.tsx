@@ -149,7 +149,7 @@ export function WelcomeOverlay({ open, identity, onDismiss }: WelcomeOverlayProp
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18, ease: 'easeOut' }}
           onClick={onDismiss}
-          className="fixed inset-0 z-50 flex items-center justify-center p-5 bg-slate-950/60 backdrop-blur-sm cursor-pointer select-none"
+          className="fixed inset-0 z-50 flex items-center justify-center p-5 bg-slate-950/60 cursor-pointer select-none"
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.96, y: 8 }}

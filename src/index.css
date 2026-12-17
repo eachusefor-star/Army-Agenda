@@ -28,7 +28,7 @@
 
 :root {
   color-scheme: light;
-  --app-wallpaper: url("/src/assets/images/app_bg_light_1796908437885.jpg");
+  --app-wallpaper: url("./assets/images/app_bg_light.webp");
 
   /* Surfaces (Luminous porcelain & frosted white over bespoke daylight waves) */
   --bg-canvas: #F2F7FF;
@@ -98,7 +98,7 @@
 
 .dark {
   color-scheme: dark;
-  --app-wallpaper: url("/src/assets/images/app_bg_dark_1796908437148.jpg");
+  --app-wallpaper: url("./assets/images/app_bg_dark.webp");
 
   /* Surfaces (Deep midnight navy frosted glass harmonized with royal blue waves) */
   --bg-canvas: #060E26;
@@ -183,8 +183,7 @@
     background-size: cover;
     background-position: center;
     background-repeat: no-repeat;
-    transform: translateZ(0);
-    transition: opacity 220ms ease;
+    contain: strict;
   }
 
   /* Gentle readability veil on wide desktop screens so edges glow while center stays serene */
@@ -231,13 +230,17 @@
   .surface-card,
   .paper-card {
     box-shadow: var(--shadow-card);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
   }
 
   .surface-card-interactive {
     box-shadow: var(--shadow-card);
-    transition: box-shadow 180ms ease, border-color 180ms ease, transform 150ms ease;
+    transition: box-shadow 180ms ease, border-color 180ms ease;
+  }
+
+  /* Skip layout/paint work for off-screen task cards in long lists */
+  .task-card-item {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 132px;
   }
 
   @media (hover: hover) {
