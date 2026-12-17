@@ -1004,17 +1004,18 @@ function AgendaApp() {
       task_type?: TaskType;
       is_general?: boolean;
       work_date?: string;
+      repeat_days?: number[] | null;
       remind_at?: string | null;
       log_date?: string;
     }) => api.createTask(vars),
-    onSuccess: (_created, vars) => {
+    onSuccess: (created, vars) => {
       setTaskSheetOpen(false);
       setEditingTask(null);
       setEditingTaskIsOverride(false);
       setConvertingNote(null);
-      const targetDate = vars.work_date || vars.log_date || todayDate;
-      if (targetDate > todayDate) {
-        toast.success(`تمت جدولة المهمة ليوم ${formatArabicShortDate(targetDate)}.`);
+      const scheduledDate = created?.log_date || vars.work_date || vars.log_date || todayDate;
+      if (scheduledDate > todayDate) {
+        toast.success(`تمت جدولة المهمة — أقرب موعد لها ${formatArabicShortDate(scheduledDate)}.`);
       } else {
         toast.success('تمت إضافة المهمة بنجاح.');
       }
@@ -1035,16 +1036,18 @@ function AgendaApp() {
       is_general: boolean;
       owner_id: number | null;
       work_date: string;
+      repeat_days?: number[] | null;
       remind_at: string | null;
     }) => api.convertNoteToTask(vars),
-    onSuccess: (_res, vars) => {
+    onSuccess: (res, vars) => {
       setTaskSheetOpen(false);
       setEditingTask(null);
       setEditingTaskIsOverride(false);
       setConvertingNote(null);
-      if (vars.work_date > todayDate) {
+      const scheduledDate = res?.log_date || vars.work_date;
+      if (scheduledDate > todayDate) {
         toast.success(
-          `تم تحويل الملاحظة إلى مهمة مجدولة ليوم ${formatArabicShortDate(vars.work_date)}.`
+          `تم تحويل الملاحظة إلى مهمة مجدولة ليوم ${formatArabicShortDate(scheduledDate)}.`
         );
       } else {
         toast.success('تم تحويل الملاحظة إلى مهمة بنجاح.');
@@ -1067,6 +1070,7 @@ function AgendaApp() {
       task_type: TaskType;
       is_general: boolean;
       work_date: string;
+      repeat_days?: number[] | null;
       remind_at?: string | null;
       logDate?: string;
     }) => {
@@ -1076,6 +1080,7 @@ function AgendaApp() {
         is_general: vars.list === 'dean' ? false : vars.is_general,
         owner_id: vars.list === 'dean' || vars.is_general ? null : vars.owner_id,
         work_date: vars.work_date,
+        repeat_days: vars.repeat_days,
         remind_at: vars.remind_at,
       });
 
@@ -1104,6 +1109,7 @@ function AgendaApp() {
                         : vars.owner_id
                       : t.owner_id,
                   work_date: vars.work_date,
+                  repeat_days: vars.repeat_days !== undefined ? vars.repeat_days : t.repeat_days,
                   remind_at: vars.remind_at !== undefined ? vars.remind_at : t.remind_at,
                   due_at: vars.remind_at !== undefined ? vars.remind_at : t.due_at,
                 }
@@ -2373,6 +2379,7 @@ function AgendaApp() {
             }
             deanDayOwnerId={deanAssignment?.member_id ?? null}
             deanDayLabel={formatArabicShortDate(deanSelectedDate)}
+            defaultOwnerId={boundMemberId}
             members={deanDayMembers.length > 0 ? deanDayMembers : authMembers}
             isAdminOverride={editingTaskIsOverride}
             submitting={
@@ -2407,6 +2414,7 @@ function AgendaApp() {
                   is_general: values.is_general,
                   owner_id: values.owner_id,
                   work_date: values.work_date,
+                  repeat_days: values.repeat_days,
                   remind_at: values.remind_at,
                 });
               } else if (editingTask) {
@@ -2418,6 +2426,7 @@ function AgendaApp() {
                   task_type: values.task_type,
                   is_general: values.is_general,
                   work_date: values.work_date,
+                  repeat_days: values.repeat_days,
                   remind_at: values.remind_at,
                   logDate: editingTask.log_date,
                 });
@@ -2429,6 +2438,7 @@ function AgendaApp() {
                   task_type: values.task_type,
                   is_general: values.is_general,
                   work_date: values.work_date,
+                  repeat_days: values.repeat_days,
                   remind_at: values.remind_at,
                   log_date: values.work_date,
                 });

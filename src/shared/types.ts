@@ -30,6 +30,7 @@ export interface TaskLogItem {
   task_type?: TaskType;
   is_general?: boolean;
   work_date?: string | null;
+  repeat_days?: number[] | null;
   carried_from?: string | null;
   due_at?: string | null;
   notified_assignee_at?: string | null;

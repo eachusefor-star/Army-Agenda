@@ -17,6 +17,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Repeat2,
   RotateCcw,
   Search,
   ShieldAlert,
@@ -40,6 +41,7 @@ import {
   shiftIsoDate,
   toArabicNumber,
 } from '../shared/cairoTime';
+import { formatRepeatDaysSummary } from '../shared/repeatDays';
 import {
   STATUS_BADGE_TOKENS,
   isTaskOverdue,
@@ -1099,7 +1101,7 @@ export function ChecklistView({
 
           {/* 2. Member Selector (Daily / Sudden) OR Compact Receiver Chip (Dean) */}
           {isDean ? (
-            <div className="shrink-0">{topSlot}</div>
+            <div className="min-w-0 shrink">{topSlot}</div>
           ) : (
             <div ref={memberDropdownRef} className="relative min-w-0 shrink">
               <button
@@ -1563,6 +1565,22 @@ export function ChecklistView({
                                     <span>{tag}</span>
                                   </span>
                                 ))}
+                                {item.repeat_days &&
+                                  item.repeat_days.length > 0 &&
+                                  item.repeat_days.length < 7 && (
+                                    <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
+                                      <span aria-hidden="true" className="opacity-50">
+                                        ·
+                                      </span>
+                                      <Repeat2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                      <span>
+                                        {formatRepeatDaysSummary(
+                                          item.repeat_days,
+                                          item.task_type ?? 'routine'
+                                        )}
+                                      </span>
+                                    </span>
+                                  )}
                                 {isAdminOverride && (
                                   <span className="inline-flex items-center gap-1 text-amber-800 dark:text-amber-300">
                                     <span aria-hidden="true" className="opacity-50">

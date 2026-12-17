@@ -1,6 +1,7 @@
 import { X } from 'lucide-react';
 import { AnimatePresence, motion, useDragControls } from 'motion/react';
 import { useEffect, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 
 interface BottomSheetProps {
   open: boolean;
@@ -33,11 +34,11 @@ export function BottomSheet({
     };
   }, [open, onClose]);
 
-  return (
+  const sheetContent = (
     <AnimatePresence>
       {open && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4 no-print"
           role="dialog"
           aria-modal="true"
           aria-label={title}
@@ -66,7 +67,7 @@ export function BottomSheet({
                 onClose();
               }
             }}
-            className="relative z-10 w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-[var(--bg-elevated)] backdrop-blur-xl border border-[var(--border-default)] shadow-2xl max-h-[90dvh] flex flex-col overflow-hidden"
+            className="relative z-10 w-full max-w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-[var(--bg-elevated)] backdrop-blur-xl border border-[var(--border-default)] shadow-2xl max-h-[88dvh] flex flex-col overflow-hidden"
           >
             {/* Swipe-down drag handle + header */}
             <div
@@ -74,7 +75,7 @@ export function BottomSheet({
                 if ((e.target as HTMLElement).closest('button')) return;
                 dragControls.start(e);
               }}
-              className="touch-none select-none cursor-grab active:cursor-grabbing sm:cursor-default"
+              className="touch-none select-none cursor-grab active:cursor-grabbing sm:cursor-default shrink-0"
             >
               <div className="sm:hidden pt-3 pb-1 flex justify-center" aria-hidden="true">
                 <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700" />
@@ -102,7 +103,7 @@ export function BottomSheet({
               </div>
             </div>
 
-            <div className="p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:pb-5 overflow-y-auto">
+            <div className="p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:pb-5 overflow-y-auto overscroll-contain">
               {children}
             </div>
           </motion.div>
@@ -110,4 +111,10 @@ export function BottomSheet({
       )}
     </AnimatePresence>
   );
+
+  if (typeof document === 'undefined') {
+    return sheetContent;
+  }
+
+  return createPortal(sheetContent, document.body);
 }

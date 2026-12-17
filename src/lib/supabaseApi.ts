@@ -1,5 +1,10 @@
 import { cairoToday, shiftIsoDate } from '../shared/cairoTime';
 import {
+  findNextMatchingDate,
+  matchesRepeatDay,
+  normalizeRepeatDays,
+} from '../shared/repeatDays';
+import {
   TEAM_MEMBERS,
   type AdminActionRecord,
   type DayDataResponse,
@@ -180,6 +185,7 @@ interface JoinedTaskMeta {
   task_type?: TaskType;
   is_general?: boolean;
   work_date?: string | null;
+  repeat_days?: number[] | null;
 }
 
 interface JoinedTaskLogRow {
@@ -206,6 +212,9 @@ interface JoinedTaskLogRow {
 }
 
 const FULL_TASK_LOG_SELECT =
+  'task_id, log_date, list, title_snapshot, owner_id, status, task_type, is_general, carried_from, due_at, notified_assignee_at, notified_team_at, reason_note, reason_by, reason_at, done_by, done_at, completed_by, completed_at, tasks(position, is_active, remind_at, reminder_sent_at, reopened_by_admin_at, reopened_by_admin_user_id, task_type, is_general, work_date, repeat_days)';
+
+const V13_TASK_LOG_SELECT =
   'task_id, log_date, list, title_snapshot, owner_id, status, task_type, is_general, carried_from, due_at, notified_assignee_at, notified_team_at, reason_note, reason_by, reason_at, done_by, done_at, completed_by, completed_at, tasks(position, is_active, remind_at, reminder_sent_at, reopened_by_admin_at, reopened_by_admin_user_id, task_type, is_general, work_date)';
 
 const LEGACY_TASK_LOG_SELECT =
@@ -226,6 +235,7 @@ function mapJoinedLog(row: JoinedTaskLogRow): TaskLogItem {
     task_type: row.task_type ?? taskMeta?.task_type ?? 'routine',
     is_general: Boolean(row.is_general ?? taskMeta?.is_general ?? false),
     work_date: taskMeta?.work_date ?? null,
+    repeat_days: normalizeRepeatDays(taskMeta?.repeat_days),
     carried_from: row.carried_from ?? null,
     due_at: row.due_at ?? taskMeta?.remind_at ?? null,
     notified_assignee_at: row.notified_assignee_at ?? null,
@@ -721,21 +731,29 @@ export const supabaseApi = {
 
     let finalLogs: unknown[] | null = logsRes.data;
     if (logsRes.error) {
-      const fallbackRes = await client
+      const v13Res = await client
         .from('task_logs')
-        .select(LEGACY_TASK_LOG_SELECT)
+        .select(V13_TASK_LOG_SELECT)
         .eq('log_date', targetDate);
-      if (fallbackRes.error) {
-        const legacyRes = await client
-          .from('task_logs')
-          .select(
-            'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, tasks(position, is_active)'
-          )
-          .eq('log_date', targetDate);
-        if (legacyRes.error) throw translateSupabaseError(legacyRes.error);
-        finalLogs = legacyRes.data;
+      if (!v13Res.error) {
+        finalLogs = v13Res.data;
       } else {
-        finalLogs = fallbackRes.data;
+        const fallbackRes = await client
+          .from('task_logs')
+          .select(LEGACY_TASK_LOG_SELECT)
+          .eq('log_date', targetDate);
+        if (fallbackRes.error) {
+          const legacyRes = await client
+            .from('task_logs')
+            .select(
+              'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, tasks(position, is_active)'
+            )
+            .eq('log_date', targetDate);
+          if (legacyRes.error) throw translateSupabaseError(legacyRes.error);
+          finalLogs = legacyRes.data;
+        } else {
+          finalLogs = fallbackRes.data;
+        }
       }
     }
 
@@ -760,12 +778,23 @@ export const supabaseApi = {
       const [routineCheck, carryCheck] = await Promise.all([
         client
           .from('tasks')
-          .select('list')
+          .select('list, repeat_days')
           .eq('is_active', true)
           .eq('task_type', 'routine')
           .lte('work_date', targetDate)
           .then(async (r) => {
-            if (!r.error) return (r.data ?? []) as Array<{ list: string }>;
+            if (!r.error) {
+              return ((r.data ?? []) as Array<{ list: string; repeat_days?: number[] | null }>).filter(
+                (row) => matchesRepeatDay(row.repeat_days, targetDate)
+              );
+            }
+            const v13Routine = await client
+              .from('tasks')
+              .select('list')
+              .eq('is_active', true)
+              .eq('task_type', 'routine')
+              .lte('work_date', targetDate);
+            if (!v13Routine.error) return (v13Routine.data ?? []) as Array<{ list: string }>;
             const fallback = await client
               .from('tasks')
               .select('list')
@@ -862,6 +891,7 @@ export const supabaseApi = {
     task_type?: TaskType;
     is_general?: boolean;
     work_date?: string;
+    repeat_days?: number[] | null;
   }): Promise<TaskLogItem> {
     const client = getClient();
     const today = cairoToday();
@@ -870,6 +900,13 @@ export const supabaseApi = {
     const remindAt = payload.remind_at && payload.remind_at.trim() ? payload.remind_at.trim() : null;
     const taskType: TaskType = payload.task_type === 'sudden' ? 'sudden' : 'routine';
     const isGeneral = payload.list === 'dean' ? false : Boolean(payload.is_general);
+    const repeatDays = normalizeRepeatDays(payload.repeat_days);
+    // If custom weekdays are selected and targetLogDate doesn't match, place the first instance on the nearest matching day
+    const firstLogDate =
+      repeatDays && !matchesRepeatDay(repeatDays, targetLogDate)
+        ? findNextMatchingDate(targetLogDate, repeatDays)
+        : targetLogDate;
+
     // Dean tasks and general tasks have NULL owner_id on public.tasks
     const taskOwnerId =
       payload.list === 'dean' || isGeneral ? null : (payload.owner_id ?? 1);
@@ -898,40 +935,63 @@ export const supabaseApi = {
         task_type: taskType,
         is_general: isGeneral,
         work_date: targetLogDate,
+        repeat_days: repeatDays,
       })
       .select('id')
       .single();
 
     if (fullInsert.error) {
-      // Graceful fallback if migration 0011 has not been applied yet
-      const fallbackInsert = await client
+      // Graceful fallback if migration 0014 (`repeat_days`) has not been applied yet
+      const v13Insert = await client
         .from('tasks')
         .insert({
           list: payload.list,
           title: trimmed,
-          owner_id: taskOwnerId ?? (payload.list === 'daily' ? 1 : null),
+          owner_id: taskOwnerId,
           position: nextPos,
           is_active: true,
           remind_at: remindAt,
           reminder_sent_at: null,
+          task_type: taskType,
+          is_general: isGeneral,
+          work_date: targetLogDate,
         })
         .select('id')
         .single();
-      if (fallbackInsert.error || !fallbackInsert.data) {
-        throw translateSupabaseError(fallbackInsert.error ?? fullInsert.error);
+
+      if (!v13Insert.error && v13Insert.data) {
+        taskRow = v13Insert.data as { id: string };
+      } else {
+        // Legacy fallback if migration 0011 has not been applied yet
+        const fallbackInsert = await client
+          .from('tasks')
+          .insert({
+            list: payload.list,
+            title: trimmed,
+            owner_id: taskOwnerId ?? (payload.list === 'daily' ? 1 : null),
+            position: nextPos,
+            is_active: true,
+            remind_at: remindAt,
+            reminder_sent_at: null,
+          })
+          .select('id')
+          .single();
+        if (fallbackInsert.error || !fallbackInsert.data) {
+          throw translateSupabaseError(fallbackInsert.error ?? v13Insert.error ?? fullInsert.error);
+        }
+        taskRow = fallbackInsert.data as { id: string };
       }
-      taskRow = fallbackInsert.data as { id: string };
     } else {
       taskRow = fullInsert.data as { id: string };
     }
 
-    // Create task_log strictly for targetLogDate (NEVER insert into today if scheduled for a future day!)
+    // Create task_log strictly for firstLogDate (NEVER insert into today if scheduled for a future/other weekday!)
     let createdLogRes = await client
       .from('task_logs')
       .upsert(
         {
           task_id: taskRow.id,
-          log_date: targetLogDate,
+          log_date: firstLogDate,
           list: payload.list,
           title_snapshot: trimmed,
           owner_id: taskOwnerId,
@@ -951,7 +1011,7 @@ export const supabaseApi = {
         .upsert(
           {
             task_id: taskRow.id,
-            log_date: targetLogDate,
+            log_date: firstLogDate,
             list: payload.list,
             title_snapshot: trimmed,
             owner_id: taskOwnerId ?? (payload.list === 'daily' ? 1 : null),
@@ -980,7 +1040,7 @@ export const supabaseApi = {
 
     return {
       task_id: taskRow.id,
-      log_date: targetLogDate,
+      log_date: firstLogDate,
       list: payload.list,
       title_snapshot: trimmed,
       owner_id: isGeneral ? null : resolvedOwnerId,
@@ -988,6 +1048,7 @@ export const supabaseApi = {
       task_type: taskType,
       is_general: isGeneral,
       work_date: targetLogDate,
+      repeat_days: repeatDays,
       carried_from: null,
       due_at: remindAt,
       reason_note: null,
@@ -1009,6 +1070,7 @@ export const supabaseApi = {
       task_type?: TaskType;
       is_general?: boolean;
       work_date?: string;
+      repeat_days?: number[] | null;
     }
   ): Promise<{ ok: boolean }> {
     const client = getClient();
@@ -1034,6 +1096,9 @@ export const supabaseApi = {
     if (payload.work_date !== undefined) {
       updateBody.work_date = payload.work_date;
     }
+    if (payload.repeat_days !== undefined) {
+      updateBody.repeat_days = normalizeRepeatDays(payload.repeat_days);
+    }
     if (payload.remind_at !== undefined) {
       updateBody.remind_at =
         payload.remind_at && payload.remind_at.trim() ? payload.remind_at.trim() : null;
@@ -1046,6 +1111,18 @@ export const supabaseApi = {
       .eq('id', taskId)
       .select('id, list, title, owner_id')
       .single();
+
+    if (error && error.code === '42703' && 'repeat_days' in updateBody) {
+      delete updateBody.repeat_days;
+      const retryV13 = await client
+        .from('tasks')
+        .update(updateBody)
+        .eq('id', taskId)
+        .select('id, list, title, owner_id')
+        .single();
+      updatedRow = retryV13.data;
+      error = retryV13.error;
+    }
 
     if (error && error.code === '42703') {
       delete updateBody.task_type;
@@ -1124,12 +1201,20 @@ export const supabaseApi = {
       .single();
 
     if (existingRes.error) {
-      existingRes = (await client
+      const v13Existing = await client
         .from('task_logs')
-        .select(LEGACY_TASK_LOG_SELECT)
+        .select(V13_TASK_LOG_SELECT)
         .eq('task_id', taskId)
         .eq('log_date', payload.log_date)
-        .single()) as typeof existingRes;
+        .single();
+      existingRes = (!v13Existing.error
+        ? v13Existing
+        : await client
+            .from('task_logs')
+            .select(LEGACY_TASK_LOG_SELECT)
+            .eq('task_id', taskId)
+            .eq('log_date', payload.log_date)
+            .single()) as typeof existingRes;
     }
 
     if (existingRes.error || !existingRes.data) {
@@ -1172,13 +1257,22 @@ export const supabaseApi = {
       (updatedRes.error.code === '42703' ||
         (updatedRes.error.message || '').toLowerCase().includes('does not exist'))
     ) {
-      updatedRes = (await client
+      const v13Updated = await client
         .from('task_logs')
-        .update({ status: nextStatus })
+        .update(patchBody)
         .eq('task_id', taskId)
         .eq('log_date', payload.log_date)
-        .select(LEGACY_TASK_LOG_SELECT)
-        .single()) as typeof updatedRes;
+        .select(V13_TASK_LOG_SELECT)
+        .single();
+      updatedRes = (!v13Updated.error
+        ? v13Updated
+        : await client
+            .from('task_logs')
+            .update({ status: nextStatus })
+            .eq('task_id', taskId)
+            .eq('log_date', payload.log_date)
+            .select(LEGACY_TASK_LOG_SELECT)
+            .single()) as typeof updatedRes;
     }
 
     if (updatedRes.error) {
@@ -1258,9 +1352,10 @@ export const supabaseApi = {
     owner_id: number | null;
     work_date: string;
     remind_at: string | null;
+    repeat_days?: number[] | null;
   }): Promise<{ task_id: string; log_date: string }> {
     const client = getClient();
-    const { data, error } = await client.rpc('convert_note_to_task', {
+    const rpcBaseArgs = {
       p_note_id: payload.noteId,
       p_list: payload.list,
       p_title: payload.title.trim(),
@@ -1270,7 +1365,18 @@ export const supabaseApi = {
         payload.list === 'dean' || payload.is_general ? null : (payload.owner_id ?? 1),
       p_work_date: payload.work_date,
       p_due_at: payload.remind_at || null,
+    };
+    const normalizedRepeat = normalizeRepeatDays(payload.repeat_days);
+
+    let { data, error } = await client.rpc('convert_note_to_task', {
+      ...rpcBaseArgs,
+      p_repeat_days: normalizedRepeat,
     });
+    if (error && (error.code === 'PGRST202' || error.code === '42883')) {
+      const retry = await client.rpc('convert_note_to_task', rpcBaseArgs);
+      data = retry.data;
+      error = retry.error;
+    }
     if (error) throw translateSupabaseError(error);
 
     const row = Array.isArray(data) ? data[0] : data;
@@ -1313,12 +1419,20 @@ export const supabaseApi = {
 
     let rows: unknown[] = logsRes.data ?? [];
     if (logsRes.error) {
-      const fallback = await client
+      const v13 = await client
         .from('task_logs')
-        .select(LEGACY_TASK_LOG_SELECT)
+        .select(V13_TASK_LOG_SELECT)
         .eq('log_date', date);
-      if (fallback.error) throw translateSupabaseError(fallback.error);
-      rows = fallback.data ?? [];
+      if (!v13.error) {
+        rows = v13.data ?? [];
+      } else {
+        const fallback = await client
+          .from('task_logs')
+          .select(LEGACY_TASK_LOG_SELECT)
+          .eq('log_date', date);
+        if (fallback.error) throw translateSupabaseError(fallback.error);
+        rows = fallback.data ?? [];
+      }
     }
 
     const items = (rows as JoinedTaskLogRow[])
