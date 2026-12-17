@@ -1052,7 +1052,7 @@ export function ChecklistView({
       {/* =====================================================================
           SINGLE SLIM STICKY TOOLBAR (~44px): Date · Member/Receiver · Filters (+ Desktop Actions)
          ===================================================================== */}
-      <div className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] lg:top-0 z-20 -mx-2.5 sm:-mx-6 lg:-mx-10 px-2.5 sm:px-6 lg:px-10 py-2 bg-[var(--bg-canvas)]/92 backdrop-blur-md border-b border-[var(--border-subtle)] space-y-1.5 no-print">
+      <div className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] lg:top-0 z-20 -mx-2.5 sm:-mx-6 lg:-mx-10 px-2.5 sm:px-6 lg:px-10 py-2 bg-[var(--bg-canvas)]/95 border-b border-[var(--border-subtle)] space-y-1.5 no-print">
         <div className="flex items-center gap-1.5 sm:gap-2 min-h-[40px]">
           {/* 1. Compact Date Trigger */}
           {viewingDate && todayDate && onSelectDate && (
@@ -1434,7 +1434,7 @@ export function ChecklistView({
             return (
               <div
                 key={item.task_id}
-                className={`transition-opacity duration-150 ${
+                className={`task-card-item transition-opacity duration-150 ${
                   isDragging
                     ? 'opacity-55'
                     : isCancelled

@@ -1853,7 +1853,7 @@ function AgendaApp() {
       {/* =====================================================================
           DESKTOP RIGHT-SIDE SIDEBAR (RTL)
          ===================================================================== */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-72 lg:shrink-0 border-e border-[var(--border-default)] bg-[var(--bg-glass)] backdrop-blur-xl sticky top-0 h-dvh overflow-hidden no-print">
+      <aside className="hidden lg:flex lg:flex-col lg:w-72 lg:shrink-0 border-e border-[var(--border-default)] bg-[var(--bg-elevated)] sticky top-0 h-dvh overflow-hidden no-print">
         {renderSidebarBody(false)}
       </aside>
 
@@ -1871,14 +1871,14 @@ function AgendaApp() {
               transition={{ duration: 0.18 }}
               aria-label="إغلاق القائمة"
               onClick={() => setMobileMenuOpen(false)}
-              className="fixed inset-0 bg-slate-950/55 backdrop-blur-[2px] cursor-pointer"
+              className="fixed inset-0 bg-slate-950/55 cursor-pointer"
             />
             <motion.aside
               initial={{ x: '100%' }}
               animate={{ x: 0 }}
               exit={{ x: '100%' }}
               transition={{ type: 'spring', stiffness: 380, damping: 36 }}
-              className="relative z-10 w-[82vw] max-w-[300px] h-dvh bg-[var(--bg-elevated)] backdrop-blur-xl border-e border-[var(--border-default)] shadow-2xl flex flex-col overflow-hidden pt-safe pb-safe"
+              className="relative z-10 w-[82vw] max-w-[300px] h-dvh bg-[var(--bg-elevated)] border-e border-[var(--border-default)] shadow-2xl flex flex-col overflow-hidden pt-safe pb-safe"
             >
               {renderSidebarBody(true)}
             </motion.aside>
@@ -1889,7 +1889,7 @@ function AgendaApp() {
       {/* =====================================================================
           MOBILE & TABLET STICKY HEADER (Ultra-clean: Menu · Date/Progress · Bell)
          ===================================================================== */}
-      <header className="lg:hidden sticky top-0 z-30 w-full max-w-full pt-safe px-2.5 sm:px-5 bg-[var(--bg-glass)] backdrop-blur-md border-b border-[var(--border-default)] no-print">
+      <header className="lg:hidden sticky top-0 z-30 w-full max-w-full pt-safe px-2.5 sm:px-5 bg-[var(--bg-elevated)] border-b border-[var(--border-default)] no-print">
         <div className="h-14 w-full flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <button
@@ -2308,7 +2308,7 @@ function AgendaApp() {
          ===================================================================== */}
       <nav
         aria-label="أقسام التطبيق الرئيسية"
-        className="lg:hidden fixed bottom-0 inset-x-0 w-full z-30 bg-[var(--bg-glass)] backdrop-blur-md border-t border-[var(--border-default)] pb-safe no-print"
+        className="lg:hidden fixed bottom-0 inset-x-0 w-full z-30 bg-[var(--bg-elevated)] border-t border-[var(--border-default)] pb-safe no-print"
       >
         <div className="w-full grid grid-cols-2 h-16 items-center px-3">
           {bottomNavItems.map((item) => {

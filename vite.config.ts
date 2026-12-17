@@ -40,6 +40,14 @@ export default defineConfig(() => {
           manualChunks(id) {
             if (!id.includes('node_modules')) return undefined;
             if (id.includes('exceljs')) return 'vendor-excel';
+            if (id.includes('/node_modules/@supabase/')) return 'vendor-supabase';
+            if (id.includes('/node_modules/@tanstack/')) return 'vendor-query';
+            if (id.includes('/node_modules/motion/') || id.includes('/node_modules/framer-motion/') || id.includes('/node_modules/motion-dom/') || id.includes('/node_modules/motion-utils/')) {
+              return 'vendor-motion';
+            }
+            if (id.includes('/node_modules/react-dom/') || id.includes('/node_modules/react/') || id.includes('/node_modules/scheduler/')) {
+              return 'vendor-react';
+            }
             return undefined;
           },
         },
