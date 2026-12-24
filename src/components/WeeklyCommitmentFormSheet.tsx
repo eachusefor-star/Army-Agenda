@@ -297,23 +297,28 @@ export function WeeklyCommitmentFormSheet({
           </div>
         </div>
 
-        {/* Commitment Title */}
+        {/* Commitment Title (supports Enter for intentional line breaks in UI & PDF) */}
         <div>
-          <label
-            htmlFor="commitment-title"
-            className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
-          >
-            الالتزام
-          </label>
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <label
+              htmlFor="commitment-title"
+              className="block text-xs font-semibold text-[var(--text-secondary)]"
+            >
+              الالتزام
+            </label>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              اضغط Enter للنزول سطر جديد في PDF
+            </span>
+          </div>
           <textarea
             id="commitment-title"
-            rows={2}
+            rows={3}
             required
-            maxLength={240}
+            maxLength={320}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="مثال: اجتماع مجلس الكلية بقاعة الاجتماعات الكبرى"
-            className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40 resize-none leading-relaxed"
+            placeholder={'مثال:\nمحاضرة إدارة الأفراد\nللسنة الثانية بكالوريوس تجارة (أونلاين)'}
+            className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 dark:bg-slate-900 px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40 resize-y leading-relaxed"
           />
         </div>
 

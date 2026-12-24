@@ -38,6 +38,7 @@ const PRESERVED_UI_STORAGE_KEYS = new Set([
   'agenda-status-label-locale',
   'agenda-daily-sort-v1',
   'agenda-weekly-pdf-template',
+  'agenda-weekly-pdf-options',
 ]);
 
 const LEGACY_SELECTED_MEMBER_KEY = 'agenda-selected-member-id-v1';
@@ -279,6 +280,36 @@ let verifiedUserInFlight: {
 let membersCache: { userId: string; data: Member[]; expiresAt: number } | null = null;
 let profilesCache: { userId: string; data: UserProfile[]; expiresAt: number } | null = null;
 
+// Cached DB schema capability so missing-column fallbacks never pay an extra failed round-trip on every query/write
+type TasksSchemaLevel = 'v14' | 'v13' | 'legacy';
+let tasksSchemaLevel: TasksSchemaLevel = 'v14';
+let convertNoteRpcSupportsRepeatDays = true;
+
+function getCurrentTaskLogSelect(): string {
+  if (tasksSchemaLevel === 'v14') return FULL_TASK_LOG_SELECT;
+  if (tasksSchemaLevel === 'v13') return V13_TASK_LOG_SELECT;
+  return LEGACY_TASK_LOG_SELECT;
+}
+
+function isMissingColumnError(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  const msg = (error.message || '').toLowerCase();
+  return (
+    error.code === '42703' ||
+    error.code === 'PGRST204' ||
+    msg.includes('does not exist') ||
+    msg.includes('schema cache')
+  );
+}
+
+function fireNotificationEventAsync(
+  payload: Parameters<typeof triggerServerNotificationEvent>[0]
+): void {
+  void triggerServerNotificationEvent(payload).catch(() => {
+    // Non-blocking background push notification dispatch
+  });
+}
+
 export function invalidateMetadataCache(): void {
   membersCache = null;
   profilesCache = null;
@@ -289,6 +320,8 @@ export function clearSessionRuntimeCaches(): void {
   verifiedUserInFlight = null;
   membersCache = null;
   profilesCache = null;
+  tasksSchemaLevel = 'v14';
+  convertNoteRpcSupportsRepeatDays = true;
 }
 
 /**
@@ -701,7 +734,7 @@ export const supabaseApi = {
       fetchProfiles(uid),
       client
         .from('task_logs')
-        .select(FULL_TASK_LOG_SELECT)
+        .select(getCurrentTaskLogSelect())
         .eq('log_date', targetDate),
       client
         .from('dean_day_assignments')
@@ -731,18 +764,43 @@ export const supabaseApi = {
 
     let finalLogs: unknown[] | null = logsRes.data;
     if (logsRes.error) {
-      const v13Res = await client
-        .from('task_logs')
-        .select(V13_TASK_LOG_SELECT)
-        .eq('log_date', targetDate);
-      if (!v13Res.error) {
-        finalLogs = v13Res.data;
+      if (tasksSchemaLevel === 'v14' && isMissingColumnError(logsRes.error)) {
+        const v13Res = await client
+          .from('task_logs')
+          .select(V13_TASK_LOG_SELECT)
+          .eq('log_date', targetDate);
+        if (!v13Res.error) {
+          tasksSchemaLevel = 'v13';
+          finalLogs = v13Res.data;
+        } else {
+          const fallbackRes = await client
+            .from('task_logs')
+            .select(LEGACY_TASK_LOG_SELECT)
+            .eq('log_date', targetDate);
+          if (!fallbackRes.error) {
+            tasksSchemaLevel = 'legacy';
+            finalLogs = fallbackRes.data;
+          } else {
+            const legacyRes = await client
+              .from('task_logs')
+              .select(
+                'task_id, log_date, list, title_snapshot, owner_id, status, done_by, done_at, tasks(position, is_active)'
+              )
+              .eq('log_date', targetDate);
+            if (legacyRes.error) throw translateSupabaseError(legacyRes.error);
+            tasksSchemaLevel = 'legacy';
+            finalLogs = legacyRes.data;
+          }
+        }
       } else {
         const fallbackRes = await client
           .from('task_logs')
           .select(LEGACY_TASK_LOG_SELECT)
           .eq('log_date', targetDate);
-        if (fallbackRes.error) {
+        if (!fallbackRes.error) {
+          tasksSchemaLevel = 'legacy';
+          finalLogs = fallbackRes.data;
+        } else {
           const legacyRes = await client
             .from('task_logs')
             .select(
@@ -750,9 +808,8 @@ export const supabaseApi = {
             )
             .eq('log_date', targetDate);
           if (legacyRes.error) throw translateSupabaseError(legacyRes.error);
+          tasksSchemaLevel = 'legacy';
           finalLogs = legacyRes.data;
-        } else {
-          finalLogs = fallbackRes.data;
         }
       }
     }
@@ -776,18 +833,27 @@ export const supabaseApi = {
     if (isToday && (deanItems.length === 0 || dailyItems.length === 0)) {
       const yesterday = shiftIsoDate(targetDate, -1);
       const [routineCheck, carryCheck] = await Promise.all([
-        client
-          .from('tasks')
-          .select('list, repeat_days')
-          .eq('is_active', true)
-          .eq('task_type', 'routine')
-          .lte('work_date', targetDate)
-          .then(async (r) => {
-            if (!r.error) {
-              return ((r.data ?? []) as Array<{ list: string; repeat_days?: number[] | null }>).filter(
-                (row) => matchesRepeatDay(row.repeat_days, targetDate)
-              );
-            }
+        (tasksSchemaLevel === 'v14'
+          ? client
+              .from('tasks')
+              .select('list, repeat_days')
+              .eq('is_active', true)
+              .eq('task_type', 'routine')
+              .lte('work_date', targetDate)
+          : client
+              .from('tasks')
+              .select('list')
+              .eq('is_active', true)
+              .eq('task_type', 'routine')
+              .lte('work_date', targetDate)
+        ).then(async (r) => {
+          if (!r.error) {
+            return ((r.data ?? []) as Array<{ list: string; repeat_days?: number[] | null }>).filter(
+              (row) => matchesRepeatDay(row.repeat_days, targetDate)
+            );
+          }
+          if (tasksSchemaLevel === 'v14' && isMissingColumnError(r.error)) {
+            tasksSchemaLevel = 'v13';
             const v13Routine = await client
               .from('tasks')
               .select('list')
@@ -795,12 +861,10 @@ export const supabaseApi = {
               .eq('task_type', 'routine')
               .lte('work_date', targetDate);
             if (!v13Routine.error) return (v13Routine.data ?? []) as Array<{ list: string }>;
-            const fallback = await client
-              .from('tasks')
-              .select('list')
-              .eq('is_active', true);
-            return fallback.error ? [] : ((fallback.data ?? []) as Array<{ list: string }>);
-          }),
+          }
+          const fallback = await client.from('tasks').select('list').eq('is_active', true);
+          return fallback.error ? [] : ((fallback.data ?? []) as Array<{ list: string }>);
+        }),
         client
           .from('task_logs')
           .select('list')
@@ -922,36 +986,43 @@ export const supabaseApi = {
     const nextPos = posRows && posRows.length > 0 ? Number(posRows[0].position) + 1 : 0;
 
     let taskRow: { id: string } | null = null;
-    const fullInsert = await client
-      .from('tasks')
-      .insert({
-        list: payload.list,
-        title: trimmed,
-        owner_id: taskOwnerId,
-        position: nextPos,
-        is_active: true,
-        remind_at: remindAt,
-        reminder_sent_at: null,
-        task_type: taskType,
-        is_general: isGeneral,
-        work_date: targetLogDate,
-        repeat_days: repeatDays,
-      })
-      .select('id')
-      .single();
+    const baseInsert = {
+      list: payload.list,
+      title: trimmed,
+      owner_id: taskOwnerId,
+      position: nextPos,
+      is_active: true,
+      remind_at: remindAt,
+      reminder_sent_at: null,
+    };
 
-    if (fullInsert.error) {
-      // Graceful fallback if migration 0014 (`repeat_days`) has not been applied yet
+    if (tasksSchemaLevel === 'v14') {
+      const fullInsert = await client
+        .from('tasks')
+        .insert({
+          ...baseInsert,
+          task_type: taskType,
+          is_general: isGeneral,
+          work_date: targetLogDate,
+          repeat_days: repeatDays,
+        })
+        .select('id')
+        .single();
+
+      if (!fullInsert.error && fullInsert.data) {
+        taskRow = fullInsert.data as { id: string };
+      } else if (isMissingColumnError(fullInsert.error)) {
+        tasksSchemaLevel = 'v13';
+      } else {
+        throw translateSupabaseError(fullInsert.error);
+      }
+    }
+
+    if (!taskRow && tasksSchemaLevel === 'v13') {
       const v13Insert = await client
         .from('tasks')
         .insert({
-          list: payload.list,
-          title: trimmed,
-          owner_id: taskOwnerId,
-          position: nextPos,
-          is_active: true,
-          remind_at: remindAt,
-          reminder_sent_at: null,
+          ...baseInsert,
           task_type: taskType,
           is_general: isGeneral,
           work_date: targetLogDate,
@@ -961,51 +1032,67 @@ export const supabaseApi = {
 
       if (!v13Insert.error && v13Insert.data) {
         taskRow = v13Insert.data as { id: string };
+      } else if (isMissingColumnError(v13Insert.error)) {
+        tasksSchemaLevel = 'legacy';
       } else {
-        // Legacy fallback if migration 0011 has not been applied yet
-        const fallbackInsert = await client
-          .from('tasks')
-          .insert({
-            list: payload.list,
-            title: trimmed,
-            owner_id: taskOwnerId ?? (payload.list === 'daily' ? 1 : null),
-            position: nextPos,
-            is_active: true,
-            remind_at: remindAt,
-            reminder_sent_at: null,
-          })
-          .select('id')
-          .single();
-        if (fallbackInsert.error || !fallbackInsert.data) {
-          throw translateSupabaseError(fallbackInsert.error ?? v13Insert.error ?? fullInsert.error);
-        }
-        taskRow = fallbackInsert.data as { id: string };
+        throw translateSupabaseError(v13Insert.error);
       }
-    } else {
-      taskRow = fullInsert.data as { id: string };
+    }
+
+    if (!taskRow) {
+      const fallbackInsert = await client
+        .from('tasks')
+        .insert({
+          ...baseInsert,
+          owner_id: taskOwnerId ?? (payload.list === 'daily' ? 1 : null),
+        })
+        .select('id')
+        .single();
+      if (fallbackInsert.error || !fallbackInsert.data) {
+        throw translateSupabaseError(fallbackInsert.error);
+      }
+      taskRow = fallbackInsert.data as { id: string };
     }
 
     // Create task_log strictly for firstLogDate (NEVER insert into today if scheduled for a future/other weekday!)
-    let createdLogRes = await client
-      .from('task_logs')
-      .upsert(
-        {
-          task_id: taskRow.id,
-          log_date: firstLogDate,
-          list: payload.list,
-          title_snapshot: trimmed,
-          owner_id: taskOwnerId,
-          status: 'todo',
-          task_type: taskType,
-          is_general: isGeneral,
-          due_at: remindAt,
-        },
-        { onConflict: 'task_id,log_date', ignoreDuplicates: true }
-      )
-      .select('owner_id')
-      .maybeSingle();
+    let createdLogRes =
+      tasksSchemaLevel !== 'legacy'
+        ? await client
+            .from('task_logs')
+            .upsert(
+              {
+                task_id: taskRow.id,
+                log_date: firstLogDate,
+                list: payload.list,
+                title_snapshot: trimmed,
+                owner_id: taskOwnerId,
+                status: 'todo',
+                task_type: taskType,
+                is_general: isGeneral,
+                due_at: remindAt,
+              },
+              { onConflict: 'task_id,log_date', ignoreDuplicates: true }
+            )
+            .select('owner_id')
+            .maybeSingle()
+        : await client
+            .from('task_logs')
+            .upsert(
+              {
+                task_id: taskRow.id,
+                log_date: firstLogDate,
+                list: payload.list,
+                title_snapshot: trimmed,
+                owner_id: taskOwnerId ?? (payload.list === 'daily' ? 1 : null),
+                status: 'todo',
+              },
+              { onConflict: 'task_id,log_date', ignoreDuplicates: true }
+            )
+            .select('owner_id')
+            .maybeSingle();
 
-    if (createdLogRes.error && createdLogRes.error.code === '42703') {
+    if (createdLogRes.error && isMissingColumnError(createdLogRes.error)) {
+      tasksSchemaLevel = 'legacy';
       createdLogRes = await client
         .from('task_logs')
         .upsert(
@@ -1026,7 +1113,7 @@ export const supabaseApi = {
     if (createdLogRes.error) throw translateSupabaseError(createdLogRes.error);
 
     if (payload.list !== 'dean') {
-      await triggerServerNotificationEvent({
+      fireNotificationEventAsync({
         entityType: 'task',
         entityId: taskRow.id,
         action: 'created',
@@ -1096,8 +1183,14 @@ export const supabaseApi = {
     if (payload.work_date !== undefined) {
       updateBody.work_date = payload.work_date;
     }
-    if (payload.repeat_days !== undefined) {
+    if (payload.repeat_days !== undefined && tasksSchemaLevel === 'v14') {
       updateBody.repeat_days = normalizeRepeatDays(payload.repeat_days);
+    }
+    if (tasksSchemaLevel === 'legacy') {
+      delete updateBody.task_type;
+      delete updateBody.is_general;
+      delete updateBody.work_date;
+      delete updateBody.repeat_days;
     }
     if (payload.remind_at !== undefined) {
       updateBody.remind_at =
@@ -1112,7 +1205,8 @@ export const supabaseApi = {
       .select('id, list, title, owner_id')
       .single();
 
-    if (error && error.code === '42703' && 'repeat_days' in updateBody) {
+    if (error && isMissingColumnError(error) && 'repeat_days' in updateBody) {
+      tasksSchemaLevel = 'v13';
       delete updateBody.repeat_days;
       const retryV13 = await client
         .from('tasks')
@@ -1124,7 +1218,8 @@ export const supabaseApi = {
       error = retryV13.error;
     }
 
-    if (error && error.code === '42703') {
+    if (error && isMissingColumnError(error)) {
+      tasksSchemaLevel = 'legacy';
       delete updateBody.task_type;
       delete updateBody.is_general;
       delete updateBody.work_date;
@@ -1141,7 +1236,7 @@ export const supabaseApi = {
     if (error) throw translateSupabaseError(error);
 
     if (updatedRow && updatedRow.list !== 'dean') {
-      await triggerServerNotificationEvent({
+      fireNotificationEventAsync({
         entityType: 'task',
         entityId: taskId,
         action: 'updated',
@@ -1191,36 +1286,49 @@ export const supabaseApi = {
     }
   ): Promise<TaskLogItem> {
     const client = getClient();
-    const actorUserId = await getVerifiedAuthUserId();
+    const actorUserId = await getLocalSessionUserId();
 
-    let existingRes = await client
+    const initialExistingRes = await client
       .from('task_logs')
-      .select(FULL_TASK_LOG_SELECT)
+      .select(getCurrentTaskLogSelect())
       .eq('task_id', taskId)
       .eq('log_date', payload.log_date)
       .single();
 
-    if (existingRes.error) {
-      const v13Existing = await client
-        .from('task_logs')
-        .select(V13_TASK_LOG_SELECT)
-        .eq('task_id', taskId)
-        .eq('log_date', payload.log_date)
-        .single();
-      existingRes = (!v13Existing.error
-        ? v13Existing
-        : await client
-            .from('task_logs')
-            .select(LEGACY_TASK_LOG_SELECT)
-            .eq('task_id', taskId)
-            .eq('log_date', payload.log_date)
-            .single()) as typeof existingRes;
+    let existingData: unknown = initialExistingRes.data;
+    let existingError: { message?: string; code?: string } | null = initialExistingRes.error;
+
+    if (existingError && isMissingColumnError(existingError)) {
+      const v13Existing =
+        tasksSchemaLevel === 'v14'
+          ? await client
+              .from('task_logs')
+              .select(V13_TASK_LOG_SELECT)
+              .eq('task_id', taskId)
+              .eq('log_date', payload.log_date)
+              .single()
+          : null;
+      if (v13Existing && !v13Existing.error) {
+        tasksSchemaLevel = 'v13';
+        existingData = v13Existing.data;
+        existingError = null;
+      } else {
+        tasksSchemaLevel = 'legacy';
+        const legacyExisting = await client
+          .from('task_logs')
+          .select(LEGACY_TASK_LOG_SELECT)
+          .eq('task_id', taskId)
+          .eq('log_date', payload.log_date)
+          .single();
+        existingData = legacyExisting.data;
+        existingError = legacyExisting.error;
+      }
     }
 
-    if (existingRes.error || !existingRes.data) {
-      throw translateSupabaseError(existingRes.error);
+    if (existingError || !existingData) {
+      throw translateSupabaseError(existingError);
     }
-    const current = mapJoinedLog(existingRes.data as unknown as JoinedTaskLogRow);
+    const current = mapJoinedLog(existingData as JoinedTaskLogRow);
     const nextStatus: TaskStatus = payload.status ?? current.status;
 
     const patchBody: Record<string, unknown> = {};
@@ -1244,43 +1352,52 @@ export const supabaseApi = {
 
     // IMPORTANT: Never send completed_by, completed_at, done_at, reason_by, or reason_at.
     // PostgreSQL triggers enforce ownership, Master permissions, and server timestamps.
-    let updatedRes = await client
+    const initialUpdatedRes = await client
       .from('task_logs')
       .update(patchBody)
       .eq('task_id', taskId)
       .eq('log_date', payload.log_date)
-      .select(FULL_TASK_LOG_SELECT)
+      .select(getCurrentTaskLogSelect())
       .single();
 
-    if (
-      updatedRes.error &&
-      (updatedRes.error.code === '42703' ||
-        (updatedRes.error.message || '').toLowerCase().includes('does not exist'))
-    ) {
-      const v13Updated = await client
-        .from('task_logs')
-        .update(patchBody)
-        .eq('task_id', taskId)
-        .eq('log_date', payload.log_date)
-        .select(V13_TASK_LOG_SELECT)
-        .single();
-      updatedRes = (!v13Updated.error
-        ? v13Updated
-        : await client
-            .from('task_logs')
-            .update({ status: nextStatus })
-            .eq('task_id', taskId)
-            .eq('log_date', payload.log_date)
-            .select(LEGACY_TASK_LOG_SELECT)
-            .single()) as typeof updatedRes;
+    let updatedData: unknown = initialUpdatedRes.data;
+    let updatedError: { message?: string; code?: string } | null = initialUpdatedRes.error;
+
+    if (updatedError && isMissingColumnError(updatedError)) {
+      const v13Updated =
+        tasksSchemaLevel === 'v14'
+          ? await client
+              .from('task_logs')
+              .update(patchBody)
+              .eq('task_id', taskId)
+              .eq('log_date', payload.log_date)
+              .select(V13_TASK_LOG_SELECT)
+              .single()
+          : null;
+      if (v13Updated && !v13Updated.error) {
+        tasksSchemaLevel = 'v13';
+        updatedData = v13Updated.data;
+        updatedError = null;
+      } else {
+        tasksSchemaLevel = 'legacy';
+        const legacyUpdated = await client
+          .from('task_logs')
+          .update({ status: nextStatus })
+          .eq('task_id', taskId)
+          .eq('log_date', payload.log_date)
+          .select(LEGACY_TASK_LOG_SELECT)
+          .single();
+        updatedData = legacyUpdated.data;
+        updatedError = legacyUpdated.error;
+      }
     }
 
-    if (updatedRes.error) {
-      throw translateSupabaseError(updatedRes.error);
+    if (updatedError) {
+      throw translateSupabaseError(updatedError);
     }
 
-    const mappedUpdated = updatedRes.data
-      ? mapJoinedLog(updatedRes.data as unknown as JoinedTaskLogRow)
+    const mappedUpdated = updatedData
+      ? mapJoinedLog(updatedData as JoinedTaskLogRow)
       : {
           ...current,
           status: nextStatus,
@@ -1290,7 +1407,7 @@ export const supabaseApi = {
     if (current.list !== 'dean') {
       // Targeted notification #1: Someone other than the assignee completed the task -> notify assignee ONLY
       if (current.status !== 'done' && nextStatus === 'done') {
-        await triggerServerNotificationEvent({
+        fireNotificationEventAsync({
           entityType: 'task',
           entityId: taskId,
           action: 'completed',
@@ -1306,7 +1423,7 @@ export const supabaseApi = {
         actorUserId &&
         current.completed_by !== actorUserId
       ) {
-        await triggerServerNotificationEvent({
+        fireNotificationEventAsync({
           entityType: 'task',
           entityId: taskId,
           action: 'admin_reopened',
@@ -1368,11 +1485,19 @@ export const supabaseApi = {
     };
     const normalizedRepeat = normalizeRepeatDays(payload.repeat_days);
 
-    let { data, error } = await client.rpc('convert_note_to_task', {
-      ...rpcBaseArgs,
-      p_repeat_days: normalizedRepeat,
-    });
-    if (error && (error.code === 'PGRST202' || error.code === '42883')) {
+    let { data, error } = convertNoteRpcSupportsRepeatDays
+      ? await client.rpc('convert_note_to_task', {
+          ...rpcBaseArgs,
+          p_repeat_days: normalizedRepeat,
+        })
+      : await client.rpc('convert_note_to_task', rpcBaseArgs);
+
+    if (
+      convertNoteRpcSupportsRepeatDays &&
+      error &&
+      (error.code === 'PGRST202' || error.code === '42883')
+    ) {
+      convertNoteRpcSupportsRepeatDays = false;
       const retry = await client.rpc('convert_note_to_task', rpcBaseArgs);
       data = retry.data;
       error = retry.error;
@@ -1384,7 +1509,7 @@ export const supabaseApi = {
     const logDate = String(row?.log_date ?? payload.work_date);
 
     if (taskId) {
-      await triggerServerNotificationEvent({
+      fireNotificationEventAsync({
         entityType: 'task',
         entityId: taskId,
         action: 'created',
@@ -1404,7 +1529,7 @@ export const supabaseApi = {
       fetchProfiles(uid),
       client
         .from('task_logs')
-        .select(FULL_TASK_LOG_SELECT)
+        .select(getCurrentTaskLogSelect())
         .eq('log_date', date),
       client
         .from('task_logs')
@@ -1419,13 +1544,25 @@ export const supabaseApi = {
 
     let rows: unknown[] = logsRes.data ?? [];
     if (logsRes.error) {
-      const v13 = await client
-        .from('task_logs')
-        .select(V13_TASK_LOG_SELECT)
-        .eq('log_date', date);
-      if (!v13.error) {
-        rows = v13.data ?? [];
+      if (tasksSchemaLevel === 'v14' && isMissingColumnError(logsRes.error)) {
+        const v13 = await client
+          .from('task_logs')
+          .select(V13_TASK_LOG_SELECT)
+          .eq('log_date', date);
+        if (!v13.error) {
+          tasksSchemaLevel = 'v13';
+          rows = v13.data ?? [];
+        } else {
+          tasksSchemaLevel = 'legacy';
+          const fallback = await client
+            .from('task_logs')
+            .select(LEGACY_TASK_LOG_SELECT)
+            .eq('log_date', date);
+          if (fallback.error) throw translateSupabaseError(fallback.error);
+          rows = fallback.data ?? [];
+        }
       } else {
+        tasksSchemaLevel = 'legacy';
         const fallback = await client
           .from('task_logs')
           .select(LEGACY_TASK_LOG_SELECT)
@@ -1533,8 +1670,8 @@ export const supabaseApi = {
     if (res.error || !res.data) throw translateSupabaseError(res.error);
     const createdNote = res.data as NoteItem;
 
-    // Trigger server-side note broadcast (when notifyEveryone is ON) and/or @mention notifications
-    await triggerServerNotificationEvent({
+    // Trigger server-side note broadcast (when notifyEveryone is ON) and/or @mention notifications asynchronously
+    fireNotificationEventAsync({
       entityType: 'note',
       entityId: createdNote.id,
       action: 'created',
@@ -1963,10 +2100,10 @@ export const supabaseApi = {
     title: string;
   }): Promise<WeeklyCommitment> {
     const client = getClient();
-    const userId = await getVerifiedAuthUserId();
+    const userId = await getLocalSessionUserId();
     if (!userId) throw new Error('يرجى تسجيل الدخول أولاً.');
 
-    const trimmedTitle = payload.title.trim();
+    const trimmedTitle = payload.title.replace(/\r\n/g, '\n').trim();
     if (!trimmedTitle) {
       throw new Error('يرجى كتابة نص الالتزام.');
     }
@@ -1998,10 +2135,10 @@ export const supabaseApi = {
     }
   ): Promise<WeeklyCommitment> {
     const client = getClient();
-    const userId = await getVerifiedAuthUserId();
+    const userId = await getLocalSessionUserId();
     if (!userId) throw new Error('يرجى تسجيل الدخول أولاً.');
 
-    const trimmedTitle = patch.title.trim();
+    const trimmedTitle = patch.title.replace(/\r\n/g, '\n').trim();
     if (!trimmedTitle) {
       throw new Error('يرجى كتابة نص الالتزام.');
     }
@@ -2027,7 +2164,7 @@ export const supabaseApi = {
 
   async deleteWeeklyCommitment(id: string): Promise<{ ok: boolean }> {
     const client = getClient();
-    const userId = await getVerifiedAuthUserId();
+    const userId = await getLocalSessionUserId();
     if (!userId) throw new Error('يرجى تسجيل الدخول أولاً.');
 
     const { error } = await client.from('weekly_commitments').delete().eq('id', id);

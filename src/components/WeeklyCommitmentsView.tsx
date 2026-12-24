@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   CalendarRange,
@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Clock,
   FileText,
+  Loader2,
   Pencil,
   Plus,
   RefreshCw,
@@ -30,9 +31,11 @@ import { SkeletonCards } from './SkeletonCards';
 import { WeeklyCommitmentFormSheet } from './WeeklyCommitmentFormSheet';
 import { WeeklyCommitmentsPreviewModal } from './WeeklyCommitmentsPreviewModal';
 import {
+  DEFAULT_WEEKLY_PDF_OPTIONS,
   WEEKLY_PDF_TEMPLATES,
   WeeklyCommitmentsPrintPage,
   computeBalancedRowHeightPx,
+  type WeeklyPdfOptions,
   type WeeklyPdfTemplateId,
 } from './WeeklyCommitmentsPrintPage';
 
@@ -45,6 +48,29 @@ interface PageMeasurement {
   remainingExtraRows: number;
   isOverflowing: boolean;
   balancedRowHeightPx: number | null;
+}
+
+const PDF_OPTIONS_STORAGE_KEY = 'agenda-weekly-pdf-options';
+
+function readStoredPdfOptions(): WeeklyPdfOptions {
+  if (typeof window === 'undefined') return DEFAULT_WEEKLY_PDF_OPTIONS;
+  try {
+    const raw = localStorage.getItem(PDF_OPTIONS_STORAGE_KEY);
+    if (!raw) return DEFAULT_WEEKLY_PDF_OPTIONS;
+    const parsed = JSON.parse(raw) as Partial<WeeklyPdfOptions>;
+    return {
+      textAlign: parsed.textAlign === 'right' ? 'right' : 'center',
+      fontSize:
+        parsed.fontSize === 'compact' || parsed.fontSize === 'large' ? parsed.fontSize : 'normal',
+      lineSpacing:
+        parsed.lineSpacing === 'tight' || parsed.lineSpacing === 'relaxed'
+          ? parsed.lineSpacing
+          : 'normal',
+      showBlankRows: typeof parsed.showBlankRows === 'boolean' ? parsed.showBlankRows : true,
+    };
+  } catch {
+    return DEFAULT_WEEKLY_PDF_OPTIONS;
+  }
 }
 
 export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
@@ -68,13 +94,16 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
 
   // Selected ink-saving PDF template (1–4)
   const [pdfTemplate, setPdfTemplate] = useState<WeeklyPdfTemplateId>(() => {
-    if (typeof window === 'undefined') return 'classic';
+    if (typeof window === 'undefined') return 'framed';
     const saved = localStorage.getItem('agenda-weekly-pdf-template');
     if (saved === 'classic' || saved === 'editorial' || saved === 'strips' || saved === 'framed') {
       return saved;
     }
-    return 'classic';
+    return 'framed';
   });
+
+  // Live PDF text formatting options (alignment, font size, line spacing, blank rows)
+  const [pdfOptions, setPdfOptions] = useState<WeeklyPdfOptions>(readStoredPdfOptions);
 
   const handleSelectPdfTemplate = useCallback((next: WeeklyPdfTemplateId) => {
     setPdfTemplate(next);
@@ -83,6 +112,18 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
     } catch {
       // ignore storage errors
     }
+  }, []);
+
+  const handleUpdatePdfOptions = useCallback((patch: Partial<WeeklyPdfOptions>) => {
+    setPdfOptions((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        localStorage.setItem(PDF_OPTIONS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
   }, []);
 
   // Mark body print mode while Weekly Commitments screen is mounted so Ctrl+P / Print isolates the A4 portal
@@ -118,10 +159,36 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
     queryKey,
     queryFn: () => api.getWeeklyCommitments(weekStart, weekEnd),
     enabled: Boolean(userId),
-    staleTime: 30_000,
+    staleTime: 5 * 60_000,
+    gcTime: 15 * 60_000,
+    placeholderData: keepPreviousData,
   });
 
-  const commitments = commitmentsQuery.data ?? [];
+  // Background-prefetch previous & next weeks so week switching is instant (0ms)
+  useEffect(() => {
+    if (!userId) return;
+    const prevStart = shiftIsoDate(weekStart, -7);
+    const nextStart = shiftIsoDate(weekStart, 7);
+
+    const timer = window.setTimeout(() => {
+      void qc.prefetchQuery({
+        queryKey: ['weekly-commitments', userId, prevStart] as const,
+        queryFn: () => api.getWeeklyCommitments(prevStart, getWeekEndFriday(prevStart)),
+        staleTime: 5 * 60_000,
+      });
+      void qc.prefetchQuery({
+        queryKey: ['weekly-commitments', userId, nextStart] as const,
+        queryFn: () => api.getWeeklyCommitments(nextStart, getWeekEndFriday(nextStart)),
+        staleTime: 5 * 60_000,
+      });
+    }, 120);
+
+    return () => window.clearTimeout(timer);
+  }, [qc, userId, weekStart]);
+
+  // While showing previous week's placeholder during an uncached fetch, don't flash wrong week's items
+  const commitments = commitmentsQuery.isPlaceholderData ? [] : (commitmentsQuery.data ?? []);
+  const isSwitchingWeek = commitmentsQuery.isFetching && commitmentsQuery.isPlaceholderData;
 
   const { days: dayGroups, totalRows } = useMemo(
     () => groupWeekCommitments(weekStart, commitments),
@@ -152,11 +219,6 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
     const headerMarginBottom = Number.parseFloat(headerStyle.marginBottom) || 0;
     const headerTotalHeight = headerEl.getBoundingClientRect().height + headerMarginBottom;
     const theadHeight = theadEl.getBoundingClientRect().height;
-    const footerEl = innerEl.querySelector<HTMLElement>('.weekly-a4-footer');
-    const footerHeight = footerEl
-      ? footerEl.getBoundingClientRect().height +
-        (Number.parseFloat(window.getComputedStyle(footerEl).marginTop) || 0)
-      : 0;
 
     const closingRuleEl = innerEl.querySelector<HTMLElement>('.weekly-a4-closing-double-rule');
     const closingRuleHeight = closingRuleEl
@@ -199,12 +261,7 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
 
     const availableBodyHeight = Math.max(
       0,
-      innerUsableHeight -
-        headerTotalHeight -
-        theadHeight -
-        footerHeight -
-        closingRuleHeight -
-        extraChromeHeight
+      innerUsableHeight - headerTotalHeight - theadHeight - closingRuleHeight - extraChromeHeight
     );
     if (availableBodyHeight <= 0) return;
 
@@ -252,9 +309,14 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
     });
   }, [totalRows, pdfTemplate]);
 
+  // Defer measurement slightly when switching weeks so the UI paints immediately without blocking
   useLayoutEffect(() => {
-    measureRenderedA4();
-  }, [measureRenderedA4, dayGroups, weekStart, pdfTemplate]);
+    if (isSwitchingWeek) return;
+    const rafId = window.requestAnimationFrame(() => {
+      measureRenderedA4();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [measureRenderedA4, dayGroups, weekStart, pdfTemplate, pdfOptions, isSwitchingWeek]);
 
   // Re-measure once web fonts finish loading
   useEffect(() => {
@@ -297,21 +359,49 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
   const isPageFull = measurement.remainingExtraRows <= 0;
   const isCompletelyFull = isPageFull && dayGroups.every((g) => g.items.length > 0);
 
-  // Mutations
+  // Optimistic Mutations for instant responsiveness
   const createMutation = useMutation({
     mutationFn: (payload: {
       commitment_date: string;
       commitment_time: string | null;
       title: string;
     }) => api.createWeeklyCommitment(payload),
-    onSuccess: () => {
+    onMutate: async (payload) => {
+      await qc.cancelQueries({ queryKey });
+      const previous = qc.getQueryData<WeeklyCommitment[]>(queryKey);
+      const tempId = `temp-wc-${Date.now()}`;
+      const nowIso = new Date().toISOString();
+
       setFormOpen(false);
       setEditingItem(null);
-      toast.success('تم إضافة الالتزام.');
-      void qc.invalidateQueries({ queryKey: ['weekly-commitments'] });
+
+      const optimisticItem: WeeklyCommitment = {
+        id: tempId,
+        commitment_date: payload.commitment_date,
+        commitment_time: payload.commitment_time,
+        title: payload.title.replace(/\r\n/g, '\n').trim(),
+        created_by: userId,
+        created_at: nowIso,
+        updated_by: userId,
+        updated_at: nowIso,
+      };
+      qc.setQueryData<WeeklyCommitment[]>(queryKey, (curr = []) => [...curr, optimisticItem]);
+      return { previous, tempId };
     },
-    onError: (err) => {
+    onSuccess: (created, _vars, ctx) => {
+      qc.setQueryData<WeeklyCommitment[]>(queryKey, (curr = []) =>
+        curr.map((item) => (item.id === ctx?.tempId ? created : item))
+      );
+      toast.success('تم إضافة الالتزام.');
+    },
+    onError: (err, _vars, ctx) => {
+      if (ctx?.previous !== undefined) {
+        qc.setQueryData(queryKey, ctx.previous);
+      }
       toast.error(err instanceof Error ? err.message : 'تعذر إضافة الالتزام.');
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey });
     },
   });
 
@@ -327,27 +417,66 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
         commitment_time: payload.commitment_time,
         title: payload.title,
       }),
-    onSuccess: () => {
+    onMutate: async (payload) => {
+      await qc.cancelQueries({ queryKey });
+      const previous = qc.getQueryData<WeeklyCommitment[]>(queryKey);
       setFormOpen(false);
       setEditingItem(null);
-      toast.success('تم تحديث الالتزام.');
-      void qc.invalidateQueries({ queryKey: ['weekly-commitments'] });
+      qc.setQueryData<WeeklyCommitment[]>(queryKey, (curr = []) =>
+        curr.map((item) =>
+          item.id === payload.id
+            ? {
+                ...item,
+                commitment_date: payload.commitment_date,
+                commitment_time: payload.commitment_time,
+                title: payload.title.replace(/\r\n/g, '\n').trim(),
+                updated_at: new Date().toISOString(),
+              }
+            : item
+        )
+      );
+      return { previous };
     },
-    onError: (err) => {
+    onSuccess: (updated) => {
+      qc.setQueryData<WeeklyCommitment[]>(queryKey, (curr = []) =>
+        curr.map((item) => (item.id === updated.id ? updated : item))
+      );
+      toast.success('تم تحديث الالتزام.');
+    },
+    onError: (err, _vars, ctx) => {
+      if (ctx?.previous !== undefined) {
+        qc.setQueryData(queryKey, ctx.previous);
+      }
       toast.error(err instanceof Error ? err.message : 'تعذر تحديث الالتزام.');
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey });
     },
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.deleteWeeklyCommitment(id),
-    onSuccess: () => {
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey });
+      const previous = qc.getQueryData<WeeklyCommitment[]>(queryKey);
       setFormOpen(false);
       setEditingItem(null);
-      toast.success('تم حذف الالتزام.');
-      void qc.invalidateQueries({ queryKey: ['weekly-commitments'] });
+      qc.setQueryData<WeeklyCommitment[]>(queryKey, (curr = []) =>
+        curr.filter((item) => item.id !== id)
+      );
+      return { previous };
     },
-    onError: (err) => {
+    onSuccess: () => {
+      toast.success('تم حذف الالتزام.');
+    },
+    onError: (err, _vars, ctx) => {
+      if (ctx?.previous !== undefined) {
+        qc.setQueryData(queryKey, ctx.previous);
+      }
       toast.error(err instanceof Error ? err.message : 'تعذر حذف الالتزام.');
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey });
     },
   });
 
@@ -394,7 +523,12 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
     setSavingPdf(true);
     try {
       const { downloadWeeklyCommitmentsPdf } = await import('../lib/weeklyCommitmentsPdf');
-      const { fileName } = await downloadWeeklyCommitmentsPdf(weekStart, dayGroups, pdfTemplate);
+      const { fileName } = await downloadWeeklyCommitmentsPdf(
+        weekStart,
+        dayGroups,
+        pdfTemplate,
+        pdfOptions
+      );
       toast.success(`تم حفظ الملف: ${fileName}`);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'تعذر إنشاء ملف PDF.';
@@ -402,7 +536,7 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
     } finally {
       setSavingPdf(false);
     }
-  }, [dayGroups, pdfTemplate, savingPdf, weekStart]);
+  }, [dayGroups, pdfOptions, pdfTemplate, savingPdf, weekStart]);
 
   const handlePrint = useCallback(() => {
     const previousTitle = document.title;
@@ -433,7 +567,7 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
   return (
     <>
       {/* =====================================================================
-          ORIGINAL INTERACTIVE ENTRY SCREEN (restored cleanly; hidden during print)
+          INTERACTIVE ENTRY SCREEN (hidden during print)
          ===================================================================== */}
       <section aria-label="جدول الالتزامات الأسبوعية" className="space-y-4 no-print">
         {/* Header & Week Switcher Card */}
@@ -483,8 +617,11 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
             </button>
 
             <div className="flex-1 min-w-0 flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2.5 text-center px-1">
-              <span className="text-xs sm:text-sm font-bold text-[var(--text-primary)] tabular-nums truncate">
-                {weekRangeLabel}
+              <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-[var(--text-primary)] tabular-nums truncate">
+                {isSwitchingWeek && (
+                  <Loader2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 animate-spin shrink-0" />
+                )}
+                <span>{weekRangeLabel}</span>
               </span>
               {!isCurrentWeek && (
                 <button
@@ -517,7 +654,7 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
         </div>
 
         {/* Loading / Error / 7 Day Cards (Saturday to Friday) */}
-        {commitmentsQuery.isLoading ? (
+        {commitmentsQuery.isLoading && !commitmentsQuery.isPlaceholderData ? (
           <SkeletonCards count={4} />
         ) : commitmentsQuery.isError ? (
           <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] p-6 text-center space-y-3">
@@ -544,7 +681,11 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
             </button>
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div
+            className={`space-y-2.5 transition-opacity duration-150 ${
+              isSwitchingWeek ? 'opacity-65' : 'opacity-100'
+            }`}
+          >
             {dayGroups.map((group) => {
               const isToday = group.day.isoDate === calendarToday;
               const disabledAdd = wouldOverflowForDate(group.day.isoDate, null);
@@ -595,7 +736,7 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
                   {/* Commitments List for Day */}
                   {group.items.length === 0 ? (
                     <div className="px-4 py-3 text-xs text-[var(--text-muted)]">
-                      لا توجد التزامات مسجلة لهذا اليوم
+                      {isSwitchingWeek ? 'جاري تحميل التزامات الأسبوع...' : 'لا توجد التزامات مسجلة لهذا اليوم'}
                     </div>
                   ) : (
                     <ul className="divide-y divide-[var(--border-subtle)]">
@@ -608,7 +749,7 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
                               onClick={() => handleOpenEdit(item)}
                               className="w-full px-4 py-3 text-right hover:bg-[var(--bg-subtle)]/65 active:bg-[var(--bg-subtle)] transition-colors flex items-center justify-between gap-3 cursor-pointer group"
                             >
-                              <span className="text-sm font-semibold text-[var(--text-primary)] leading-relaxed break-words flex-1 min-w-0">
+                              <span className="text-sm font-semibold text-[var(--text-primary)] leading-relaxed whitespace-pre-line break-words flex-1 min-w-0">
                                 {item.title}
                               </span>
 
@@ -657,7 +798,7 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
       />
 
       {/* =====================================================================
-          PRINT PREVIEW MODAL (4 INK-SAVING A4 PDF TEMPLATES + "حفظ PDF" + "طباعة")
+          PRINT PREVIEW MODAL (4 INK-SAVING A4 PDF TEMPLATES + FORMATTING OPTIONS)
          ===================================================================== */}
       <WeeklyCommitmentsPreviewModal
         open={previewOpen}
@@ -668,7 +809,9 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
         balancedRowHeightPx={measurement.balancedRowHeightPx}
         savingPdf={savingPdf}
         template={pdfTemplate}
+        pdfOptions={pdfOptions}
         onSelectTemplate={handleSelectPdfTemplate}
+        onUpdatePdfOptions={handleUpdatePdfOptions}
         onDownloadPdf={() => void handleDownloadPdf()}
         onPrint={handlePrint}
       />
@@ -693,6 +836,7 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
           dayGroups={dayGroups}
           totalRows={totalRows}
           template={pdfTemplate}
+          pdfOptions={pdfOptions}
           mode="measure"
           innerRef={measureInnerRef}
           headerRef={measureHeaderRef}
@@ -727,6 +871,7 @@ export function WeeklyCommitmentsView({ userId }: WeeklyCommitmentsViewProps) {
               dayGroups={dayGroups}
               totalRows={totalRows}
               template={pdfTemplate}
+              pdfOptions={pdfOptions}
               mode="full"
               balancedRowHeightPx={measurement.balancedRowHeightPx}
             />

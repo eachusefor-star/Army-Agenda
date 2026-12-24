@@ -489,21 +489,109 @@
 }
 
 .weekly-a4-title-cell {
-  text-align: right;
+  text-align: center;
   color: #000000;
-  font-size: 20pt;
+  font-size: 19pt;
   font-weight: 700;
+  white-space: pre-line;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
 
 .weekly-a4-time-cell {
   text-align: center;
-  font-size: 21pt;
+  font-size: 20pt;
   font-weight: 700;
   color: #000000;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* Live PDF text alignment, font-size, and line-spacing modifiers */
+.weekly-pdf-align--center .weekly-a4-title-cell {
+  text-align: center;
+}
+
+.weekly-pdf-align--right .weekly-a4-title-cell {
+  text-align: right;
+}
+
+.weekly-pdf-size--compact .weekly-a4-table,
+.weekly-pdf-size--compact .weekly-a4-table tbody td,
+.weekly-pdf-size--compact .weekly-a4-strip-table td,
+.weekly-pdf-size--compact .weekly-a4-title-cell {
+  font-size: 16.5pt;
+}
+.weekly-pdf-size--compact .weekly-a4-table thead th,
+.weekly-pdf-size--compact .weekly-a4-strips-head th {
+  font-size: 18pt;
+}
+.weekly-pdf-size--compact .weekly-a4-day-name {
+  font-size: 18pt;
+}
+.weekly-pdf-size--compact .weekly-a4-day-date {
+  font-size: 14.5pt;
+}
+.weekly-pdf-size--compact .weekly-a4-time-cell {
+  font-size: 17.5pt;
+}
+
+.weekly-pdf-size--normal .weekly-a4-table,
+.weekly-pdf-size--normal .weekly-a4-table tbody td,
+.weekly-pdf-size--normal .weekly-a4-strip-table td,
+.weekly-pdf-size--normal .weekly-a4-title-cell {
+  font-size: 19pt;
+}
+.weekly-pdf-size--normal .weekly-a4-table thead th,
+.weekly-pdf-size--normal .weekly-a4-strips-head th {
+  font-size: 19.5pt;
+}
+.weekly-pdf-size--normal .weekly-a4-day-name {
+  font-size: 20pt;
+}
+.weekly-pdf-size--normal .weekly-a4-day-date {
+  font-size: 15.5pt;
+}
+.weekly-pdf-size--normal .weekly-a4-time-cell {
+  font-size: 20pt;
+}
+
+.weekly-pdf-size--large .weekly-a4-table,
+.weekly-pdf-size--large .weekly-a4-table tbody td,
+.weekly-pdf-size--large .weekly-a4-strip-table td,
+.weekly-pdf-size--large .weekly-a4-title-cell {
+  font-size: 21pt;
+}
+.weekly-pdf-size--large .weekly-a4-table thead th,
+.weekly-pdf-size--large .weekly-a4-strips-head th {
+  font-size: 20.5pt;
+}
+.weekly-pdf-size--large .weekly-a4-day-name {
+  font-size: 21.5pt;
+}
+.weekly-pdf-size--large .weekly-a4-day-date {
+  font-size: 16.5pt;
+}
+.weekly-pdf-size--large .weekly-a4-time-cell {
+  font-size: 21.5pt;
+}
+
+.weekly-pdf-lead--tight .weekly-a4-title-cell,
+.weekly-pdf-lead--tight .weekly-a4-table tbody td,
+.weekly-pdf-lead--tight .weekly-a4-strip-table td {
+  line-height: 1.18;
+}
+
+.weekly-pdf-lead--normal .weekly-a4-title-cell,
+.weekly-pdf-lead--normal .weekly-a4-table tbody td,
+.weekly-pdf-lead--normal .weekly-a4-strip-table td {
+  line-height: 1.32;
+}
+
+.weekly-pdf-lead--relaxed .weekly-a4-title-cell,
+.weekly-pdf-lead--relaxed .weekly-a4-table tbody td,
+.weekly-pdf-lead--relaxed .weekly-a4-strip-table td {
+  line-height: 1.48;
 }
 
 .weekly-a4-closing-double-rule {
@@ -791,33 +879,80 @@
   border-top: 0.9px dashed #4B5563;
 }
 
-/* --- PDF Template 4: Bordered Executive Document (الوثيقة المؤطّرة) --- */
+/* --- PDF Template 4: Official Double-Line Word Table (الجدول الرسمي بالخطوط المزدوجة) --- */
 .weekly-pdf-tpl--framed .weekly-a4-inner {
-  border: 1.5px solid #000000;
-  padding: 4.5mm;
+  border: none;
+  padding: 0;
 }
 
 .weekly-pdf-tpl--framed .weekly-a4-header {
-  border-top: 1px solid #000000;
-  border-bottom: 1px solid #000000;
-  padding: 2.4mm 3mm;
-  margin-bottom: 3.4mm;
+  border: none;
+  padding: 0 0 2mm 0;
+  margin-bottom: 3mm;
+  text-align: center;
 }
 
 .weekly-pdf-tpl--framed .weekly-a4-title {
-  font-size: 24pt;
+  display: inline-block;
+  font-size: 22pt;
+  font-weight: 700;
+  color: #000000;
+  text-decoration: underline;
+  text-decoration-thickness: 1.8px;
+  text-underline-offset: 4px;
 }
 
 .weekly-pdf-tpl--framed .weekly-a4-period {
-  font-size: 15pt;
+  display: block;
+  margin-top: 2mm;
+  font-size: 17pt;
+  font-weight: 700;
+  color: #000000;
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+}
+
+.weekly-pdf-tpl--framed .weekly-a4-table-wrap {
+  border: none;
+  padding: 0;
 }
 
 .weekly-pdf-tpl--framed .weekly-a4-table {
-  border: 1.8px solid #000000;
+  border: 4px double #000000;
+  border-collapse: collapse;
+}
+
+.weekly-pdf-tpl--framed .weekly-a4-table thead th {
+  height: 11.5mm;
+  padding: 1.5mm 2.5mm;
+  border-bottom: 4px double #000000;
+  border-inline-end: 4px double #000000;
+}
+
+.weekly-pdf-tpl--framed .weekly-a4-table thead th:last-child {
+  border-inline-end: none;
+}
+
+.weekly-pdf-tpl--framed .weekly-a4-table tbody td {
+  padding: 1.2mm 3mm;
+  border-inline-end: 4px double #000000;
+}
+
+.weekly-pdf-tpl--framed .weekly-a4-table tbody td:last-child {
+  border-inline-end: none;
+}
+
+.weekly-pdf-tpl--framed .weekly-a4-row-day-start td {
+  border-top: 4px double #000000;
+}
+
+.weekly-pdf-tpl--framed .weekly-a4-table tbody tr:first-child td {
+  border-top: none;
 }
 
 .weekly-pdf-tpl--framed .weekly-a4-row-day-cont td {
-  border-top: 0.9px dotted #4B5563;
+  border-top: 1.2px solid #000000;
 }
 
 @media print {

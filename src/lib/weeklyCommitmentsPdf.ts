@@ -5,7 +5,12 @@ import {
   type WeekDayGroup,
 } from '../shared/weeklyCommitments';
 import {
+  DEFAULT_WEEKLY_PDF_OPTIONS,
   computeBalancedRowHeightPx,
+  expandDayGroupsForPdf,
+  type WeeklyPdfFontSize,
+  type WeeklyPdfLineSpacing,
+  type WeeklyPdfOptions,
   type WeeklyPdfTemplateId,
 } from '../components/WeeklyCommitmentsPrintPage';
 
@@ -19,7 +24,7 @@ import {
  * 1. classic   — الإطار المزدوج (with symmetrical double-line closing rule at bottom)
  * 2. editorial — اللوحة الملكية (corner brackets, rounded outer frame, crisp boxed times)
  * 3. strips    — البطاقات اليومية (7 separately framed pure-white day blocks + double day divider)
- * 4. framed    — الوثيقة المؤطّرة (full-page formal frame + decree header + quiet footer)
+ * 4. framed    — الجدول الرسمي (Microsoft Word double-line table with underlined header & ruled blank rows)
  */
 
 const A4_WIDTH_MM = 210;
@@ -42,6 +47,21 @@ const INK = {
   subLine: '#4B5563',
 } as const;
 
+const FONT_SIZE_SCALE: Record<
+  WeeklyPdfFontSize,
+  { bodyPt: number; timePt: number; dayNamePt: number; dayDatePt: number; thPt: number }
+> = {
+  compact: { bodyPt: 16.5, timePt: 17.5, dayNamePt: 18, dayDatePt: 14.5, thPt: 18 },
+  normal: { bodyPt: 19, timePt: 20, dayNamePt: 20, dayDatePt: 15.5, thPt: 19.5 },
+  large: { bodyPt: 21, timePt: 21.5, dayNamePt: 21.5, dayDatePt: 16.5, thPt: 20.5 },
+};
+
+const LINE_HEIGHT_MULTIPLIER: Record<WeeklyPdfLineSpacing, number> = {
+  tight: 1.18,
+  normal: 1.32,
+  relaxed: 1.48,
+};
+
 function traceRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -60,21 +80,31 @@ function traceRoundedRect(
   ctx.closePath();
 }
 
+/**
+ * Splits text strictly on explicit user line breaks (`\n`) so pressing Enter in the editor
+ * creates the exact same stacked line breaks in the downloaded PDF, while wrapping lines
+ * that exceed `maxWidth` cleanly by word boundary.
+ */
 function wrapArabicText(
   ctx: CanvasRenderingContext2D,
   text: string,
   maxWidth: number
 ): string[] {
-  const cleaned = text.trim();
-  if (!cleaned) return [];
+  const normalized = text.replace(/\r\n/g, '\n').trim();
+  if (!normalized) return [];
 
-  const paragraphs = cleaned.split(/\r?\n/);
+  const paragraphs = normalized.split('\n');
   const lines: string[] = [];
 
   for (const para of paragraphs) {
-    const words = para.trim().split(/\s+/).filter(Boolean);
-    if (words.length === 0) continue;
+    const trimmedPara = para.trim();
+    if (!trimmedPara) {
+      // Preserve intentional blank lines between user paragraphs
+      lines.push('');
+      continue;
+    }
 
+    const words = trimmedPara.split(/\s+/).filter(Boolean);
     let current = '';
     for (const word of words) {
       const candidate = current ? `${current} ${word}` : word;
@@ -123,10 +153,33 @@ interface RenderRow {
   naturalHeightPx: number;
 }
 
+function drawCenteredUnderlinedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  centerX: number,
+  midY: number,
+  fontSizePx: number,
+  lineWidthPx: number
+): void {
+  ctx.textAlign = 'center';
+  ctx.fillText(text, centerX, midY);
+  const measuredW = ctx.measureText(text).width;
+  const underlineY = midY + fontSizePx * 0.44;
+  ctx.save();
+  ctx.strokeStyle = INK.black;
+  ctx.lineWidth = lineWidthPx;
+  ctx.beginPath();
+  ctx.moveTo(centerX - measuredW / 2, underlineY);
+  ctx.lineTo(centerX + measuredW / 2, underlineY);
+  ctx.stroke();
+  ctx.restore();
+}
+
 function renderScheduleToCanvas(
   weekStartSaturday: string,
   dayGroups: WeekDayGroup[],
-  template: WeeklyPdfTemplateId
+  template: WeeklyPdfTemplateId,
+  pdfOptions: WeeklyPdfOptions = DEFAULT_WEEKLY_PDF_OPTIONS
 ): HTMLCanvasElement {
   const widthPx = Math.round(A4_WIDTH_MM * MM_TO_PX);
   const heightPx = Math.round(A4_HEIGHT_MM * MM_TO_PX);
@@ -153,73 +206,39 @@ function renderScheduleToCanvas(
   const boldLine = Math.max(3.6, 2.0 * pxScale);
 
   const marginPx = 10 * MM_TO_PX;
-  const frameInset = template === 'framed' ? 4.5 * MM_TO_PX : 0;
-
-  // Template 4 ('framed'): crisp full-page outer frame + inset corner ticks
-  if (template === 'framed') {
-    const outerX = marginPx;
-    const outerY = marginPx;
-    const outerW = widthPx - marginPx * 2;
-    const outerH = heightPx - marginPx * 2;
-    ctx.strokeStyle = INK.black;
-    ctx.lineWidth = stdLine;
-    ctx.strokeRect(outerX, outerY, outerW, outerH);
-
-    const tick = 3.5 * MM_TO_PX;
-    const gap = 1.4 * MM_TO_PX;
-    ctx.lineWidth = thinLine;
-    ctx.beginPath();
-    ctx.moveTo(outerX + gap, outerY + gap + tick);
-    ctx.lineTo(outerX + gap, outerY + gap);
-    ctx.lineTo(outerX + gap + tick, outerY + gap);
-
-    ctx.moveTo(outerX + outerW - gap - tick, outerY + gap);
-    ctx.lineTo(outerX + outerW - gap, outerY + gap);
-    ctx.lineTo(outerX + outerW - gap, outerY + gap + tick);
-
-    ctx.moveTo(outerX + gap, outerY + outerH - gap - tick);
-    ctx.lineTo(outerX + gap, outerY + outerH - gap);
-    ctx.lineTo(outerX + gap + tick, outerY + outerH - gap);
-
-    ctx.moveTo(outerX + outerW - gap - tick, outerY + outerH - gap);
-    ctx.lineTo(outerX + outerW - gap, outerY + outerH - gap);
-    ctx.lineTo(outerX + outerW - gap, outerY + outerH - gap - tick);
-    ctx.stroke();
-  }
-
-  const contentLeft = marginPx + frameInset;
-  const contentRight = widthPx - marginPx - frameInset;
+  const contentLeft = marginPx;
+  const contentRight = widthPx - marginPx;
   const contentWidth = contentRight - contentLeft;
-  const bottomReserve =
-    template === 'framed'
-      ? 7.5 * MM_TO_PX
-      : template === 'classic'
-        ? 4.8 * MM_TO_PX
-        : 0;
-  const contentBottom = heightPx - marginPx - frameInset - bottomReserve;
+  const bottomReserve = template === 'classic' ? 4.8 * MM_TO_PX : 0;
+  const contentBottom = heightPx - marginPx - bottomReserve;
+
+  const sizePreset = FONT_SIZE_SCALE[pdfOptions.fontSize] ?? FONT_SIZE_SCALE.normal;
+  const lineMultiplier =
+    LINE_HEIGHT_MULTIPLIER[pdfOptions.lineSpacing] ?? LINE_HEIGHT_MULTIPLIER.normal;
 
   const titlePt =
-    template === 'strips' ? 23.5 : template === 'framed' ? 24 : template === 'editorial' ? 25 : 26;
+    template === 'strips' ? 23.5 : template === 'framed' ? 22 : template === 'editorial' ? 25 : 26;
   const periodPt =
-    template === 'strips' ? 13.5 : template === 'framed' ? 15 : template === 'editorial' ? 15.5 : 16;
+    template === 'strips' ? 13.5 : template === 'framed' ? 17 : template === 'editorial' ? 15.5 : 16;
 
   const titleFont = `700 ${titlePt * PT_TO_PX}px ${FONT_FAMILY}`;
   const periodFont = `700 ${periodPt * PT_TO_PX}px ${FONT_FAMILY}`;
-  const thFont = `700 ${(template === 'strips' ? 19 : 20) * PT_TO_PX}px ${FONT_FAMILY}`;
-  const dayNameFont = `700 ${21 * PT_TO_PX}px ${FONT_FAMILY}`;
-  const dayDateFont = `700 ${16 * PT_TO_PX}px ${FONT_FAMILY}`;
-  const bodyTitleFont = `700 ${20 * PT_TO_PX}px ${FONT_FAMILY}`;
-  const bodyTimeFont = `700 ${21 * PT_TO_PX}px ${FONT_FAMILY}`;
+  const thFont = `700 ${(template === 'strips' ? Math.max(17, sizePreset.thPt - 0.5) : sizePreset.thPt) * PT_TO_PX}px ${FONT_FAMILY}`;
+  const dayNameFont = `700 ${sizePreset.dayNamePt * PT_TO_PX}px ${FONT_FAMILY}`;
+  const dayDateFont = `700 ${sizePreset.dayDatePt * PT_TO_PX}px ${FONT_FAMILY}`;
+  const bodyTitleFont = `700 ${sizePreset.bodyPt * PT_TO_PX}px ${FONT_FAMILY}`;
+  const bodyTimeFont = `700 ${sizePreset.timePt * PT_TO_PX}px ${FONT_FAMILY}`;
+
+  const isTitleCentered = pdfOptions.textAlign === 'center';
 
   // ---------------------------------------------------------------------------
   // 1. Header (Distinct per template, 100% pure white background)
   // ---------------------------------------------------------------------------
   const centerX = (contentLeft + contentRight) / 2;
-  let cursorY = marginPx + frameInset;
+  let cursorY = marginPx;
   const periodText = formatPdfPeriodLine(weekStartSaturday);
 
   if (template === 'editorial') {
-    // Architectural corner-bracketed centered masthead + flanked period line
     const padY = 3.2 * MM_TO_PX;
     const titleLineH = titlePt * PT_TO_PX * 1.22;
     const periodLineH = periodPt * PT_TO_PX * 1.25;
@@ -230,7 +249,6 @@ function renderScheduleToCanvas(
     const cW = 6.5 * MM_TO_PX;
     const cH = 4.5 * MM_TO_PX;
     ctx.strokeStyle = INK.black;
-    // Top corners (bold)
     ctx.lineWidth = boldLine;
     ctx.beginPath();
     ctx.moveTo(contentRight - cW, boxTop);
@@ -241,7 +259,6 @@ function renderScheduleToCanvas(
     ctx.lineTo(contentLeft, boxTop + cH);
     ctx.stroke();
 
-    // Bottom corners (standard)
     ctx.lineWidth = stdLine;
     ctx.beginPath();
     ctx.moveTo(contentRight - cW, boxTop + boxH);
@@ -263,7 +280,6 @@ function renderScheduleToCanvas(
     ctx.textAlign = 'center';
     ctx.fillText(periodText, centerX, periodMidY);
 
-    // Flanked horizontal rules beside period text
     const periodW = ctx.measureText(periodText).width;
     const dashGap = 4 * MM_TO_PX;
     const dashLen = 16 * MM_TO_PX;
@@ -271,14 +287,19 @@ function renderScheduleToCanvas(
     ctx.lineWidth = thinLine;
     ctx.beginPath();
     ctx.moveTo(centerX + periodW / 2 + dashGap, periodMidY);
-    ctx.lineTo(Math.min(contentRight - 8 * MM_TO_PX, centerX + periodW / 2 + dashGap + dashLen), periodMidY);
+    ctx.lineTo(
+      Math.min(contentRight - 8 * MM_TO_PX, centerX + periodW / 2 + dashGap + dashLen),
+      periodMidY
+    );
     ctx.moveTo(centerX - periodW / 2 - dashGap, periodMidY);
-    ctx.lineTo(Math.max(contentLeft + 8 * MM_TO_PX, centerX - periodW / 2 - dashGap - dashLen), periodMidY);
+    ctx.lineTo(
+      Math.max(contentLeft + 8 * MM_TO_PX, centerX - periodW / 2 - dashGap - dashLen),
+      periodMidY
+    );
     ctx.stroke();
 
     cursorY = boxTop + boxH + 4 * MM_TO_PX;
   } else if (template === 'strips') {
-    // Split executive masthead: bold title on right, crisp bordered period badge on left
     const rowH = Math.max(titlePt * PT_TO_PX * 1.28, 12.5 * MM_TO_PX);
     const midY = cursorY + rowH / 2;
 
@@ -306,36 +327,35 @@ function renderScheduleToCanvas(
 
     cursorY += rowH + 3.6 * MM_TO_PX;
   } else if (template === 'framed') {
-    // Centered decree banner bounded by thin top & bottom rules
-    const padY = 2.6 * MM_TO_PX;
-    const titleLineH = titlePt * PT_TO_PX * 1.2;
-    const periodLineH = periodPt * PT_TO_PX * 1.25;
-    const bannerTop = cursorY;
-    const bannerH = padY + titleLineH + 1.4 * MM_TO_PX + periodLineH + padY;
-
-    ctx.strokeStyle = INK.black;
-    ctx.lineWidth = thinLine;
-    ctx.beginPath();
-    ctx.moveTo(contentLeft, bannerTop);
-    ctx.lineTo(contentRight, bannerTop);
-    ctx.moveTo(contentLeft, bannerTop + bannerH);
-    ctx.lineTo(contentRight, bannerTop + bannerH);
-    ctx.stroke();
+    // Template 4: Official Microsoft Word Underlined Two-Line Header
+    const titleFontPx = titlePt * PT_TO_PX;
+    const periodFontPx = periodPt * PT_TO_PX;
+    const titleLineH = titleFontPx * 1.26;
+    const periodLineH = periodFontPx * 1.3;
 
     ctx.font = titleFont;
     ctx.fillStyle = INK.black;
-    ctx.textAlign = 'center';
-    ctx.fillText('جدول الالتزامات الأسبوعية', centerX, bannerTop + padY + titleLineH * 0.5);
+    drawCenteredUnderlinedText(
+      ctx,
+      'جدول الالتزامات الأسبوعية',
+      centerX,
+      cursorY + titleLineH * 0.5,
+      titleFontPx,
+      Math.max(2.6, 1.45 * pxScale)
+    );
+    cursorY += titleLineH + 2.2 * MM_TO_PX;
 
     ctx.font = periodFont;
-    ctx.fillStyle = INK.dark;
-    ctx.fillText(
+    ctx.fillStyle = INK.black;
+    drawCenteredUnderlinedText(
+      ctx,
       periodText,
       centerX,
-      bannerTop + padY + titleLineH + 1.4 * MM_TO_PX + periodLineH * 0.5
+      cursorY + periodLineH * 0.5,
+      periodFontPx,
+      Math.max(2.2, 1.2 * pxScale)
     );
-
-    cursorY = bannerTop + bannerH + 3.6 * MM_TO_PX;
+    cursorY += periodLineH + 4.0 * MM_TO_PX;
   } else {
     // 'classic': Centered formal title with classic double rule underneath
     const titleLineH = titlePt * PT_TO_PX * 1.22;
@@ -351,7 +371,6 @@ function renderScheduleToCanvas(
     ctx.fillText(periodText, centerX, cursorY + periodLineH * 0.5);
     cursorY += periodLineH + 2.4 * MM_TO_PX;
 
-    // Top Double horizontal header underline
     ctx.strokeStyle = INK.black;
     ctx.lineWidth = boldLine;
     ctx.beginPath();
@@ -372,11 +391,14 @@ function renderScheduleToCanvas(
   // 2. Column Geometry (RTL: Right = اليوم 22%, Center = الالتزام 62%, Left = التوقيت 16%)
   // ---------------------------------------------------------------------------
   const outerDoubleGap = template === 'classic' ? 1.4 * MM_TO_PX : 0;
-  const tableLeft = contentLeft + outerDoubleGap;
-  const tableRight = contentRight - outerDoubleGap;
+  const wordDoubleHalfGap = 0.52 * MM_TO_PX; // half distance between the two parallel lines in Template 4
+  const frameInset = template === 'framed' ? wordDoubleHalfGap : outerDoubleGap;
+
+  const tableLeft = contentLeft + frameInset;
+  const tableRight = contentRight - frameInset;
   const tableWidth = tableRight - tableLeft;
-  const tableTop = cursorY + outerDoubleGap;
-  const tableBottom = contentBottom - outerDoubleGap;
+  const tableTop = cursorY + frameInset;
+  const tableBottom = contentBottom - frameInset;
   const tableHeight = tableBottom - tableTop;
 
   const dayColW = tableWidth * 0.22;
@@ -390,7 +412,7 @@ function renderScheduleToCanvas(
   const xDayLeft = xTitleRight;
   const xDayRight = tableRight;
 
-  const theadH = (template === 'strips' ? 11.5 : 13.5) * MM_TO_PX;
+  const theadH = (template === 'strips' || template === 'framed' ? 11.5 : 13.5) * MM_TO_PX;
   const stripsHeadGap = template === 'strips' ? 2.6 * MM_TO_PX : 0;
   const stripsCardGap = template === 'strips' ? 2.3 * MM_TO_PX : 0;
   const stripsTotalGaps =
@@ -399,43 +421,45 @@ function renderScheduleToCanvas(
   const availableBodyH = Math.max(100, tableHeight - theadH - stripsTotalGaps);
 
   // ---------------------------------------------------------------------------
-  // 3. Measure natural row heights & water-fill to exact 100% page height
+  // 3. Expand slots (blank writing rows for Template 4 when enabled) & measure rows
   // ---------------------------------------------------------------------------
-  const titlePadX = 3.6 * MM_TO_PX;
-  const rowPadY = (template === 'strips' ? 1.8 : 2.0) * MM_TO_PX;
-  const bodyLineH = 20 * PT_TO_PX * 1.3;
-  const dayNameLineH = 21 * PT_TO_PX * 1.2;
-  const dayDateLineH = 16 * PT_TO_PX * 1.18;
+  const includeBlankRows = template === 'framed' && pdfOptions.showBlankRows;
+  const { days: expandedDays } = expandDayGroupsForPdf(dayGroups, includeBlankRows);
+
+  const titlePadX = 3.4 * MM_TO_PX;
+  const rowPadY = (template === 'framed' ? 1.3 : template === 'strips' ? 1.8 : 2.0) * MM_TO_PX;
+  const bodyLineH = sizePreset.bodyPt * PT_TO_PX * lineMultiplier;
+  const dayNameLineH = sizePreset.dayNamePt * PT_TO_PX * 1.2;
+  const dayDateLineH = sizePreset.dayDatePt * PT_TO_PX * 1.18;
   const dayGapPx = (template === 'editorial' ? 2.2 : 1.0) * MM_TO_PX;
-  const minDayCellH = dayNameLineH + dayGapPx + dayDateLineH + 3.6 * MM_TO_PX;
+  const minDayCellH = dayNameLineH + dayGapPx + dayDateLineH + 3.0 * MM_TO_PX;
   const maxTitleTextW = titleColW - titlePadX * 2;
+  const minBlankRowH = Math.max(bodyLineH * 0.95, 7.5 * MM_TO_PX);
 
   ctx.font = bodyTitleFont;
   const rows: RenderRow[] = [];
 
-  for (const group of dayGroups) {
-    if (group.items.length === 0) {
-      rows.push({
-        dayIndex: group.day.index,
-        isFirstOfDay: true,
-        rowSpan: 1,
-        weekdayName: group.day.weekdayName,
-        slashDate: group.day.slashDate,
-        titleLines: [],
-        timeText: '',
-        naturalHeightPx: minDayCellH,
-      });
-      continue;
-    }
-
-    const dayRows: RenderRow[] = group.items.map((item, idx) => {
+  for (const { group, slots } of expandedDays) {
+    const dayRows: RenderRow[] = slots.map((item, idx) => {
+      if (!item) {
+        return {
+          dayIndex: group.day.index,
+          isFirstOfDay: idx === 0,
+          rowSpan: slots.length,
+          weekdayName: group.day.weekdayName,
+          slashDate: group.day.slashDate,
+          titleLines: [],
+          timeText: '',
+          naturalHeightPx: minBlankRowH,
+        };
+      }
       const wrapped = wrapArabicText(ctx, item.title, maxTitleTextW);
       const lineCount = Math.max(1, wrapped.length);
       const contentH = lineCount * bodyLineH + rowPadY * 2;
       return {
         dayIndex: group.day.index,
         isFirstOfDay: idx === 0,
-        rowSpan: group.items.length,
+        rowSpan: slots.length,
         weekdayName: group.day.weekdayName,
         slashDate: group.day.slashDate,
         titleLines: wrapped,
@@ -472,6 +496,20 @@ function renderScheduleToCanvas(
     rowHeights[rowHeights.length - 1] += availableBodyH - computedSum;
   }
 
+  const drawTitleLines = (lines: string[], topY: number, rowH: number) => {
+    if (lines.length === 0) return;
+    ctx.font = bodyTitleFont;
+    ctx.fillStyle = INK.black;
+    const titleDrawX = isTitleCentered ? (xTitleLeft + xTitleRight) / 2 : xTitleRight - titlePadX;
+    ctx.textAlign = isTitleCentered ? 'center' : 'right';
+    const blockH = lines.length * bodyLineH;
+    const startY = topY + (rowH - blockH) / 2 + bodyLineH / 2;
+    for (let li = 0; li < lines.length; li += 1) {
+      if (!lines[li]) continue;
+      ctx.fillText(lines[li], titleDrawX, startY + li * bodyLineH);
+    }
+  };
+
   // ---------------------------------------------------------------------------
   // 4A. Template 3 ('strips'): Standalone Header Strip + 7 Framed White Day Cards
   // ---------------------------------------------------------------------------
@@ -479,13 +517,11 @@ function renderScheduleToCanvas(
     const cardRadius = 2 * MM_TO_PX;
     const doubleDivOffset = 0.8 * MM_TO_PX;
 
-    // Header strip frame
     ctx.strokeStyle = INK.black;
     ctx.lineWidth = boldLine;
     traceRoundedRect(ctx, tableLeft, tableTop, tableWidth, theadH, cardRadius);
     ctx.stroke();
 
-    // Header strip column dividers (double divider for Day column, crisp single for Time)
     ctx.lineWidth = thinLine;
     ctx.beginPath();
     ctx.moveTo(xDayLeft - doubleDivOffset, tableTop);
@@ -496,30 +532,31 @@ function renderScheduleToCanvas(
     ctx.lineTo(xTitleLeft, tableTop + theadH);
     ctx.stroke();
 
-    // Header strip labels
     ctx.font = thFont;
     ctx.fillStyle = INK.black;
     const thMidY = tableTop + theadH / 2;
     ctx.textAlign = 'center';
     ctx.fillText('اليوم', (xDayLeft + xDayRight) / 2, thMidY);
-    ctx.textAlign = 'right';
-    ctx.fillText('الالتزام', xTitleRight - titlePadX, thMidY);
+    ctx.textAlign = isTitleCentered ? 'center' : 'right';
+    ctx.fillText(
+      'الالتزام',
+      isTitleCentered ? (xTitleLeft + xTitleRight) / 2 : xTitleRight - titlePadX,
+      thMidY
+    );
     ctx.textAlign = 'center';
     ctx.fillText('التوقيت', (xTimeLeft + xTimeRight) / 2, thMidY);
 
-    // Draw each of the 7 separate Day Cards
     let cardY = tableTop + theadH + stripsHeadGap;
     let rowIdx = 0;
 
-    for (let d = 0; d < dayGroups.length; d += 1) {
-      const group = dayGroups[d];
-      const count = Math.max(1, group.items.length);
+    for (let d = 0; d < expandedDays.length; d += 1) {
+      const { group, slots } = expandedDays[d];
+      const count = slots.length;
       let cardH = 0;
       for (let k = 0; k < count && rowIdx + k < rowHeights.length; k += 1) {
         cardH += rowHeights[rowIdx + k];
       }
 
-      // Draw card internal rows
       let subY = cardY;
       for (let k = 0; k < count && rowIdx + k < rows.length; k += 1) {
         const row = rows[rowIdx + k];
@@ -537,16 +574,7 @@ function renderScheduleToCanvas(
           ctx.restore();
         }
 
-        if (row.titleLines.length > 0) {
-          ctx.font = bodyTitleFont;
-          ctx.fillStyle = INK.black;
-          ctx.textAlign = 'right';
-          const blockH = row.titleLines.length * bodyLineH;
-          const startY = subY + (rowH - blockH) / 2 + bodyLineH / 2;
-          for (let li = 0; li < row.titleLines.length; li += 1) {
-            ctx.fillText(row.titleLines[li], xTitleRight - titlePadX, startY + li * bodyLineH);
-          }
-        }
+        drawTitleLines(row.titleLines, subY, rowH);
 
         if (row.timeText) {
           ctx.font = bodyTimeFont;
@@ -558,7 +586,6 @@ function renderScheduleToCanvas(
         subY += rowH;
       }
 
-      // Day + Date centered inside the right column of the card
       const dayCenterX = (xDayLeft + doubleDivOffset + xDayRight) / 2;
       const totalLabelH = dayNameLineH + dayGapPx + dayDateLineH;
       const labelStartY = cardY + (cardH - totalLabelH) / 2;
@@ -576,7 +603,6 @@ function renderScheduleToCanvas(
         labelStartY + dayNameLineH + dayGapPx + dayDateLineH / 2
       );
 
-      // Vertical double divider between Day & Title, and thin divider between Title & Time
       ctx.strokeStyle = INK.black;
       ctx.lineWidth = thinLine;
       ctx.beginPath();
@@ -593,7 +619,6 @@ function renderScheduleToCanvas(
       ctx.lineTo(xTitleLeft, cardY + cardH);
       ctx.stroke();
 
-      // Outer rounded border for this day's card
       ctx.strokeStyle = INK.black;
       ctx.lineWidth = stdLine;
       traceRoundedRect(ctx, tableLeft, cardY, tableWidth, cardH, cardRadius);
@@ -607,7 +632,170 @@ function renderScheduleToCanvas(
   }
 
   // ---------------------------------------------------------------------------
-  // 4B. Standard Table Templates ('classic' | 'editorial' | 'framed')
+  // 4B. Template 4 ('framed'): Official Word Double-Line Table
+  // ---------------------------------------------------------------------------
+  if (template === 'framed') {
+    const dOff = wordDoubleHalfGap;
+    const doubleStrokeW = Math.max(1.8, 0.95 * pxScale);
+    const singleStrokeW = Math.max(1.8, 1.05 * pxScale);
+
+    // Draw Header Labels
+    ctx.font = thFont;
+    ctx.fillStyle = INK.black;
+    const thMidY = tableTop + theadH / 2;
+
+    ctx.textAlign = 'center';
+    ctx.fillText('اليوم', (xDayLeft + xDayRight) / 2, thMidY);
+    ctx.textAlign = isTitleCentered ? 'center' : 'right';
+    ctx.fillText(
+      'الالتزام',
+      isTitleCentered ? (xTitleLeft + xTitleRight) / 2 : xTitleRight - titlePadX,
+      thMidY
+    );
+    ctx.textAlign = 'center';
+    ctx.fillText('التوقيت', (xTimeLeft + xTimeRight) / 2, thMidY);
+
+    // Draw Row Contents & Internal Single Lines
+    let rowY = tableTop + theadH;
+    const rowTops: number[] = [];
+    const daySeparatorYs: number[] = [];
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      const rowH = rowHeights[i];
+      rowTops.push(rowY);
+
+      if (i > 0) {
+        if (row.isFirstOfDay) {
+          daySeparatorYs.push(rowY);
+        } else {
+          // Crisp single solid black sub-row divider across التوقيت and الالتزام ONLY
+          ctx.strokeStyle = INK.black;
+          ctx.lineWidth = singleStrokeW;
+          ctx.beginPath();
+          ctx.moveTo(tableLeft + dOff, rowY);
+          ctx.lineTo(xTitleLeft - dOff, rowY);
+          ctx.moveTo(xTitleLeft + dOff, rowY);
+          ctx.lineTo(xDayLeft - dOff, rowY);
+          ctx.stroke();
+        }
+      }
+
+      drawTitleLines(row.titleLines, rowY, rowH);
+
+      if (row.timeText) {
+        ctx.font = bodyTimeFont;
+        ctx.fillStyle = INK.black;
+        ctx.textAlign = 'center';
+        ctx.fillText(row.timeText, (xTimeLeft + xTimeRight) / 2, rowY + rowH / 2);
+      }
+
+      rowY += rowH;
+    }
+
+    // Draw Merged Day Cells
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      if (!row.isFirstOfDay) continue;
+
+      let spanH = 0;
+      for (let k = 0; k < row.rowSpan && i + k < rowHeights.length; k += 1) {
+        spanH += rowHeights[i + k];
+      }
+
+      const dayTop = rowTops[i];
+      const dayCenterX = (xDayLeft + xDayRight) / 2;
+      const totalLabelH = dayNameLineH + dayGapPx + dayDateLineH;
+      const labelStartY = dayTop + (spanH - totalLabelH) / 2;
+
+      ctx.textAlign = 'center';
+      ctx.font = dayNameFont;
+      ctx.fillStyle = INK.black;
+      ctx.fillText(row.weekdayName, dayCenterX, labelStartY + dayNameLineH / 2);
+
+      ctx.font = dayDateFont;
+      ctx.fillStyle = INK.black;
+      ctx.fillText(
+        row.slashDate,
+        dayCenterX,
+        labelStartY + dayNameLineH + dayGapPx + dayDateLineH / 2
+      );
+    }
+
+    // Draw Crisp Word Double-Line Grid:
+    // Helper to clear white channel between double lines at intersections
+    const drawWordDoubleH = (y: number) => {
+      ctx.strokeStyle = INK.black;
+      ctx.lineWidth = doubleStrokeW;
+      ctx.beginPath();
+      ctx.moveTo(tableLeft + dOff, y - dOff);
+      ctx.lineTo(tableRight - dOff, y - dOff);
+      ctx.moveTo(tableLeft + dOff, y + dOff);
+      ctx.lineTo(tableRight - dOff, y + dOff);
+      ctx.stroke();
+    };
+
+    const drawWordDoubleV = (x: number) => {
+      ctx.strokeStyle = INK.black;
+      ctx.lineWidth = doubleStrokeW;
+      ctx.beginPath();
+      ctx.moveTo(x - dOff, tableTop + dOff);
+      ctx.lineTo(x - dOff, tableBottom - dOff);
+      ctx.moveTo(x + dOff, tableTop + dOff);
+      ctx.lineTo(x + dOff, tableBottom - dOff);
+      ctx.stroke();
+    };
+
+    // 1. Horizontal double lines (header bottom + between every pair of days)
+    const allDoubleHorizontalYs = [tableTop + theadH, ...daySeparatorYs];
+    for (const y of allDoubleHorizontalYs) {
+      drawWordDoubleH(y);
+    }
+
+    // 2. Vertical double column dividers (اليوم | الالتزام | التوقيت)
+    const doubleVerticalXs = [xTitleLeft, xDayLeft];
+    for (const x of doubleVerticalXs) {
+      drawWordDoubleV(x);
+    }
+
+    // 3. Clean white cross-channels at double-line intersections (authentic Word border joins)
+    ctx.fillStyle = INK.pageBg;
+    const clearInner = Math.max(1, dOff * 2 - doubleStrokeW);
+    for (const y of allDoubleHorizontalYs) {
+      for (const x of doubleVerticalXs) {
+        ctx.fillRect(x - clearInner / 2, y - clearInner / 2, clearInner, clearInner);
+      }
+      // Also keep vertical channel clean along double H lines
+      for (const x of doubleVerticalXs) {
+        ctx.fillRect(x - clearInner / 2, y - dOff - doubleStrokeW * 0.1, clearInner, dOff * 2 + doubleStrokeW * 0.2);
+      }
+      ctx.fillRect(tableLeft + dOff, y - clearInner / 2, tableWidth - dOff * 2, clearInner);
+    }
+    for (const x of doubleVerticalXs) {
+      ctx.fillRect(x - clearInner / 2, tableTop + dOff, clearInner, tableHeight - dOff * 2);
+    }
+
+    // 4. Outer double perimeter rectangle (outermost + innermost parallel black borders)
+    ctx.strokeStyle = INK.black;
+    ctx.lineWidth = doubleStrokeW;
+    ctx.strokeRect(
+      tableLeft - dOff,
+      tableTop - dOff,
+      tableWidth + dOff * 2,
+      tableHeight + dOff * 2
+    );
+    ctx.strokeRect(
+      tableLeft + dOff,
+      tableTop + dOff,
+      tableWidth - dOff * 2,
+      tableHeight - dOff * 2
+    );
+
+    return canvas;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4C. Standard Table Templates ('classic' | 'editorial')
   // ---------------------------------------------------------------------------
   const isEditorial = template === 'editorial';
   const editorialRadius = 3.5 * MM_TO_PX;
@@ -618,7 +806,6 @@ function renderScheduleToCanvas(
     ctx.clip();
   }
 
-  // Draw Pure White Table Header Labels (Zero ink fill!)
   ctx.font = thFont;
   ctx.fillStyle = INK.black;
   const thMidY = tableTop + theadH / 2;
@@ -626,13 +813,16 @@ function renderScheduleToCanvas(
   ctx.textAlign = 'center';
   ctx.fillText('اليوم', (xDayLeft + xDayRight) / 2, thMidY);
 
-  ctx.textAlign = 'right';
-  ctx.fillText('الالتزام', xTitleRight - titlePadX, thMidY);
+  ctx.textAlign = isTitleCentered ? 'center' : 'right';
+  ctx.fillText(
+    'الالتزام',
+    isTitleCentered ? (xTitleLeft + xTitleRight) / 2 : xTitleRight - titlePadX,
+    thMidY
+  );
 
   ctx.textAlign = 'center';
   ctx.fillText('التوقيت', (xTimeLeft + xTimeRight) / 2, thMidY);
 
-  // Draw Horizontal Rules & Row Contents (100% white cells!)
   let rowY = tableTop + theadH;
   const rowTops: number[] = [];
 
@@ -657,7 +847,7 @@ function renderScheduleToCanvas(
         ctx.lineWidth = thinLine;
         if (template === 'classic') {
           ctx.setLineDash([4 * pxScale, 3 * pxScale]);
-        } else if (template === 'editorial' || template === 'framed') {
+        } else {
           ctx.setLineDash([1.6 * pxScale, 2.5 * pxScale]);
         }
         ctx.beginPath();
@@ -668,19 +858,8 @@ function renderScheduleToCanvas(
       }
     }
 
-    // Commitment Title
-    if (row.titleLines.length > 0) {
-      ctx.font = bodyTitleFont;
-      ctx.fillStyle = INK.black;
-      ctx.textAlign = 'right';
-      const blockH = row.titleLines.length * bodyLineH;
-      const startY = rowY + (rowH - blockH) / 2 + bodyLineH / 2;
-      for (let li = 0; li < row.titleLines.length; li += 1) {
-        ctx.fillText(row.titleLines[li], xTitleRight - titlePadX, startY + li * bodyLineH);
-      }
-    }
+    drawTitleLines(row.titleLines, rowY, rowH);
 
-    // Military Time (plain for classic/framed; crisp micro-framed box for editorial)
     if (row.timeText) {
       const timeCx = (xTimeLeft + xTimeRight) / 2;
       const timeCy = rowY + rowH / 2;
@@ -689,7 +868,7 @@ function renderScheduleToCanvas(
       if (isEditorial) {
         const textW = ctx.measureText(row.timeText).width;
         const boxW = Math.min(timeColW - 4 * MM_TO_PX, textW + 5.2 * MM_TO_PX);
-        const boxH = Math.min(rowH - 3 * MM_TO_PX, 21 * PT_TO_PX * 1.38);
+        const boxH = Math.min(rowH - 3 * MM_TO_PX, sizePreset.timePt * PT_TO_PX * 1.38);
         ctx.strokeStyle = INK.black;
         ctx.lineWidth = thinLine;
         traceRoundedRect(ctx, timeCx - boxW / 2, timeCy - boxH / 2, boxW, boxH, 1.5 * MM_TO_PX);
@@ -764,20 +943,18 @@ function renderScheduleToCanvas(
 
   if (isEditorial) {
     ctx.restore();
-    // Rounded crisp outer table frame
     ctx.strokeStyle = INK.black;
     ctx.lineWidth = boldLine;
     traceRoundedRect(ctx, tableLeft, tableTop, tableWidth, tableHeight, editorialRadius);
     ctx.stroke();
-  } else if (template === 'classic') {
-    // Second fine line below header rule
+  } else {
+    // 'classic'
     ctx.lineWidth = thinLine;
     ctx.beginPath();
     ctx.moveTo(tableLeft, tableTop + theadH + 1.1 * MM_TO_PX);
     ctx.lineTo(tableRight, tableTop + theadH + 1.1 * MM_TO_PX);
     ctx.stroke();
 
-    // Inner + Outer double rectangle frame
     ctx.lineWidth = thinLine;
     ctx.strokeRect(tableLeft, tableTop, tableWidth, tableHeight);
     ctx.lineWidth = boldLine;
@@ -797,18 +974,6 @@ function renderScheduleToCanvas(
     ctx.moveTo(contentLeft, closeLineY + 1.3 * MM_TO_PX);
     ctx.lineTo(contentRight, closeLineY + 1.3 * MM_TO_PX);
     ctx.stroke();
-  } else {
-    // 'framed': crisp outer rectangle + quiet footer
-    ctx.lineWidth = boldLine;
-    ctx.strokeRect(tableLeft, tableTop, tableWidth, tableHeight);
-
-    const footerY = contentBottom + bottomReserve * 0.56;
-    ctx.font = `700 ${11 * PT_TO_PX}px ${FONT_FAMILY}`;
-    ctx.fillStyle = INK.muted;
-    ctx.textAlign = 'right';
-    ctx.fillText('أجندة اليوم — جدول الالتزامات الأسبوعية', contentRight, footerY);
-    ctx.textAlign = 'left';
-    ctx.fillText('صفحة ١ من ١', contentLeft, footerY);
   }
 
   return canvas;
@@ -902,19 +1067,20 @@ async function canvasToJpegBytes(canvas: HTMLCanvasElement, quality = 0.94): Pro
 }
 
 /**
- * Generates the 1-page A4 PDF file in the selected ink-saving template
+ * Generates the 1-page A4 PDF file in the selected ink-saving template & formatting options
  * and triggers an immediate download.
  */
 export async function downloadWeeklyCommitmentsPdf(
   weekStartSaturday: string,
   dayGroups: WeekDayGroup[],
-  template: WeeklyPdfTemplateId = 'classic'
+  template: WeeklyPdfTemplateId = 'classic',
+  pdfOptions: WeeklyPdfOptions = DEFAULT_WEEKLY_PDF_OPTIONS
 ): Promise<{ fileName: string }> {
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     await document.fonts.ready;
   }
 
-  const canvas = renderScheduleToCanvas(weekStartSaturday, dayGroups, template);
+  const canvas = renderScheduleToCanvas(weekStartSaturday, dayGroups, template, pdfOptions);
   const jpegBytes = await canvasToJpegBytes(canvas, 0.94);
   const pdfBytes = buildSinglePageA4Pdf(jpegBytes, canvas.width, canvas.height);
 

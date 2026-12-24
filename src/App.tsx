@@ -1,6 +1,7 @@
 import {
   QueryClient,
   QueryClientProvider,
+  keepPreviousData,
   useMutation,
   useQuery,
   useQueryClient,
@@ -43,6 +44,11 @@ import { StatusLabelText } from './components/StatusBadge';
 import type { WelcomeIdentity } from './components/WelcomeOverlay';
 import { useCairoMidnight } from './hooks/useCairoMidnight';
 import { useNotifications } from './hooks/useNotifications';
+import {
+  findNextMatchingDate,
+  matchesRepeatDay,
+  normalizeRepeatDays,
+} from './shared/repeatDays';
 import { useRealtimeSync } from './hooks/useRealtimeSync';
 import { useTheme } from './hooks/useTheme';
 import { api, type AuthStatusResponse } from './lib/api';
@@ -638,6 +644,7 @@ function AgendaApp() {
     enabled: isReadyForData,
     initialData: cachedTodayData,
     initialDataUpdatedAt: cachedTodayData ? 0 : undefined,
+    staleTime: 60_000,
     refetchInterval: getRolloverRefetchInterval,
   });
 
@@ -648,6 +655,8 @@ function AgendaApp() {
     enabled: isReadyForData,
     initialData: cachedDeanData,
     initialDataUpdatedAt: cachedDeanData ? 0 : undefined,
+    staleTime: 60_000,
+    placeholderData: keepPreviousData,
     refetchInterval: getRolloverRefetchInterval,
   });
 
@@ -658,6 +667,8 @@ function AgendaApp() {
     enabled: isReadyForData,
     initialData: cachedDailyData,
     initialDataUpdatedAt: cachedDailyData ? 0 : undefined,
+    staleTime: 60_000,
+    placeholderData: keepPreviousData,
     refetchInterval: getRolloverRefetchInterval,
   });
 
@@ -1008,21 +1019,98 @@ function AgendaApp() {
       remind_at?: string | null;
       log_date?: string;
     }) => api.createTask(vars),
-    onSuccess: (created, vars) => {
+    onMutate: async (vars) => {
+      const targetLogDate = vars.work_date || vars.log_date || todayDate;
+      const repeatDays = normalizeRepeatDays(vars.repeat_days);
+      const firstLogDate =
+        repeatDays && !matchesRepeatDay(repeatDays, targetLogDate)
+          ? findNextMatchingDate(targetLogDate, repeatDays)
+          : targetLogDate;
+
+      const targetKey = ['day', currentUserId ?? 'anon', firstLogDate] as const;
+      await qc.cancelQueries({ queryKey: targetKey });
+      const previous = qc.getQueryData<DayDataResponse>(targetKey);
+      const optimisticId = `temp-task-${Date.now()}`;
+
+      // Close the form immediately for zero-lag feel
       setTaskSheetOpen(false);
       setEditingTask(null);
       setEditingTaskIsOverride(false);
       setConvertingNote(null);
+
+      if (previous) {
+        const listArr = vars.list === 'dean' ? previous.dean : previous.daily;
+        const maxPos = listArr.reduce((max, t) => Math.max(max, t.position ?? 0), -1);
+        const isGeneral = vars.list === 'dean' ? false : Boolean(vars.is_general);
+        const optimisticItem: TaskLogItem = {
+          task_id: optimisticId,
+          log_date: firstLogDate,
+          list: vars.list,
+          title_snapshot: vars.title.trim(),
+          owner_id:
+            vars.list === 'dean'
+              ? (previous.deanAssignment?.member_id ?? null)
+              : isGeneral
+                ? null
+                : (vars.owner_id ?? 1),
+          status: 'todo',
+          task_type: vars.task_type === 'sudden' ? 'sudden' : 'routine',
+          is_general: isGeneral,
+          work_date: targetLogDate,
+          repeat_days: repeatDays,
+          carried_from: null,
+          due_at: vars.remind_at?.trim() || null,
+          reason_note: null,
+          done_by: null,
+          done_at: null,
+          position: maxPos + 1,
+          is_active: true,
+          remind_at: vars.remind_at?.trim() || null,
+          reminder_sent_at: null,
+        };
+
+        qc.setQueryData<DayDataResponse>(targetKey, {
+          ...previous,
+          dean: vars.list === 'dean' ? [...previous.dean, optimisticItem] : previous.dean,
+          daily: vars.list === 'daily' ? [...previous.daily, optimisticItem] : previous.daily,
+        });
+      }
+
+      return { previous, targetKey, optimisticId, firstLogDate };
+    },
+    onSuccess: (created, vars, ctx) => {
       const scheduledDate = created?.log_date || vars.work_date || vars.log_date || todayDate;
+      if (ctx?.targetKey && created) {
+        qc.setQueryData<DayDataResponse>(ctx.targetKey, (curr) => {
+          if (!curr) return curr;
+          const replaceOrAppend = (arr: TaskLogItem[]) => {
+            const exists = arr.some((t) => t.task_id === ctx.optimisticId || t.task_id === created.task_id);
+            if (exists) {
+              return arr.map((t) =>
+                t.task_id === ctx.optimisticId || t.task_id === created.task_id ? created : t
+              );
+            }
+            return [...arr, created];
+          };
+          return {
+            ...curr,
+            dean: created.list === 'dean' ? replaceOrAppend(curr.dean) : curr.dean,
+            daily: created.list === 'daily' ? replaceOrAppend(curr.daily) : curr.daily,
+          };
+        });
+      }
       if (scheduledDate > todayDate) {
         toast.success(`تمت جدولة المهمة — أقرب موعد لها ${formatArabicShortDate(scheduledDate)}.`);
       } else {
         toast.success('تمت إضافة المهمة بنجاح.');
       }
-      void qc.invalidateQueries({ queryKey: dayQueryPrefix });
+      void qc.invalidateQueries({ queryKey: ['day', currentUserId ?? 'anon', scheduledDate] });
       void qc.invalidateQueries({ queryKey: ['yesterday-report'] });
     },
-    onError: (err) => {
+    onError: (err, _vars, ctx) => {
+      if (ctx?.previous) {
+        qc.setQueryData(ctx.targetKey, ctx.previous);
+      }
       toast.error(err instanceof Error ? err.message : 'تعذر إضافة المهمة.');
     },
   });
